@@ -1523,37 +1523,21 @@ namespace gsr {
                 mgl::vec2f(button_width, button_height));
             replay_dropdown_button_ptr = button.get();
             button->add_item(TR("Turn on"), "start", config.replay_config.start_stop_hotkey.to_string(false, false));
-            const std::string save_label = std::string(TR("Save")) + " (" + format_clip_duration_label(config.replay_config.replay_time) + ")";
-            button->add_item(save_label, "save", config.replay_config.save_hotkey.to_string(false, false));
-            button->add_item(TR("Save custom time"), "save_custom", config.replay_config.save_custom_replay_hotkey.to_string(false, false));
-            button->add_item(TR("Save 1 min"), "save_1_min", config.replay_config.save_1_min_hotkey.to_string(false, false));
-            button->add_item(TR("Save 10 min"), "save_10_min", config.replay_config.save_10_min_hotkey.to_string(false, false));
+            button->add_item(TR("Save"), "save", config.replay_config.save_hotkey.to_string(false, false));
             button->add_item(TR("Settings"), "settings");
             button->set_item_icon("start", &get_theme().play_texture);
             button->set_item_icon("save", &get_theme().save_texture);
-            button->set_item_icon("save_custom", &get_theme().save_texture);
-            button->set_item_icon("save_1_min", &get_theme().save_texture);
-            button->set_item_icon("save_10_min", &get_theme().save_texture);
             button->set_item_icon("settings", &get_theme().settings_extra_small_texture);
             button->on_click = [this](const std::string &id) {
                 if(id == "settings") {
                     open_replay_settings_page();
                 } else if(id == "save") {
                     on_press_save_replay();
-                } else if(id == "save_custom") {
-                    on_press_save_replay_custom();
-                } else if(id == "save_1_min") {
-                    on_press_save_replay_1_min_replay();
-                } else if(id == "save_10_min") {
-                    on_press_save_replay_10_min_replay();
                 } else if(id == "start") {
                     on_press_start_replay(false, false, true);
                 }
             };
             button->set_item_enabled("save", false);
-            button->set_item_enabled("save_custom", false);
-            button->set_item_enabled("save_1_min", false);
-            button->set_item_enabled("save_10_min", false);
             main_buttons_list->add_widget(std::move(button));
         }
         {
@@ -1687,8 +1671,7 @@ namespace gsr {
         replay_settings_page->on_config_changed = [this]() {
             replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
             if(replay_dropdown_button_ptr) {
-                const std::string save_label = std::string(TR("Save")) + " (" + format_clip_duration_label(config.replay_config.replay_time) + ")";
-                replay_dropdown_button_ptr->set_item_label("save", save_label);
+                replay_dropdown_button_ptr->set_item_label("save", TR("Save"));
             }
             if(recording_status == RecordingStatus::REPLAY)
                 show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
@@ -1776,9 +1759,6 @@ namespace gsr {
         settings_page->on_page_closed = [this]() {
             replay_dropdown_button_ptr->set_item_description("start", config.replay_config.start_stop_hotkey.to_string(false, false));
             replay_dropdown_button_ptr->set_item_description("save", config.replay_config.save_hotkey.to_string(false, false));
-            replay_dropdown_button_ptr->set_item_description("save_custom", config.replay_config.save_custom_replay_hotkey.to_string(false, false));
-            replay_dropdown_button_ptr->set_item_description("save_1_min", config.replay_config.save_1_min_hotkey.to_string(false, false));
-            replay_dropdown_button_ptr->set_item_description("save_10_min", config.replay_config.save_10_min_hotkey.to_string(false, false));
 
             record_dropdown_button_ptr->set_item_description("start", config.record_config.start_stop_hotkey.to_string(false, false));
             record_dropdown_button_ptr->set_item_description("pause", config.record_config.pause_unpause_hotkey.to_string(false, false));
@@ -2979,9 +2959,6 @@ namespace gsr {
         replay_dropdown_button_ptr->set_description(TR("On"));
         replay_dropdown_button_ptr->set_item_icon("start", &get_theme().stop_texture);
         replay_dropdown_button_ptr->set_item_enabled("save", true);
-        replay_dropdown_button_ptr->set_item_enabled("save_custom", true);
-        replay_dropdown_button_ptr->set_item_enabled("save_1_min", current_recording_config.replay_config.replay_time >= 60);
-        replay_dropdown_button_ptr->set_item_enabled("save_10_min", current_recording_config.replay_config.replay_time >= 60 * 10);
     }
 
     void Overlay::update_ui_replay_stopped() {
@@ -2993,9 +2970,6 @@ namespace gsr {
         replay_dropdown_button_ptr->set_description(TR("Off"));
         replay_dropdown_button_ptr->set_item_icon("start", &get_theme().play_texture);
         replay_dropdown_button_ptr->set_item_enabled("save", false);
-        replay_dropdown_button_ptr->set_item_enabled("save_custom", false);
-        replay_dropdown_button_ptr->set_item_enabled("save_1_min", false);
-        replay_dropdown_button_ptr->set_item_enabled("save_10_min", false);
         update_ui_recording_stopped();
     }
 
@@ -3222,8 +3196,10 @@ namespace gsr {
     }
 
     void Overlay::on_press_save_replay() {
-        if(recording_status != RecordingStatus::REPLAY || gpu_screen_recorder_process <= 0)
+        if(recording_status != RecordingStatus::REPLAY || gpu_screen_recorder_process <= 0) {
+            show_notification(TR("Instant Replay is turned off. Turn it on first with Alt+Shift+F10."), notification_error_timeout_seconds, mgl::Color(255, 100, 100), mgl::Color(255, 0, 0), NotificationType::REPLAY, nullptr, NotificationLevel::ERROR);
             return;
+        }
 
         replay_save_duration_min = 0;
         replay_save_show_notification = true;

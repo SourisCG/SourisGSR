@@ -489,8 +489,6 @@ namespace gsr {
         list_ptr->add_widget(create_replay_on_off_hotkey_options());
         list_ptr->add_widget(create_replay_save_hotkey_options());
         list_ptr->add_widget(create_replay_save_custom_hotkey_options());
-        list_ptr->add_widget(create_replay_partial_save_1min_hotkey_options());
-        list_ptr->add_widget(create_replay_partial_save_10min_hotkey_options());
         list_ptr->add_widget(create_record_start_stop_hotkey_options());
         list_ptr->add_widget(create_record_pause_unpause_hotkey_options());
         list_ptr->add_widget(create_record_hotkey_window_region_options());
@@ -719,8 +717,10 @@ namespace gsr {
         save_replay_button_ptr->set_text(config.replay_config.save_hotkey.to_string());
         if(save_replay_custom_button_ptr)
             save_replay_custom_button_ptr->set_text(config.replay_config.save_custom_replay_hotkey.to_string());
-        save_replay_1_min_button_ptr->set_text(config.replay_config.save_1_min_hotkey.to_string());
-        save_replay_10_min_button_ptr->set_text(config.replay_config.save_10_min_hotkey.to_string());
+        if(save_replay_1_min_button_ptr)
+            save_replay_1_min_button_ptr->set_text(config.replay_config.save_1_min_hotkey.to_string());
+        if(save_replay_10_min_button_ptr)
+            save_replay_10_min_button_ptr->set_text(config.replay_config.save_10_min_hotkey.to_string());
 
         start_stop_recording_button_ptr->set_text(config.record_config.start_stop_hotkey.to_string());
         pause_unpause_recording_button_ptr->set_text(config.record_config.pause_unpause_hotkey.to_string());
@@ -874,8 +874,6 @@ namespace gsr {
             &config.replay_config.start_stop_hotkey,
             &config.replay_config.save_hotkey,
             &config.replay_config.save_custom_replay_hotkey,
-            &config.replay_config.save_1_min_hotkey,
-            &config.replay_config.save_10_min_hotkey,
             &config.record_config.start_stop_hotkey,
             &config.record_config.pause_unpause_hotkey,
             &config.record_config.start_stop_region_hotkey,
