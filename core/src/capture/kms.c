@@ -22,6 +22,7 @@
 #define HDMI_EOTF_SMPTE_ST2084 2
 #define HDR_PEAK_LUMINANCE_FALLBACK 1000.0f
 #define SDR_WHITE_LUMINANCE_REFERENCE 203.0f
+#define PQ_MAX_LUMINANCE 10000.0f
 
 #define MAX_CONNECTOR_IDS 32
 
@@ -35,6 +36,7 @@ typedef struct {
 
     vec2i capture_pos;
     vec2i capture_size;
+    vec2i monitor_size;
     MonitorId monitor_id;
 
     gsr_monitor_rotation display_server_monitor_rotation;
@@ -60,6 +62,7 @@ typedef struct {
     uint64_t gamma_lut_blob_id;
     uint64_t gamma_lut_uploaded_blob_id;
     bool crtc_color_ops_active;
+    bool degamma_lut_active;
 
     bool night_light_message_shown;
     bool hdr_luminance_message_shown;
@@ -141,7 +144,6 @@ static void gsr_capture_kms_create_input_texture_ids(gsr_capture_kms *self) {
 typedef struct {
     MonitorId *monitor_id;
     const char *monitor_to_capture;
-    int monitor_to_capture_len;
     int num_monitors;
 } MonitorCallbackUserdata;
 
@@ -149,7 +151,7 @@ static void monitor_callback(const gsr_monitor *monitor, void *userdata) {
     MonitorCallbackUserdata *monitor_callback_userdata = userdata;
     ++monitor_callback_userdata->num_monitors;
 
-    if(monitor_callback_userdata->monitor_to_capture_len != monitor->name_len || memcmp(monitor_callback_userdata->monitor_to_capture, monitor->name, monitor->name_len) != 0)
+    if(!monitor_names_equal(monitor_callback_userdata->monitor_to_capture, monitor->name))
         return;
 
     if(monitor_callback_userdata->monitor_id->num_connector_ids < MAX_CONNECTOR_IDS) {
@@ -174,7 +176,7 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
     gsr_capture_kms *self = cap->priv;
 
     gsr_capture_kms_create_input_texture_ids(self);
-    self->drm_card_fd = open(self->params.egl->card_path, O_RDONLY);
+    self->drm_card_fd = open(self->params.kms_card_path, O_RDONLY);
 
     gsr_monitor monitor;
     self->monitor_id.num_connector_ids = 0;
@@ -184,12 +186,12 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
 
     MonitorCallbackUserdata monitor_callback_userdata = {
         &self->monitor_id,
-        self->params.display_to_capture, strlen(self->params.display_to_capture),
+        self->params.display_to_capture,
         0,
     };
-    for_each_active_monitor_output(self->params.egl->window, self->params.egl->card_path, connection_type, monitor_callback, &monitor_callback_userdata);
+    for_each_active_monitor_output(self->params.egl->window, self->params.kms_card_path, connection_type, monitor_callback, &monitor_callback_userdata);
 
-    if(!get_monitor_by_name(self->params.egl->window, self->params.egl->card_path, connection_type, self->params.display_to_capture, &monitor)) {
+    if(!get_monitor_by_name(self->params.egl->window, self->params.kms_card_path, connection_type, self->params.display_to_capture, &monitor)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_kms_start: failed to find monitor by name \"%s\"", self->params.display_to_capture);
         gsr_capture_kms_stop(self);
         return -1;
@@ -205,6 +207,7 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
         self->capture_size = monitor.size;
     else
         self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
+    self->monitor_size = self->capture_size;
 
     vec2i capture_size = self->capture_size;
     if(self->params.region_size.x > 0 && self->params.region_size.y > 0)
@@ -226,7 +229,7 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
 //     gsr_capture_kms *self = cap->priv;
 
 //     if(self->drm_fd <= 0)
-//         self->drm_fd = open(self->params.egl->card_path, O_RDONLY);
+//         self->drm_fd = open(self->params.kms_card_path, O_RDONLY);
 
 //     if(self->drm_fd <= 0)
 //         return;
@@ -288,11 +291,18 @@ static float hdr_metadata_get_max_luminance(const struct hdr_output_metadata *hd
     float max_luminance = hdr_metadata->hdmi_metadata_type1.max_cll;
     if(max_luminance <= 0.0f)
         max_luminance = hdr_metadata->hdmi_metadata_type1.max_display_mastering_luminance;
-    return max_luminance;
+    /* Some games set values above the maximum luminance that pq can represent */
+    return max_luminance > PQ_MAX_LUMINANCE ? PQ_MAX_LUMINANCE : max_luminance;
 }
 
-static bool drm_plane_is_hdr(const gsr_kms_response_item *drm_fd) {
+static bool drm_connector_is_hdr(const gsr_kms_response_item *drm_fd) {
     return drm_fd->has_hdr_metadata && hdr_metadata_is_supported_format(&drm_fd->hdr_metadata);
+}
+
+/* On x11 the x server shows the sdr desktop on an hdr monitor by converting it to hdr with the crtc degamma lut, ctm and gamma lut.
+   The plane then contains sdr content even though the monitor is in hdr mode */
+static bool gsr_capture_kms_plane_is_hdr(const gsr_capture_kms *self, const gsr_kms_response_item *drm_fd) {
+    return drm_connector_is_hdr(drm_fd) && !(self->is_x11 && self->degamma_lut_active);
 }
 
 static void gsr_capture_kms_resolve_crtc_color_properties(gsr_capture_kms *self, uint32_t connector_id) {
@@ -342,6 +352,7 @@ static void gsr_capture_kms_resolve_crtc_color_properties(gsr_capture_kms *self,
 static void gsr_capture_kms_read_crtc_color_ops(gsr_capture_kms *self) {
     self->gamma_lut_blob_id = 0;
     self->crtc_color_ops_active = false;
+    self->degamma_lut_active = false;
 
     if(self->crtc_id == 0)
         return;
@@ -357,7 +368,10 @@ static void gsr_capture_kms_read_crtc_color_ops(gsr_capture_kms *self) {
         if(properties->props[i] == self->gamma_lut_property_id) {
             self->gamma_lut_blob_id = properties->prop_values[i];
             self->crtc_color_ops_active = true;
-        } else if(properties->props[i] == self->ctm_property_id || properties->props[i] == self->degamma_lut_property_id) {
+        } else if(properties->props[i] == self->degamma_lut_property_id) {
+            self->degamma_lut_active = true;
+            self->crtc_color_ops_active = true;
+        } else if(properties->props[i] == self->ctm_property_id) {
             self->crtc_color_ops_active = true;
         }
     }
@@ -412,7 +426,8 @@ static void gsr_capture_kms_get_monitor_hdr_info(gsr_capture_kms *self, const gs
     if(!gsr_window_get_monitor_hdr_info(self->params.egl->window, self->params.display_to_capture, monitor_hdr_info))
         memset(monitor_hdr_info, 0, sizeof(*monitor_hdr_info));
 
-    if(monitor_hdr_info->max_peak_luminance <= 0.0f)
+    /* The hdr metadata of the sdr desktop on x11 describes the sdr desktop and not the content that the monitor can show */
+    if(monitor_hdr_info->max_peak_luminance <= 0.0f && gsr_capture_kms_plane_is_hdr(self, drm_fd))
         monitor_hdr_info->max_peak_luminance = hdr_metadata_get_max_luminance(&drm_fd->hdr_metadata);
 
     if(monitor_hdr_info->max_peak_luminance <= 0.0f)
@@ -437,7 +452,7 @@ static void mat3_multiply(const float a[9], const float b[9], float result[9]) {
 }
 
 static void gsr_capture_kms_update_hdr_color_transforms(gsr_capture_kms *self, gsr_color_conversion *color_conversion, const gsr_kms_response_item *drm_fd) {
-    const bool plane_is_hdr = drm_plane_is_hdr(drm_fd);
+    const bool plane_is_hdr = gsr_capture_kms_plane_is_hdr(self, drm_fd);
 
     gsr_monitor_hdr_info monitor_hdr_info;
     gsr_capture_kms_get_monitor_hdr_info(self, drm_fd, &monitor_hdr_info);
@@ -474,7 +489,7 @@ static void gsr_capture_kms_update_hdr_color_transforms(gsr_capture_kms *self, g
     const bool convert_sdr_to_hdr = self->params.hdr && !plane_is_hdr;
     if(convert_sdr_to_hdr && !self->hdr_luminance_message_shown) {
         self->hdr_luminance_message_shown = true;
-        gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_kms_update_hdr_color_transforms: the monitor is in sdr mode, converting the captured sdr image to hdr (BT.709 to BT.2020 with sdr white at %d nits)", (int)SDR_WHITE_LUMINANCE_REFERENCE);
+        gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_kms_update_hdr_color_transforms: the captured image is sdr, converting it to hdr (BT.709 to BT.2020 with sdr white at %d nits)", (int)SDR_WHITE_LUMINANCE_REFERENCE);
     }
 
     const bool tone_map_hdr_to_sdr = !self->params.hdr && plane_is_hdr;
@@ -519,9 +534,6 @@ static void gsr_capture_kms_update_hdr_color_transforms(gsr_capture_kms *self, g
 }
 
 static void gsr_kms_set_sdr_in_hdr_metadata(gsr_capture_kms *self) {
-    if(self->hdr_metadata_set)
-        return;
-
     self->hdr_metadata_set = true;
     memset(&self->hdr_metadata, 0, sizeof(self->hdr_metadata));
     self->hdr_metadata.metadata_type = HDMI_STATIC_METADATA_TYPE1;
@@ -540,11 +552,7 @@ static void gsr_kms_set_sdr_in_hdr_metadata(gsr_capture_kms *self) {
     self->hdr_video_max_luminance = SDR_WHITE_LUMINANCE_REFERENCE;
 }
 
-// TODO: Check if this hdr data can be changed after the call to av_packet_side_data_add
 static void gsr_kms_set_hdr_metadata(gsr_capture_kms *self, const gsr_kms_response_item *drm_fd) {
-    if(self->hdr_metadata_set)
-        return;
-
     self->hdr_metadata_set = true;
     self->hdr_metadata = drm_fd->hdr_metadata;
 
@@ -651,10 +659,14 @@ static gsr_kms_response_item* find_monitor_drm(gsr_capture_kms *self, bool *capt
             break;
     }
 
-    // Will never happen on wayland unless the target monitor has been disconnected
+    /* Will never happen on wayland unless the target monitor has been disconnected. A regular xorg server scans out all monitors
+       from one framebuffer, but an xorg server with a framebuffer per monitor doesn't and the largest plane is then another monitor */
     if(!drm_fd && self->is_x11) {
-        drm_fd = find_largest_drm(self->params.kms_response);
-        *capture_is_combined_plane = true;
+        gsr_kms_response_item *largest_drm = find_largest_drm(self->params.kms_response);
+        if(largest_drm && (int)largest_drm->width >= self->capture_pos.x + self->monitor_size.x && (int)largest_drm->height >= self->capture_pos.y + self->monitor_size.y) {
+            drm_fd = largest_drm;
+            *capture_is_combined_plane = true;
+        }
     }
 
     return drm_fd;
@@ -803,9 +815,6 @@ static void gsr_capture_kms_update_connector_ids(gsr_capture_kms *self) {
         return;
 
     self->last_time_monitor_check = now;
-    /* TODO: Assume for now that there is only 1 framebuffer for all monitors and it doesn't change */
-    if(self->is_x11)
-        return;
 
     self->crtc_connector_id = 0;
 
@@ -819,7 +828,7 @@ static void gsr_capture_kms_update_connector_ids(gsr_capture_kms *self) {
     // for_each_active_monitor_output(self->params.egl->window, self->params.egl->card_path, connection_type, monitor_callback, &monitor_callback_userdata);
 
     gsr_monitor monitor;
-    if(!get_monitor_by_name(self->params.egl->window, self->params.egl->card_path, connection_type, self->params.display_to_capture, &monitor)) {
+    if(!get_monitor_by_name(self->params.egl->window, self->params.kms_card_path, connection_type, self->params.display_to_capture, &monitor)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_kms_update_connector_ids: failed to find monitor by name \"%s\"", self->params.display_to_capture);
         return;
     }
@@ -838,6 +847,7 @@ static void gsr_capture_kms_update_connector_ids(gsr_capture_kms *self) {
         self->capture_size = monitor.size;
     else
         self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
+    self->monitor_size = self->capture_size;
 }
 
 static void gsr_capture_kms_pre_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
@@ -859,11 +869,11 @@ static void gsr_capture_kms_pre_capture(gsr_capture *cap, gsr_capture_metadata *
     if(!self->drm_fd)
         return;
 
-    if(self->params.kde_night_light || drm_plane_is_hdr(self->drm_fd))
+    if(self->params.kde_night_light || drm_connector_is_hdr(self->drm_fd))
         gsr_capture_kms_update_crtc_color_ops(self, color_conversion);
 
     if(self->params.hdr) {
-        if(drm_plane_is_hdr(self->drm_fd))
+        if(gsr_capture_kms_plane_is_hdr(self, self->drm_fd))
             gsr_kms_set_hdr_metadata(self, self->drm_fd);
         else
             gsr_kms_set_sdr_in_hdr_metadata(self);
@@ -872,7 +882,10 @@ static void gsr_capture_kms_pre_capture(gsr_capture *cap, gsr_capture_metadata *
     const gsr_monitor_rotation plane_rotation = kms_rotation_to_gsr_monitor_rotation(self->drm_fd->rotation);
     self->final_monitor_rotation = self->capture_is_combined_plane ? GSR_MONITOR_ROT_0 : sub_rotations(self->display_server_monitor_rotation, plane_rotation);
 
-    self->capture_size = rotate_capture_size_if_rotated(self, (vec2i){ self->drm_fd->src_w, self->drm_fd->src_h }, self->final_monitor_rotation);
+    if(self->capture_is_combined_plane)
+        self->capture_size = self->monitor_size;
+    else
+        self->capture_size = rotate_capture_size_if_rotated(self, (vec2i){ self->drm_fd->src_w, self->drm_fd->src_h }, self->final_monitor_rotation);
     if(self->params.region_size.x > 0 && self->params.region_size.y > 0)
         self->capture_size = self->params.region_size;
 
@@ -1046,7 +1059,7 @@ static bool gsr_capture_kms_uses_external_image(gsr_capture *cap) {
     return true;
 }
 
-static bool gsr_capture_kms_set_hdr_metadata(gsr_capture *cap, AVMasteringDisplayMetadata *mastering_display_metadata, AVContentLightMetadata *light_metadata) {
+static bool gsr_capture_kms_get_frame_hdr_metadata(gsr_capture *cap, AVMasteringDisplayMetadata *mastering_display_metadata, AVContentLightMetadata *light_metadata) {
     gsr_capture_kms *self = cap->priv;
 
     if(!self->hdr_metadata_set)
@@ -1132,7 +1145,7 @@ gsr_capture* gsr_capture_kms_create(const gsr_capture_kms_params *params) {
         .pre_capture = gsr_capture_kms_pre_capture,
         .capture = gsr_capture_kms_capture,
         .uses_external_image = gsr_capture_kms_uses_external_image,
-        .set_hdr_metadata = gsr_capture_kms_set_hdr_metadata,
+        .get_frame_hdr_metadata = gsr_capture_kms_get_frame_hdr_metadata,
         //.is_damaged = gsr_capture_kms_is_damaged,
         //.clear_damage = gsr_capture_kms_clear_damage,
         .destroy = gsr_capture_kms_destroy,

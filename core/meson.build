@@ -1,4 +1,4 @@
-project('sourisgsr', 'c', 'cpp', version : '6.1.4', default_options : ['c_std=gnu11', 'cpp_std=c++17', 'warning_level=2'])
+project('sourisgsr', 'c', 'cpp', version : '6.1.6', default_options : ['c_std=gnu11', 'cpp_std=c++17', 'warning_level=2'])
 
 is_windows = build_machine.system() == 'windows'
 is_linux = build_machine.system() == 'linux'

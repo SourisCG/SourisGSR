@@ -7,7 +7,7 @@ similar to shadowplay on windows. This is the fastest screen recording tool for 
 This screen recorder can be used for recording your desktop offline, for live streaming and for nvidia shadowplay-like instant replay,
 where only the last few minutes are saved.
 
-This software can also take screenshots.
+This software can also take screenshots or record audio.
 
 This is a cli-only tool, if you want an UI for this check out [GPU Screen Recorder GTK](https://git.dec05eba.com/gpu-screen-recorder-gtk/) or if you prefer a ShadowPlay-like UI then check out [GPU Screen Recorder UI](https://git.dec05eba.com/gpu-screen-recorder-ui/).
 
@@ -21,6 +21,7 @@ Supported video codecs:
 Supported audio codecs:
 * Opus (default)
 * AAC
+* MP3
 
 Supported image formats:
 * JPEG
@@ -133,6 +134,10 @@ in this case you could record a window or a monitor with the name `DP-1`.\
 To list available audio devices that you can use you can run `sgsr --list-audio-devices` and the name to use is on the left size of the `|`.\
 To list available audio application names that you can use you can run `sgsr --list-application-audio`.\
 You can run `sgsr --info` to list more information about the system, such as the device that is used for capture and video encoding and supported codecs. These commands can be parsed by scripts/programs.
+## Audio only recording
+The `-w` option is optional. When it's not used then only audio is recorded and `-a` is required, for example: `sgsr -a default_output -o audio.mp3`.\
+`.mp3` files always use the mp3 audio codec, which requires FFmpeg to be built with libmp3lame. The audio codec can also be set explicitly with `-ac` for other file formats, for example `-ac aac`.\
+Audio only recording doesn't support replay mode (`-r` and `-ro`).
 ## Replay mode
 Run `sgsr` with the `-c mp4` and `-r` option, for example: `sgsr -w screen -f 60 -r 30 -c mp4 -o ~/Videos`. Note that in this case, `-o` should point to a directory.\
 If `-df yes` is set, replays are save in folders based on the date.
@@ -294,6 +299,9 @@ On KDE Plasma the night light tint is automatically removed from the recording (
 On other compositors you can record with desktop portal option (`-w portal`) instead which ignores night light, if you are ok with recording without HDR.
 ## Kdenlive says that the video is not usable for editing because it has variable frame rate
 To fix this you can either just press cancel, which will allow you to continue or record the video in .mkv format or constant frame rate (-fm cfr). I recommend recording the video in .mkv format and variable frame rate (-fm vfr).
+## Is the video lost if my system crashes while recording?
+No. `.mp4` and `.mov` files are recorded in hybrid fragmented mode, which means that the video file is still playable if the system crashes or if GPU Screen Recorder is killed while recording, just like `.mkv` files. The file is converted into a regular non-fragmented file when the recording is stopped, so it stays compatible with software that doesn't support fragmented mp4 files.\
+This requires FFmpeg 8.1 or later. GPU Screen Recorder shows a warning when recording to `.mp4` or `.mov` with an older FFmpeg version, in which case the video file is unplayable if the recording is not stopped properly.
 ## GPU Screen Recorder starts lagging after 30-40 minutes when launching GPU Screen Recorder from steam command launcher
 This is a [steam issue](https://github.com/ValveSoftware/steam-for-linux/issues/11446). Prepend the sgsr command with `LD_PREFIX=""`, for example `LD_PREFIX="" sgsr -w screen -o video.mp4`.
 ## How do I apply audio effects, such as noise suppression?
@@ -347,3 +355,5 @@ Globals `-mic-volume/-system-volume/-app-volume` default 100. Live update during
 exposes the same globals plus per-row `vol` entries. `pavucontrol` Recording tab is legacy upstream advice, not needed.
 ## My game and recorded video is stuttering but my frame rate is high
 This is an issue with linux kernel graphics scheduling when the gpu usage is 99-100%. The only workaround at the moment is to either run X11 with the compositor disabled or on Wayland it may work if you disable the screen tearing option in the desktop environment/compositor display settings and/or enable vsync in the game.
+## DisplayLink doesn't work
+GPU Screen Recorder doesn't support DisplayLink at the moment with monitor capture. On X11 it may still work, if it doesn't you can record a window instead (`-w <window_id>`). On Wayland you have to record with desktop portal instead (`-w portal`).

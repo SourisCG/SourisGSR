@@ -11,7 +11,8 @@ typedef enum {
     GSR_GPU_VENDOR_INTEL,
     GSR_GPU_VENDOR_NVIDIA,
     GSR_GPU_VENDOR_BROADCOM,
-    GSR_GPU_VENDOR_APPLE
+    GSR_GPU_VENDOR_APPLE,
+    GSR_GPU_VENDOR_UNKNOWN,
 } gsr_gpu_vendor;
 
 typedef struct {
@@ -77,6 +78,7 @@ typedef enum {
     GSR_AUDIO_CODEC_AAC,
     GSR_AUDIO_CODEC_OPUS,
     GSR_AUDIO_CODEC_FLAC,
+    GSR_AUDIO_CODEC_MP3,
 } gsr_audio_codec;
 
 typedef enum {

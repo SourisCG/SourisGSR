@@ -1,4 +1,4 @@
-.TH GPU-SCREEN-RECORDER 1 "2026-08-18" "6.0.1" "GPU Screen Recorder Manual"
+.TH GPU-SCREEN-RECORDER 1 "2026-10-22" "6.1.5" "GPU Screen Recorder Manual"
 .SH NAME
 sgsr \- The fastest screen recording tool for Linux
 .SH SYNOPSIS
@@ -54,7 +54,14 @@ Minimal performance impact compared to traditional screen recorders
 .SS Capture Options
 .TP
 .BI \-w " window_id|monitor|focused|portal|region|v4l2_device_path"
-Specify what to record.
+Specify what to record. This option is optional. When it's not used then
+.B \-a
+is required and only audio is recorded, for example:
+.B "sgsr -a default_output -o audio.mp3"
+.br
+Audio only recording doesn't support replay mode
+.RB ( \-r " and " \-ro ).
+
 Formats:
 .RS
 .IP \(bu 3
@@ -214,9 +221,22 @@ Format is width x height + X offset + Y offset. Set width and height to 0 to cap
 It is compatible with tools such as slop (X11) and slurp (Wayland).
 .TP
 .BI \-c " container_format"
-Container format (mp4, mkv, flv, webm). Defaults to extension from
+Container format (mp4, mkv, flv, webm, mp3). Defaults to extension from
 .B \-o
 filename.
+.br
+The mp3 container holds audio only and can only be used when recording without the
+.B \-w
+option.
+
+With FFmpeg 8.1 or later .mp4 and .mov files are recorded in hybrid fragmented mode, which means that the video file is still playable
+if the system crashes or if GPU Screen Recorder is killed while recording, just like .mkv files.
+.br
+The file is converted into a regular non-fragmented file when the recording is stopped, so it stays compatible with software that
+doesn't support fragmented mp4 files.
+.br
+GPU Screen Recorder shows a warning when recording to .mp4 or .mov with an older FFmpeg version, in which case the video file is
+unplayable if the recording is not stopped properly.
 .TP
 .BI \-s " WxH"
 Output resolution limit (e.g., 1920x1080). The captured content is scaled to fit within this
@@ -282,11 +302,13 @@ System/output gain in percent, recording only (default: 100).
 .BI \-app\-volume " 0-100"
 Application audio gain in percent, recording only (default: 100).
 .TP
-.BI \-ac " aac|opus|flac"
+.BI \-ac " aac|opus|flac|mp3"
 Audio codec (default: opus for mp4/mkv, aac otherwise). FLAC temporarily disabled.
+.br
+\&.mp3 files always use the mp3 audio codec. The mp3 audio codec requires FFmpeg to be built with libmp3lame.
 .TP
 .BI \-ab " bitrate"
-Audio bitrate in kbps (default: 128 for opus/flac, 160 for aac). 0 = automatic.
+Audio bitrate in kbps (default: 128 for opus/flac, 160 for aac, 192 for mp3). 0 = automatic.
 .SS Video Quality Options
 .TP
 .BI \-k " codec"
@@ -450,6 +472,14 @@ Show version (5.10.2).
 .TP
 .B \-\-info
 Show system info (codecs, capture options).
+
+Note that this command can be slow on some systems. It's recommended in applications that you use it once to list supported video codecs
+.br
+and then use
+.B --list-capture-options
+or
+.B --list-monitors
+which is faster.
 .TP
 .B \-\-list\-capture\-options
 List available capture sources (window, monitors, portal, v4l2 device path).
@@ -637,6 +667,13 @@ sgsr -w $(xdotool selectwindow) -f 60 -o video.mp4
 .RE
 .fi
 .PP
+.B Record desktop audio only, without video:
+.nf
+.RS
+sgsr -a default_output -o audio.mp3
+.RE
+.fi
+.PP
 .B Instant replay (last 60 seconds):
 .nf
 .RS
@@ -762,6 +799,8 @@ Portal session token storage (default location).
 Some video editors don't support videos in variable frame rate mode.
 
 Change video container to .mkv or capture in constant frame rate mode instead to workaround this issue
+.IP \(bu 3
+\&.mp4, .mov and .mkv files are still playable if the system crashes while recording (FFmpeg 8.1 or later is required for .mp4 and .mov)
 .IP \(bu 3
 Variable frame rate may cause issues in some video players (use MPV)
 .IP \(bu 3
