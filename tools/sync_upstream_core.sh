@@ -45,3 +45,4 @@ done < <(git -C "$UP" diff --name-status "$OLD" "$NEW")
 if [ ${#conflicts[@]} -gt 0 ]; then
   printf '\nConflicts:\n'; printf '  %s\n' "${conflicts[@]}"; exit 1
 fi
+

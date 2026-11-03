@@ -279,6 +279,8 @@ static int recorder_setup_video_encoder(gsr_recorder *self) {
     color_conversion_params.color_range = self->settings.color_range;
     color_conversion_params.egl = self->egl;
     color_conversion_params.load_external_image_shader = gsr_video_sources_uses_external_image(self->video_sources);
+    color_conversion_params.scaler_mode = (int)self->settings.scaler_mode;
+    color_conversion_params.cas_sharpness = self->settings.cas_sharpness;
     gsr_video_encoder_get_textures(self->video_encoder, color_conversion_params.destination_textures, color_conversion_params.destination_textures_size, &color_conversion_params.num_destination_textures, &color_conversion_params.destination_color);
 
     self->color_conversion_initialized = true;
@@ -372,13 +374,13 @@ static int recorder_setup_audio_track(gsr_recorder *self, const gsr_merged_audio
     if(gsr_audio_inputs_has_app_audio(merged_audio_inputs)) {
         assert(!use_amix);
 #ifdef GSR_APP_AUDIO
-        return gsr_audio_track_init_application_input(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, self->pipewire_audio, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent);
+        return gsr_audio_track_init_application_input(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, self->pipewire_audio, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent, self->settings.audio_limiter_enabled);
 #else
         return GSR_ERROR_UNSUPPORTED;
 #endif
     }
 
-    return gsr_audio_track_init_device_inputs(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, src_filter_ctx, use_amix, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent);
+    return gsr_audio_track_init_device_inputs(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, src_filter_ctx, use_amix, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent, self->settings.audio_limiter_enabled, self->settings.mic_noise_suppression);
 }
 
 static int recorder_setup_audio(gsr_recorder *self) {

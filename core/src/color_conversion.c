@@ -174,6 +174,88 @@ static const char* color_format_range_get_transform_matrix(gsr_destination_color
     return NULL;
 }
 
+#define HQ_SCALER_GLSL(sampler_type) \
+    "uniform int u_scaler_mode;                                                                      \n" \
+    "uniform float u_cas_sharpness;                                                                  \n" \
+    "uniform vec2 u_source_size;                                                                     \n" \
+    "uniform vec2 u_dest_size;                                                                       \n" \
+    "float lanczos_sinc(float x) {                                                                   \n" \
+    "    x *= 3.14159265359;                                                                         \n" \
+    "    if(abs(x) < 1e-4) return 1.0;                                                               \n" \
+    "    return sin(x) / x;                                                                          \n" \
+    "}                                                                                               \n" \
+    "float lanczos_w(float x) {                                                                      \n" \
+    "    if(abs(x) >= 3.0) return 0.0;                                                               \n" \
+    "    return lanczos_sinc(x) * lanczos_sinc(x / 3.0);                                             \n" \
+    "}                                                                                               \n" \
+    "vec4 sample_filtered(" sampler_type " tex, vec2 uv) {                                          \n" \
+    "    if(u_scaler_mode == 4 || u_source_size.x <= 1.0) {                                         \n" \
+    "        return texture(tex, uv);                                                                \n" \
+    "    }                                                                                           \n" \
+    "    vec2 src_step = 1.0 / u_source_size;                                                        \n" \
+    "    vec2 dst_step = (u_dest_size.x > 1.0 && u_dest_size.y > 1.0) ? (1.0 / u_dest_size) : src_step; \n" \
+    "    vec2 scale = max(u_source_size / max(u_dest_size, vec2(1.0)), vec2(1.0));                   \n" \
+    "    if(u_scaler_mode == 1 || u_scaler_mode == 0) { /* Lanczos-3 HQ (Default/Auto) */           \n" \
+    "        vec2 step_uv = src_step * min(scale * 0.6, vec2(2.5));                                  \n" \
+    "        vec4 col = vec4(0.0);                                                                   \n" \
+    "        float total = 0.0;                                                                      \n" \
+    "        for(int y = -2; y <= 2; ++y) {                                                          \n" \
+    "            float wy = lanczos_w(float(y) * 0.65);                                              \n" \
+    "            for(int x = -2; x <= 2; ++x) {                                                      \n" \
+    "                float wx = lanczos_w(float(x) * 0.65);                                          \n" \
+    "                float w = wx * wy;                                                              \n" \
+    "                col += texture(tex, uv + vec2(float(x), float(y)) * step_uv) * w;               \n" \
+    "                total += w;                                                                     \n" \
+    "            }                                                                                   \n" \
+    "        }                                                                                       \n" \
+    "        return total > 0.0 ? (col / total) : texture(tex, uv);                                  \n" \
+    "    } else if(u_scaler_mode == 2) { /* Catmull-Rom Bicubic */                                  \n" \
+    "        vec2 pos = uv * u_source_size - 0.5;                                                        \n" \
+    "        vec2 f = fract(pos);                                                                        \n" \
+    "        vec2 f2 = f * f;                                                                        \n" \
+    "        vec2 f3 = f2 * f;                                                                       \n" \
+    "        vec2 w0 = -0.5*f3 + f2 - 0.5*f;                                                         \n" \
+    "        vec2 w1 = 1.5*f3 - 2.5*f2 + 1.0;                                                        \n" \
+    "        vec2 w2 = -1.5*f3 + 2.0*f2 + 0.5*f;                                                     \n" \
+    "        vec2 w3 = 0.5*f3 - 0.5*f2;                                                              \n" \
+    "        vec2 s0 = w0 + w1;                                                                      \n" \
+    "        vec2 s1 = w2 + w3;                                                                      \n" \
+    "        vec2 f0 = w1 / max(s0, vec2(1e-4));                                                     \n" \
+    "        vec2 f1 = w3 / max(s1, vec2(1e-4));                                                     \n" \
+    "        vec2 t0 = (floor(pos) - 0.5 + f0) * src_step;                                           \n" \
+    "        vec2 t1 = (floor(pos) + 1.5 + f1) * src_step;                                           \n" \
+    "        return (texture(tex, vec2(t0.x, t0.y)) * s0.x * s0.y +                                  \n" \
+    "                texture(tex, vec2(t1.x, t0.y)) * s1.x * s0.y +                                  \n" \
+    "                texture(tex, vec2(t0.x, t1.y)) * s0.x * s1.y +                                  \n" \
+    "                texture(tex, vec2(t1.x, t1.y)) * s1.x * s1.y);                                  \n" \
+    "    } else if(u_scaler_mode == 3) { /* Area downsampling (Box 4-tap) */                         \n" \
+    "        vec2 off = dst_step * 0.35;                                                             \n" \
+    "        vec4 c0 = texture(tex, uv + vec2(-off.x, -off.y));                                      \n" \
+    "        vec4 c1 = texture(tex, uv + vec2( off.x, -off.y));                                      \n" \
+    "        vec4 c2 = texture(tex, uv + vec2(-off.x,  off.y));                                      \n" \
+    "        vec4 c3 = texture(tex, uv + vec2( off.x,  off.y));                                      \n" \
+    "        return (c0 + c1 + c2 + c3) * 0.25;                                                      \n" \
+    "    }                                                                                           \n" \
+    "    return texture(tex, uv);                                                                    \n" \
+    "}                                                                                               \n" \
+    "vec4 apply_cas(" sampler_type " tex, vec2 uv, vec4 center) {                                   \n" \
+    "    if(u_cas_sharpness <= 0.001) return center;                                                 \n" \
+    "    vec2 dst_step = (u_dest_size.x > 1.0 && u_dest_size.y > 1.0) ? (1.0 / u_dest_size) : (1.0 / u_source_size); \n" \
+    "    vec3 a = texture(tex, uv + vec2(0.0, -dst_step.y)).rgb;                                     \n" \
+    "    vec3 b = texture(tex, uv + vec2(-dst_step.x, 0.0)).rgb;                                     \n" \
+    "    vec3 c = center.rgb;                                                                        \n" \
+    "    vec3 d = texture(tex, uv + vec2(dst_step.x, 0.0)).rgb;                                      \n" \
+    "    vec3 e = texture(tex, uv + vec2(0.0, dst_step.y)).rgb;                                      \n" \
+    "    vec3 min_c = min(c, min(min(a, b), min(d, e)));                                             \n" \
+    "    vec3 max_c = max(c, max(max(a, b), max(d, e)));                                             \n" \
+    "    vec3 amp = clamp(min(min_c, 1.0 - max_c) / max(max_c, vec3(1e-4)), vec3(0.0), vec3(1.0));  \n" \
+    "    amp = sqrt(amp);                                                                            \n" \
+    "    float peak = -mix(8.0, 4.5, clamp(u_cas_sharpness, 0.0, 1.0));                              \n" \
+    "    vec3 w = amp / peak;                                                                        \n" \
+    "    vec3 res = (a * w + b * w + d * w + e * w + c) / (1.0 + 4.0 * w);                           \n" \
+    "    return vec4(clamp(res, 0.0, 1.0), center.a);                                               \n" \
+    "}                                                                                               \n"
+
 static int load_graphics_shader_y(gsr_shader *shader, gsr_egl *egl, gsr_color_graphics_uniforms *uniforms, gsr_destination_color color_format, gsr_color_range color_range, bool external_texture, bool hdr) {
     const char *color_transform_matrix = color_format_range_get_transform_matrix(color_format, color_range);
 
@@ -195,7 +277,7 @@ static int load_graphics_shader_y(gsr_shader *shader, gsr_egl *egl, gsr_color_gr
     const char *brightness = color_format == GSR_DESTINATION_COLOR_NV12 ? "1.007049345" : "1.0";
     char main_code[1024];
     snprintf(main_code, sizeof(main_code),
-        "  vec4 pixel = texture(tex1, texcoords_out);                                    \n"
+        "  vec4 pixel = apply_cas(tex1, texcoords_out, sample_filtered(tex1, texcoords_out));           \n"
         "%s"
         "  FragColor.x = (RGBtoYUV * vec4(pixel.rgb, 1.0)).x*%s;                         \n"
         "  FragColor.w = pixel.a;                                                        \n", hdr ? APPLY_HDR_TO_SDR_TONE_MAPPING : "", brightness);
@@ -212,10 +294,11 @@ static int load_graphics_shader_y(gsr_shader *shader, gsr_egl *egl, gsr_color_gr
             "out vec4 FragColor;                                                             \n"
             "%s"
             "%s"
+            "%s"
             "void main()                                                                     \n"
             "{                                                                               \n"
             "%s"
-            "}                                                                               \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                               \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("samplerExternalOES"), main_code);
     } else {
         snprintf(fragment_shader, sizeof(fragment_shader),
             "#version 300 es                                                                 \n"
@@ -225,10 +308,11 @@ static int load_graphics_shader_y(gsr_shader *shader, gsr_egl *egl, gsr_color_gr
             "out vec4 FragColor;                                                             \n"
             "%s"
             "%s"
+            "%s"
             "void main()                                                                     \n"
             "{                                                                               \n"
             "%s"
-            "}                                                                               \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                               \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("sampler2D"), main_code);
     }
 
     if(gsr_shader_init(shader, egl, vertex_shader, fragment_shader) != 0)
@@ -244,6 +328,10 @@ static int load_graphics_shader_y(gsr_shader *shader, gsr_egl *egl, gsr_color_gr
     uniforms->gamma_lut_enabled = egl->glGetUniformLocation(shader->program_id, "gamma_lut_enabled");
     uniforms->color_matrix_transfer = egl->glGetUniformLocation(shader->program_id, "color_matrix_transfer");
     uniforms->color_matrix = egl->glGetUniformLocation(shader->program_id, "color_matrix");
+    uniforms->scaler_mode = egl->glGetUniformLocation(shader->program_id, "u_scaler_mode");
+    uniforms->cas_sharpness = egl->glGetUniformLocation(shader->program_id, "u_cas_sharpness");
+    uniforms->source_size = egl->glGetUniformLocation(shader->program_id, "u_source_size");
+    uniforms->dest_size = egl->glGetUniformLocation(shader->program_id, "u_dest_size");
 
     egl->glUseProgram(shader->program_id);
     egl->glUniform1i(egl->glGetUniformLocation(shader->program_id, "gamma_lut"), 1);
@@ -271,7 +359,7 @@ static unsigned int load_graphics_shader_uv(gsr_shader *shader, gsr_egl *egl, gs
 
     char main_code[1024];
     snprintf(main_code, sizeof(main_code),
-            "  vec4 pixel = texture(tex1, texcoords_out);                                          \n"
+            "  vec4 pixel = apply_cas(tex1, texcoords_out, sample_filtered(tex1, texcoords_out)); \n"
             "%s"
             "  FragColor.xy = (RGBtoYUV * vec4(pixel.rgb, 1.0)).yz;                                \n"
             "  FragColor.w = pixel.a;                                                              \n", hdr ? APPLY_HDR_TO_SDR_TONE_MAPPING : "");
@@ -288,10 +376,11 @@ static unsigned int load_graphics_shader_uv(gsr_shader *shader, gsr_egl *egl, gs
             "out vec4 FragColor;                                                                   \n"
             "%s"
             "%s"
+            "%s"
             "void main()                                                                           \n"
             "{                                                                                     \n"
             "%s"
-            "}                                                                                     \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                                     \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("samplerExternalOES"), main_code);
     } else {
         snprintf(fragment_shader, sizeof(fragment_shader),
             "#version 300 es                                                                       \n"
@@ -301,10 +390,11 @@ static unsigned int load_graphics_shader_uv(gsr_shader *shader, gsr_egl *egl, gs
             "out vec4 FragColor;                                                                   \n"
             "%s"
             "%s"
+            "%s"
             "void main()                                                                           \n"
             "{                                                                                     \n"
             "%s"
-            "}                                                                                     \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                                     \n", color_transform_matrix, hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("sampler2D"), main_code);
     }
 
     if(gsr_shader_init(shader, egl, vertex_shader, fragment_shader) != 0)
@@ -320,6 +410,10 @@ static unsigned int load_graphics_shader_uv(gsr_shader *shader, gsr_egl *egl, gs
     uniforms->gamma_lut_enabled = egl->glGetUniformLocation(shader->program_id, "gamma_lut_enabled");
     uniforms->color_matrix_transfer = egl->glGetUniformLocation(shader->program_id, "color_matrix_transfer");
     uniforms->color_matrix = egl->glGetUniformLocation(shader->program_id, "color_matrix");
+    uniforms->scaler_mode = egl->glGetUniformLocation(shader->program_id, "u_scaler_mode");
+    uniforms->cas_sharpness = egl->glGetUniformLocation(shader->program_id, "u_cas_sharpness");
+    uniforms->source_size = egl->glGetUniformLocation(shader->program_id, "u_source_size");
+    uniforms->dest_size = egl->glGetUniformLocation(shader->program_id, "u_dest_size");
 
     egl->glUseProgram(shader->program_id);
     egl->glUniform1i(egl->glGetUniformLocation(shader->program_id, "gamma_lut"), 1);
@@ -345,7 +439,7 @@ static unsigned int load_graphics_shader_rgb(gsr_shader *shader, gsr_egl *egl, g
 
     char main_code[1024];
     snprintf(main_code, sizeof(main_code),
-            "  vec4 pixel = texture(tex1, texcoords_out);                                          \n"
+            "  vec4 pixel = apply_cas(tex1, texcoords_out, sample_filtered(tex1, texcoords_out)); \n"
             "%s"
             "  FragColor = pixel;                                                                  \n", hdr ? APPLY_HDR_TO_SDR_TONE_MAPPING : "");
 
@@ -360,10 +454,11 @@ static unsigned int load_graphics_shader_rgb(gsr_shader *shader, gsr_egl *egl, g
             "uniform samplerExternalOES tex1;                                                      \n"
             "out vec4 FragColor;                                                                   \n"
             "%s"
+            "%s"
             "void main()                                                                           \n"
             "{                                                                                     \n"
             "%s"
-            "}                                                                                     \n", hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                                     \n", hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("samplerExternalOES"), main_code);
     } else {
         snprintf(fragment_shader, sizeof(fragment_shader),
             "#version 300 es                                                                       \n"
@@ -372,10 +467,11 @@ static unsigned int load_graphics_shader_rgb(gsr_shader *shader, gsr_egl *egl, g
             "uniform sampler2D tex1;                                                               \n"
             "out vec4 FragColor;                                                                   \n"
             "%s"
+            "%s"
             "void main()                                                                           \n"
             "{                                                                                     \n"
             "%s"
-            "}                                                                                     \n", hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", main_code);
+            "}                                                                                     \n", hdr ? HDR_TO_SDR_TONE_MAPPING COLOR_MATRIX_GLSL GAMMA_LUT_GLSL : "", HQ_SCALER_GLSL("sampler2D"), main_code);
     }
 
     if(gsr_shader_init(shader, egl, vertex_shader, fragment_shader) != 0)
@@ -391,6 +487,10 @@ static unsigned int load_graphics_shader_rgb(gsr_shader *shader, gsr_egl *egl, g
     uniforms->gamma_lut_enabled = egl->glGetUniformLocation(shader->program_id, "gamma_lut_enabled");
     uniforms->color_matrix_transfer = egl->glGetUniformLocation(shader->program_id, "color_matrix_transfer");
     uniforms->color_matrix = egl->glGetUniformLocation(shader->program_id, "color_matrix");
+    uniforms->scaler_mode = egl->glGetUniformLocation(shader->program_id, "u_scaler_mode");
+    uniforms->cas_sharpness = egl->glGetUniformLocation(shader->program_id, "u_cas_sharpness");
+    uniforms->source_size = egl->glGetUniformLocation(shader->program_id, "u_source_size");
+    uniforms->dest_size = egl->glGetUniformLocation(shader->program_id, "u_dest_size");
 
     egl->glUseProgram(shader->program_id);
     egl->glUniform1i(egl->glGetUniformLocation(shader->program_id, "gamma_lut"), 1);
@@ -937,12 +1037,25 @@ static void gsr_color_conversion_swizzle_reset(gsr_color_conversion *self, unsig
     }
 }
 
+static void gsr_color_conversion_set_scaler_uniforms(gsr_color_conversion *self, int shader_index, vec2f source_size, vec2f dest_size) {
+    if(self->graphics_uniforms[shader_index].scaler_mode >= 0)
+        self->params.egl->glUniform1i(self->graphics_uniforms[shader_index].scaler_mode, self->params.scaler_mode);
+    if(self->graphics_uniforms[shader_index].cas_sharpness >= 0)
+        self->params.egl->glUniform1f(self->graphics_uniforms[shader_index].cas_sharpness, self->params.cas_sharpness);
+    if(self->graphics_uniforms[shader_index].source_size >= 0)
+        self->params.egl->glUniform2f(self->graphics_uniforms[shader_index].source_size, source_size.x, source_size.y);
+    if(self->graphics_uniforms[shader_index].dest_size >= 0)
+        self->params.egl->glUniform2f(self->graphics_uniforms[shader_index].dest_size, dest_size.x, dest_size.y);
+}
+
 static void gsr_color_conversion_draw_graphics(gsr_color_conversion *self, unsigned int texture_id, bool external_texture, gsr_rotation rotation, gsr_flip flip, float rotation_matrix[2][2], vec2i source_position, vec2i source_size, vec2i destination_pos, vec2i texture_size, vec2f scale, gsr_source_color source_color) {
     if(source_size.x == 0 || source_size.y == 0)
         return;
 
     const vec2i dest_texture_size = self->params.destination_textures_size[0];
     const unsigned int texture_target = external_texture ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
+    const vec2f effective_source_size = (texture_size.x > 0 && texture_size.y > 0) ? (vec2f){(float)texture_size.x, (float)texture_size.y} : (vec2f){(float)source_size.x, (float)source_size.y};
+    const vec2f effective_dest_size = {(float)dest_texture_size.x, (float)dest_texture_size.y};
 
     if(rotation == GSR_ROT_90 || rotation == GSR_ROT_270) {
         const float tmp = texture_size.x;
@@ -1027,6 +1140,7 @@ static void gsr_color_conversion_draw_graphics(gsr_color_conversion *self, unsig
                     else
                         shader_index = external_texture ? GRAPHICS_SHADER_INDEX_Y_EXTERNAL : GRAPHICS_SHADER_INDEX_Y;
                     gsr_shader_use(&self->graphics_shaders[shader_index]);
+                    gsr_color_conversion_set_scaler_uniforms(self, shader_index, effective_source_size, effective_dest_size);
                     self->params.egl->glUniformMatrix2fv(self->graphics_uniforms[shader_index].rotation_matrix, 1, GL_TRUE, (const float*)rotation_matrix);
                     self->params.egl->glUniform2f(self->graphics_uniforms[shader_index].offset, pos_norm.x, pos_norm.y);
                     if(use_hdr_shaders) {
@@ -1048,6 +1162,7 @@ static void gsr_color_conversion_draw_graphics(gsr_color_conversion *self, unsig
                         else
                             shader_index = external_texture ? GRAPHICS_SHADER_INDEX_UV_EXTERNAL : GRAPHICS_SHADER_INDEX_UV;
                         gsr_shader_use(&self->graphics_shaders[shader_index]);
+                        gsr_color_conversion_set_scaler_uniforms(self, shader_index, effective_source_size, effective_dest_size);
                         self->params.egl->glUniformMatrix2fv(self->graphics_uniforms[shader_index].rotation_matrix, 1, GL_TRUE, (const float*)rotation_matrix);
                         self->params.egl->glUniform2f(self->graphics_uniforms[shader_index].offset, pos_norm.x, pos_norm.y);
                         if(use_hdr_shaders) {
@@ -1072,6 +1187,7 @@ static void gsr_color_conversion_draw_graphics(gsr_color_conversion *self, unsig
                     else
                         shader_index = external_texture ? GRAPHICS_SHADER_INDEX_RGB_EXTERNAL : GRAPHICS_SHADER_INDEX_RGB;
                     gsr_shader_use(&self->graphics_shaders[shader_index]);
+                    gsr_color_conversion_set_scaler_uniforms(self, shader_index, effective_source_size, effective_dest_size);
                     self->params.egl->glUniformMatrix2fv(self->graphics_uniforms[shader_index].rotation_matrix, 1, GL_TRUE, (const float*)rotation_matrix);
                     self->params.egl->glUniform2f(self->graphics_uniforms[shader_index].offset, pos_norm.x, pos_norm.y);
                     if(use_hdr_shaders) {

@@ -433,7 +433,7 @@ static int parse_audio_inputs(args_parser *arg_parser, gsr_audio_input_tracks *a
     if(audio_input_arg->num_values > 0)
         get_pulseaudio_inputs(&audio_devices);
 
-    const int parse_result = gsr_audio_input_tracks_parse(audio_input_tracks, audio_input_arg->values, audio_input_arg->num_values, &audio_devices);
+    const int parse_result = gsr_audio_input_tracks_parse_with_separate(audio_input_tracks, audio_input_arg->values, audio_input_arg->num_values, &audio_devices, arg_parser->settings.separate_audio_tracks);
     gsr_audio_devices_deinit(&audio_devices);
     return parse_result;
 }

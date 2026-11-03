@@ -1,3 +1,11 @@
 [workspace]
-members = ["souris-gsr-sdk", "examples/embed_basic", "examples/embed_replay", "examples/embed_stream", "examples/embed_volumes", "examples/embed_list"]
+members = [
+    "souris-gsr-sdk",
+    "tauri-plugin-souris-gsr",
+    "examples/embed_basic",
+    "examples/embed_replay",
+    "examples/embed_stream",
+    "examples/embed_volumes",
+    "examples/embed_list"
+]
 resolver = "2"

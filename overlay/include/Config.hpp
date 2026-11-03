@@ -65,6 +65,11 @@ namespace gsr {
         bool overclock = false;
         bool record_cursor = true;
         bool restore_portal_session = true;
+        bool remember_portal_window = false;
+        std::string scaler_mode = "lanczos";
+        int32_t cas_sharpness = 20;
+        bool audio_limiter_enabled = true;
+        bool mic_noise_suppression_enabled = false;
         bool low_power_mode = false;
         bool enable_vulkan_video_encoding = false;
 
@@ -175,6 +180,7 @@ namespace gsr {
         std::string replay_storage = "ram";
         ConfigHotkey start_stop_hotkey;
         ConfigHotkey save_hotkey;
+        ConfigHotkey save_custom_replay_hotkey;
         ConfigHotkey save_1_min_hotkey;
         ConfigHotkey save_10_min_hotkey;
     };
@@ -188,6 +194,11 @@ namespace gsr {
         std::string image_format = "jpg";
         bool record_cursor = true;
         bool restore_portal_session = true;
+        bool remember_portal_window = false;
+        std::string scaler_mode = "lanczos";
+        int32_t cas_sharpness = 20;
+        bool audio_limiter_enabled = true;
+        bool mic_noise_suppression_enabled = false;
 
         // TODO: Remove these in the future
         bool save_screenshot_in_game_folder = false;

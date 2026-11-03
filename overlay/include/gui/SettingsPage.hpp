@@ -7,6 +7,7 @@
 #include "RadioButton.hpp"
 #include "CheckBox.hpp"
 #include "Button.hpp"
+#include "Slider.hpp"
 #include "../GsrInfo.hpp"
 #include "../Config.hpp"
 
@@ -60,6 +61,11 @@ namespace gsr {
         std::unique_ptr<List> create_area_size_section();
         std::unique_ptr<Entry> create_video_width_entry();
         std::unique_ptr<Entry> create_video_height_entry();
+        std::unique_ptr<ComboBox> create_video_resolution_preset_box();
+        std::unique_ptr<ComboBox> create_scaler_mode_box();
+        std::unique_ptr<List> create_cas_sharpness_slider();
+        std::unique_ptr<Button> create_reset_portal_button();
+        std::unique_ptr<CheckBox> create_remember_portal_window_checkbox();
         std::unique_ptr<List> create_video_resolution();
         std::unique_ptr<List> create_video_resolution_section();
         std::unique_ptr<CheckBox> create_restore_portal_session_checkbox();
@@ -121,6 +127,7 @@ namespace gsr {
         std::unique_ptr<List> create_save_directory(const char *label);
         std::unique_ptr<ComboBox> create_container_box();
         std::unique_ptr<List> create_container_section();
+        std::unique_ptr<ComboBox> create_replay_time_preset_box();
         std::unique_ptr<List> create_replay_time_entry();
         std::unique_ptr<List> create_replay_time();
         std::unique_ptr<List> create_replay_storage();
@@ -227,6 +234,14 @@ namespace gsr {
         Entry *stream_url_entry_ptr = nullptr;
         Entry *stream_key_entry_ptr = nullptr;
         Entry *replay_time_entry_ptr = nullptr;
+        ComboBox *replay_time_preset_box_ptr = nullptr;
+        ComboBox *video_resolution_preset_box_ptr = nullptr;
+        ComboBox *scaler_mode_box_ptr = nullptr;
+        Slider *cas_sharpness_slider_ptr = nullptr;
+        CheckBox *audio_limiter_checkbox_ptr = nullptr;
+        CheckBox *mic_noise_suppression_checkbox_ptr = nullptr;
+        CheckBox *remember_portal_window_checkbox_ptr = nullptr;
+        List *portal_controls_row_ptr = nullptr;
         RadioButton *replay_storage_button_ptr = nullptr;
         Label *replay_time_label_ptr = nullptr;
         RadioButton *turn_on_replay_automatically_mode_ptr = nullptr;

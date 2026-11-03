@@ -1,0 +1,55 @@
+app-id: com.sourisgsr.recorder
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: sourisgsr
+
+finish-args:
+  # Wayland + X11 display access
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Audio access (PipeWire / PulseAudio)
+  - --socket=pulseaudio
+  # GPU direct acceleration & video encode
+  - --device=dri
+  - --device=all
+  - --share=ipc
+  # Storage permissions: auto-create Videos/SourisGSR
+  - --filesystem=xdg-videos/SourisGSR:create
+  # Wayland Portal screencast & notification access
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.KWin
+
+build-options:
+  cflags: -O3 -fstack-protector-strong
+  cxxflags: -O3 -fstack-protector-strong
+
+modules:
+  - name: libcap
+    buildsystem: autotools
+    sources:
+      - type: archive
+        url: https://kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.70.tar.xz
+        sha256: 0e806e4091fb75c2e1762145b4c9e8316c4e0374e2536a0d268d0ee5dc9ffaa3
+
+  - name: sourisgsr-core
+    buildsystem: meson
+    config-opts:
+      - --buildtype=release
+      - -Dportal=true
+    sources:
+      - type: dir
+        path: ../../core
+
+  - name: sourisgsr-app
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --manifest-path app/Cargo.toml
+      - install -Dm755 app/target/release/souris-gsr-app /app/bin/sourisgsr
+      - install -Dm644 overlay/icons/hicolor/128x128/apps/sourisgsr.png /app/share/icons/hicolor/128x128/apps/com.sourisgsr.recorder.png
+      - install -Dm644 overlay/sourisgsr.desktop /app/share/applications/com.sourisgsr.recorder.desktop
+    sources:
+      - type: dir
+        path: ../..
+

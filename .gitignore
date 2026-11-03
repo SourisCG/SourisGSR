@@ -1,5 +1,9 @@
 # SourisGSR
 sdk/rust/target/
+app/target/
+dist/
+sgsr-diagnosis.json
+tools/sgsr-selftest
 core/build/
 overlay/build/
 build/

@@ -36,6 +36,8 @@ bool gsr_plugins_init(gsr_plugins *self, gsr_plugin_init_params init_params, gsr
         .num_destination_textures = 1,
         .color_range = GSR_COLOR_RANGE_FULL,
         .load_external_image_shader = false,
+        .scaler_mode = 0,
+        .cas_sharpness = 0.0f,
         //.force_graphics_shader = false,
     };
     color_conversion_params.destination_textures[0] = self->texture;

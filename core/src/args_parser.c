@@ -3,6 +3,7 @@
 #include "../include/defs.h"
 #include "../include/egl.h"
 #include "../include/window/window.h"
+#include "../include/souris_scaler.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,7 +201,7 @@ static double args_get_double_by_key(Arg *args, int num_args, const char *key, d
 static void usage_header(void) {
     const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
     const char *program_name = inside_flatpak ? "flatpak run --command=sgsr com.sourisgsr.recorder" : "sgsr";
-    printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
+    printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH|preset] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
            "[-q <quality>] [-r <replay_buffer_size_sec>] [-replay-storage ram|disk] [-restart-replay-on-save yes|no] "
            "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3] [-ab <bitrate>] [-fm cfr|vfr|content] "
            "[-bm auto|qp|vbr|cbr] [-cr limited|full] [-tune performance|quality] [-df yes|no] [-sc <script_path>] [-p <plugin_path>] "
@@ -208,7 +209,8 @@ static void usage_header(void) {
            "[-fallback-cpu-encoding yes|no] [-o <output_file>] [-ro <output_directory>] [-ffmpeg-opts <options>] [-ffmpeg-video-opts <options>] [-ffmpeg-audio-opts <options>] "
            " [-auth <token>] [--list-capture-options [card_path]] "
            "[--list-monitors] [--list-audio-devices] [--list-application-audio] [--list-v4l2-devices] [-write-first-frame-ts yes|no] [-low-power yes|no] "
-           "[-ipc <socket_path>] [-mic-volume 0-100] [-system-volume 0-100] [-app-volume 0-100] [-v yes|no] [-gl-debug yes|no] [-exclude-metadata yes|no] [--version] [-h|--help]\n", program_name);
+           "[-ipc <socket_path>] [-mic-volume 0-200] [-system-volume 0-200] [-app-volume 0-200] [-separate-audio-tracks yes|no] [-audio-limiter yes|no] "
+           "[-mic-noise-suppression yes|no] [-scaler auto|lanczos|bicubic|area|bilinear] [-sharpen 0-100] [-v yes|no] [-gl-debug yes|no] [-exclude-metadata yes|no] [--version] [-h|--help]\n", program_name);
     fflush(stdout);
 }
 
@@ -306,10 +308,21 @@ static bool args_parser_set_values(args_parser *self) {
     self->settings.audio_bitrate = args_get_i64_by_key(self->args, NUM_ARGS, "-ab", 0);
     self->settings.audio_bitrate *= 1000LL;
 
-    /* SourisGSR: defaults 100% (no change). Recording-only gain. */
+    /* SourisGSR: defaults 100% (no change). Recording-only gain 0..200%. */
     self->settings.mic_volume_percent = (int)args_get_i64_by_key(self->args, NUM_ARGS, "-mic-volume", 100);
     self->settings.system_volume_percent = (int)args_get_i64_by_key(self->args, NUM_ARGS, "-system-volume", 100);
     self->settings.app_volume_percent = (int)args_get_i64_by_key(self->args, NUM_ARGS, "-app-volume", 100);
+    self->settings.separate_audio_tracks = args_get_boolean_by_key(self->args, NUM_ARGS, "-separate-audio-tracks", false);
+    self->settings.audio_limiter_enabled = args_get_boolean_by_key(self->args, NUM_ARGS, "-audio-limiter", true);
+    self->settings.mic_noise_suppression = args_get_boolean_by_key(self->args, NUM_ARGS, "-mic-noise-suppression", false);
+    self->settings.scaler_mode = SOURIS_SCALER_AUTO;
+    const char *scaler_str = args_get_value_by_key(self->args, NUM_ARGS, "-scaler");
+    if(scaler_str && !souris_scaler_mode_from_str(scaler_str, &self->settings.scaler_mode)) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "-scaler expects 'auto', 'lanczos', 'bicubic', 'area', or 'bilinear', got '%s'", scaler_str);
+        usage();
+        return false;
+    }
+    self->settings.cas_sharpness = (float)args_get_i64_by_key(self->args, NUM_ARGS, "-sharpen", 20) / 100.0f;
 
     self->settings.keyint = args_get_double_by_key(self->args, NUM_ARGS, "-keyint", 2.0);
 
@@ -394,14 +407,10 @@ static bool args_parser_set_values(args_parser *self) {
 
     const char *output_resolution_str = args_get_value_by_key(self->args, NUM_ARGS, "-s");
     if(output_resolution_str) {
-        if(sscanf(output_resolution_str, "%dx%d", &self->settings.output_resolution.x, &self->settings.output_resolution.y) != 2) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "invalid value for option -s '%s', expected a value in format WxH", output_resolution_str);
-            usage();
-            return false;
-        }
-
-        if(self->settings.output_resolution.x < 0 || self->settings.output_resolution.y < 0) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "invalid value for option -s '%s', expected width and height to be greater or equal to 0", output_resolution_str);
+        if(!souris_scaler_parse_resolution(output_resolution_str, 0, 0,
+                                           &self->settings.output_resolution.x,
+                                           &self->settings.output_resolution.y, NULL)) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "invalid value for option -s '%s', expected a preset ('720p', '900p', '1080p', '1440p', '2160p', 'native') or format WxH", output_resolution_str);
             usage();
             return false;
         }
@@ -614,10 +623,15 @@ args_parse_result args_parser_parse(args_parser *self, int argc, char **argv, co
     self->args[arg_index++] = (Arg){ .key = "-low-power",                     .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
     self->args[arg_index++] = (Arg){ .key = "-exclude-metadata",              .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
     self->args[arg_index++] = (Arg){ .key = "-ipc",                           .optional = true,  .list = false, .type = ARG_TYPE_STRING  };
-    /* SourisGSR: recording-only volumes 0-100, OBS style. Never touch the system. */
-    self->args[arg_index++] = (Arg){ .key = "-mic-volume",                    .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 100 };
-    self->args[arg_index++] = (Arg){ .key = "-system-volume",                 .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 100 };
-    self->args[arg_index++] = (Arg){ .key = "-app-volume",                    .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 100 };
+    /* SourisGSR: recording-only volumes 0-200, OBS style. Never touch the system. */
+    self->args[arg_index++] = (Arg){ .key = "-mic-volume",                    .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 200 };
+    self->args[arg_index++] = (Arg){ .key = "-system-volume",                 .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 200 };
+    self->args[arg_index++] = (Arg){ .key = "-app-volume",                    .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 200 };
+    self->args[arg_index++] = (Arg){ .key = "-separate-audio-tracks",         .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
+    self->args[arg_index++] = (Arg){ .key = "-audio-limiter",                 .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
+    self->args[arg_index++] = (Arg){ .key = "-mic-noise-suppression",         .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
+    self->args[arg_index++] = (Arg){ .key = "-scaler",                        .optional = true,  .list = false, .type = ARG_TYPE_STRING  };
+    self->args[arg_index++] = (Arg){ .key = "-sharpen",                       .optional = true,  .list = false, .type = ARG_TYPE_I64, .integer_value_min = 0, .integer_value_max = 100 };
     assert(arg_index == NUM_ARGS);
 
     for(int i = 1; i < argc; i += 2) {

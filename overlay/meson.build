@@ -11,6 +11,7 @@ endif
 src = [
     'src/window_texture.c',
     'src/Theme.cpp',
+    'src/AudioMeter.cpp',
     'src/gui/Widget.cpp',
     'src/gui/ScrollablePage.cpp',
     'src/gui/Button.cpp',

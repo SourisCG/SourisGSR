@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "../defs.h"
 #include "../vec2.h"
+#include "../souris_scaler.h"
 
 typedef struct {
     gsr_video_encoder_hardware video_encoder;
@@ -58,6 +59,13 @@ typedef struct {
     vec2i output_resolution;
     vec2i region_size;
     vec2i region_position;
+
+    /* SourisGSR scaler & audio DSP */
+    bool separate_audio_tracks;
+    bool audio_limiter_enabled;
+    bool mic_noise_suppression;
+    souris_scaler_mode_t scaler_mode;
+    float cas_sharpness;
 } gsr_recorder_settings;
 
 /* SourisGSR: default just the volume fields to 100% (call after
@@ -67,6 +75,11 @@ static inline void gsr_recorder_settings_init_souris_volumes(gsr_recorder_settin
         s->mic_volume_percent = 100;
         s->system_volume_percent = 100;
         s->app_volume_percent = 100;
+        s->separate_audio_tracks = false;
+        s->audio_limiter_enabled = true;
+        s->mic_noise_suppression = false;
+        s->scaler_mode = SOURIS_SCALER_AUTO;
+        s->cas_sharpness = 0.20f;
     }
 }
 

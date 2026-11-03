@@ -41,11 +41,15 @@ int main(void) {
         memset(&m, 0, sizeof(m));
         CHECK(gsr_merged_audio_inputs_parse(&m, "vol=50") != GSR_ERROR_OK, "lone vol= errors");
     }
-    /* 4. clamping */
+    /* 4. clamping (0..200%) */
     {
         gsr_merged_audio_inputs m;
         CHECK(gsr_merged_audio_inputs_parse(&m, "default_output|vol=200") == GSR_ERROR_OK, "parse vol=200");
-        CHECK(feq(m.items[0].volume, 1.0f), "vol=200 clamps to 1.0");
+        CHECK(feq(m.items[0].volume, 2.0f), "vol=200 is 2.0");
+        gsr_merged_audio_inputs_deinit(&m);
+        memset(&m, 0, sizeof(m));
+        CHECK(gsr_merged_audio_inputs_parse(&m, "default_output|vol=350") == GSR_ERROR_OK, "parse vol=350");
+        CHECK(feq(m.items[0].volume, 2.0f), "vol=350 clamps to 2.0");
         gsr_merged_audio_inputs_deinit(&m);
         memset(&m, 0, sizeof(m));
         CHECK(gsr_merged_audio_inputs_parse(&m, "default_output|vol=-5") == GSR_ERROR_OK, "parse vol=-5");

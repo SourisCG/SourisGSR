@@ -30,6 +30,7 @@
 #include "../include/Clipboard/ClipboardWayland.hpp"
 #include "../include/RegionSelector/RegionSelectorX11.hpp"
 #include "../include/RegionSelector/RegionSelectorWayland.hpp"
+#include "../include/AudioMeter.hpp"
 
 #include <iomanip>
 #include <string.h>
@@ -386,6 +387,13 @@ namespace gsr {
             "replay_save", [overlay](const std::string &id) {
                 fprintf(stderr, "pressed %s\n", id.c_str());
                 overlay->save_replay();
+            });
+
+        global_hotkeys->bind_key_press(
+            config_hotkey_to_hotkey(overlay->get_config().replay_config.save_custom_replay_hotkey),
+            "replay_save_custom", [overlay](const std::string &id) {
+                fprintf(stderr, "pressed %s\n", id.c_str());
+                overlay->save_replay_custom();
             });
 
         global_hotkeys->bind_key_press(
@@ -1212,6 +1220,8 @@ namespace gsr {
         if(visible)
             return;
 
+        AudioMeterManager::get_instance().set_active(true);
+
         if(region_selector->is_started())
             return;
 
@@ -1465,6 +1475,15 @@ namespace gsr {
         return list;
     }
 
+    static std::string format_clip_duration_label(int seconds) {
+        if(seconds <= 0) return "60 s";
+        if(seconds < 60) return std::to_string(seconds) + " s";
+        if(seconds % 60 == 0) return std::to_string(seconds / 60) + " min";
+        int m = seconds / 60;
+        int s = seconds % 60;
+        return std::to_string(m) + "m " + std::to_string(s) + "s";
+    }
+
     void Overlay::recreate_frontpage_ui_components() {
         bg_screenshot_overlay = mgl::Rectangle(mgl::vec2f(get_theme().window_width, get_theme().window_height));
         top_bar_background = mgl::Rectangle(mgl::vec2f(get_theme().window_width, get_theme().window_height*0.06f).floor());
@@ -1504,12 +1523,15 @@ namespace gsr {
                 mgl::vec2f(button_width, button_height));
             replay_dropdown_button_ptr = button.get();
             button->add_item(TR("Turn on"), "start", config.replay_config.start_stop_hotkey.to_string(false, false));
-            button->add_item(TR("Save"), "save", config.replay_config.save_hotkey.to_string(false, false));
+            const std::string save_label = std::string(TR("Save")) + " (" + format_clip_duration_label(config.replay_config.replay_time) + ")";
+            button->add_item(save_label, "save", config.replay_config.save_hotkey.to_string(false, false));
+            button->add_item(TR("Save custom time"), "save_custom", config.replay_config.save_custom_replay_hotkey.to_string(false, false));
             button->add_item(TR("Save 1 min"), "save_1_min", config.replay_config.save_1_min_hotkey.to_string(false, false));
             button->add_item(TR("Save 10 min"), "save_10_min", config.replay_config.save_10_min_hotkey.to_string(false, false));
             button->add_item(TR("Settings"), "settings");
             button->set_item_icon("start", &get_theme().play_texture);
             button->set_item_icon("save", &get_theme().save_texture);
+            button->set_item_icon("save_custom", &get_theme().save_texture);
             button->set_item_icon("save_1_min", &get_theme().save_texture);
             button->set_item_icon("save_10_min", &get_theme().save_texture);
             button->set_item_icon("settings", &get_theme().settings_extra_small_texture);
@@ -1518,6 +1540,8 @@ namespace gsr {
                     open_replay_settings_page();
                 } else if(id == "save") {
                     on_press_save_replay();
+                } else if(id == "save_custom") {
+                    on_press_save_replay_custom();
                 } else if(id == "save_1_min") {
                     on_press_save_replay_1_min_replay();
                 } else if(id == "save_10_min") {
@@ -1527,6 +1551,7 @@ namespace gsr {
                 }
             };
             button->set_item_enabled("save", false);
+            button->set_item_enabled("save_custom", false);
             button->set_item_enabled("save_1_min", false);
             button->set_item_enabled("save_10_min", false);
             main_buttons_list->add_widget(std::move(button));
@@ -1661,6 +1686,10 @@ namespace gsr {
         auto replay_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::REPLAY, &gsr_info, config, &page_stack, supports_window_title);
         replay_settings_page->on_config_changed = [this]() {
             replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
+            if(replay_dropdown_button_ptr) {
+                const std::string save_label = std::string(TR("Save")) + " (" + format_clip_duration_label(config.replay_config.replay_time) + ")";
+                replay_dropdown_button_ptr->set_item_label("save", save_label);
+            }
             if(recording_status == RecordingStatus::REPLAY)
                 show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
         };
@@ -1747,6 +1776,7 @@ namespace gsr {
         settings_page->on_page_closed = [this]() {
             replay_dropdown_button_ptr->set_item_description("start", config.replay_config.start_stop_hotkey.to_string(false, false));
             replay_dropdown_button_ptr->set_item_description("save", config.replay_config.save_hotkey.to_string(false, false));
+            replay_dropdown_button_ptr->set_item_description("save_custom", config.replay_config.save_custom_replay_hotkey.to_string(false, false));
             replay_dropdown_button_ptr->set_item_description("save_1_min", config.replay_config.save_1_min_hotkey.to_string(false, false));
             replay_dropdown_button_ptr->set_item_description("save_10_min", config.replay_config.save_10_min_hotkey.to_string(false, false));
 
@@ -1768,6 +1798,8 @@ namespace gsr {
     void Overlay::hide() {
         if(!visible)
             return;
+
+        AudioMeterManager::get_instance().set_active(false);
 
         hide_ui = false;
         reload_ui = false;
@@ -1956,6 +1988,10 @@ namespace gsr {
 
     void Overlay::save_replay() {
         on_press_save_replay();
+    }
+
+    void Overlay::save_replay_custom() {
+        on_press_save_replay_custom();
     }
 
     void Overlay::save_replay_1_min() {
@@ -2943,6 +2979,7 @@ namespace gsr {
         replay_dropdown_button_ptr->set_description(TR("On"));
         replay_dropdown_button_ptr->set_item_icon("start", &get_theme().stop_texture);
         replay_dropdown_button_ptr->set_item_enabled("save", true);
+        replay_dropdown_button_ptr->set_item_enabled("save_custom", true);
         replay_dropdown_button_ptr->set_item_enabled("save_1_min", current_recording_config.replay_config.replay_time >= 60);
         replay_dropdown_button_ptr->set_item_enabled("save_10_min", current_recording_config.replay_config.replay_time >= 60 * 10);
     }
@@ -2956,6 +2993,7 @@ namespace gsr {
         replay_dropdown_button_ptr->set_description(TR("Off"));
         replay_dropdown_button_ptr->set_item_icon("start", &get_theme().play_texture);
         replay_dropdown_button_ptr->set_item_enabled("save", false);
+        replay_dropdown_button_ptr->set_item_enabled("save_custom", false);
         replay_dropdown_button_ptr->set_item_enabled("save_1_min", false);
         replay_dropdown_button_ptr->set_item_enabled("save_10_min", false);
         update_ui_recording_stopped();
@@ -3069,10 +3107,27 @@ namespace gsr {
         // -mic/-system/-app-volume flags are deprecated and never emitted
         // by the overlay (the engine keeps them as CLI/SDK fallbacks).
 
-        if(record_options.restore_portal_session && force_type != RecordForceType::WINDOW) {
+        if(record_options.remember_portal_window && record_options.restore_portal_session && force_type != RecordForceType::WINDOW) {
             args.push_back("-restore-portal-session");
             args.push_back("yes");
         }
+
+        // Scaler algorithm and CAS sharpen
+        if(!record_options.scaler_mode.empty()) {
+            args.push_back("-scaler");
+            args.push_back(record_options.scaler_mode.c_str());
+        }
+        static char cas_buf[16];
+        snprintf(cas_buf, sizeof(cas_buf), "%d", record_options.cas_sharpness);
+        args.push_back("-sharpen");
+        args.push_back(cas_buf);
+
+        // DSP: Limiter & Noise suppression
+        args.push_back("-audio-limiter");
+        args.push_back(record_options.audio_limiter_enabled ? "yes" : "no");
+
+        args.push_back("-mic-noise-suppression");
+        args.push_back(record_options.mic_noise_suppression_enabled ? "yes" : "no");
 
         if(record_options.low_power_mode) {
             args.push_back("-low-power");
@@ -3178,6 +3233,10 @@ namespace gsr {
             replay_duration_clock.restart();
 
         kill(gpu_screen_recorder_process, SIGUSR1);
+    }
+
+    void Overlay::on_press_save_replay_custom() {
+        on_press_save_replay();
     }
 
     void Overlay::on_press_save_replay_1_min_replay() {
@@ -3477,8 +3536,9 @@ namespace gsr {
             show_notification(msg, short_notification_timeout_seconds, get_color_theme().tint_color, get_color_theme().tint_color, NotificationType::REPLAY, recording_capture_target.c_str());
         }
 
-        if(config.replay_config.record_options.record_area_option == "portal")
-            hide_ui = true;
+        // Always hide the overlay when starting replay so password/polkit (pkexec) dialogs
+        // or portal window pickers never get trapped beneath an exclusive layer-shell window.
+        hide_ui = true;
 
         // TODO: This will be incorrect if the user uses portal capture, as capture wont start until the user has
         // selected what to capture and accepted it.
@@ -3648,13 +3708,12 @@ namespace gsr {
         };
 
         const std::string hotkey_window_capture_portal_session_token_filepath = get_config_dir() + "/sgsr-ui-window-capture-token";
-        if(record_area_option == "portal") {
-            hide_ui = true;
-            if(force_type == RecordForceType::WINDOW) {
-                args.push_back("-portal-session-token-filepath");
-                args.push_back(hotkey_window_capture_portal_session_token_filepath.c_str());
-            }
+        if(record_area_option == "portal" && force_type == RecordForceType::WINDOW) {
+            args.push_back("-portal-session-token-filepath");
+            args.push_back(hotkey_window_capture_portal_session_token_filepath.c_str());
         }
+        // Always hide the overlay when starting recording so password/polkit dialogs never get trapped
+        hide_ui = true;
 
         char region_str[128];
         add_common_gpu_screen_recorder_args(args, config.main_config, config.record_config.record_options, audio_tracks, video_bitrate, size, region_str, sizeof(region_str), record_area_option, force_type);
@@ -4055,13 +4114,12 @@ namespace gsr {
         }
 
         const std::string hotkey_window_capture_portal_session_token_filepath = get_config_dir() + "/sgsr-ui-window-capture-token";
-        if(record_area_option == "portal") {
-            hide_ui = true;
-            if(force_type == ScreenshotForceType::WINDOW) {
-                args.push_back("-portal-session-token-filepath");
-                args.push_back(hotkey_window_capture_portal_session_token_filepath.c_str());
-            }
+        if(record_area_option == "portal" && force_type == ScreenshotForceType::WINDOW) {
+            args.push_back("-portal-session-token-filepath");
+            args.push_back(hotkey_window_capture_portal_session_token_filepath.c_str());
         }
+        // Always hide overlay for screenshot so it doesn't appear in the captured image
+        hide_ui = true;
 
         char region_str[128];
         if(record_area_option == "region")

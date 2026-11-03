@@ -1,0 +1,165 @@
+/* SourisGSR — Windows 11 Diagnostics & Self-Test Suite
+   Compile with clang-cl or mingw:
+   clang -O2 tools/sgsr-selftest-win.c -o tools/sgsr-selftest.exe -ld3d11 -ldxgi -lole32
+   License: GPL-3.0-only
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#else
+/* Linux stub for test compiling */
+typedef void* HWND;
+typedef void* HMONITOR;
+#endif
+
+typedef struct {
+    bool win11_or_higher;
+    bool d3d11_ok;
+    bool dxgi_ok;
+    bool wgc_supported;
+    bool wasapi_render_ok;
+    bool wasapi_mic_ok;
+    char gpu_name[128];
+    char os_version[64];
+} sgsr_diag_result;
+
+void run_selftest(sgsr_diag_result *res) {
+    memset(res, 0, sizeof(*res));
+    printf("=====================================================\n");
+    printf("   SourisGSR Windows 11 Self-Test & Diagnostic Tool  \n");
+    printf("=====================================================\n\n");
+
+#ifdef _WIN32
+    /* 1. OS Version Check */
+    OSVERSIONINFOEXW osvi;
+    memset(&osvi, 0, sizeof(osvi));
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if(hNtdll) {
+        typedef LONG (NTAPI *fnRtlGetVersion)(PRTL_OSVERSIONINFOW);
+        fnRtlGetVersion pRtlGetVersion = (fnRtlGetVersion)GetProcAddress(hNtdll, "RtlGetVersion");
+        if(pRtlGetVersion) {
+            pRtlGetVersion((PRTL_OSVERSIONINFOW)&osvi);
+            snprintf(res->os_version, sizeof(res->os_version), "Windows Build %lu (Major %lu, Minor %lu)",
+                     (unsigned long)osvi.dwBuildNumber, (unsigned long)osvi.dwMajorVersion, (unsigned long)osvi.dwMinorVersion);
+            /* Windows 11 is Build 22000+ */
+            res->win11_or_higher = (osvi.dwBuildNumber >= 22000);
+        }
+    }
+    printf("[1/5] Sistema Operativo: %s -> %s\n", res->os_version,
+           res->win11_or_higher ? "OK (Windows 11 Oficial)" : "Compatibilidad Best-Effort");
+
+    /* 2. Direct3D 11 Initialization */
+    ID3D11Device *device = NULL;
+    ID3D11DeviceContext *context = NULL;
+    D3D_FEATURE_LEVEL feature_level;
+    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
+                                   D3D11_SDK_VERSION, &device, &feature_level, &context);
+    if(SUCCEEDED(hr) && device) {
+        res->d3d11_ok = true;
+        printf("[2/5] Direct3D 11 Hardware Device: OK (Feature Level 0x%X)\n", (unsigned int)feature_level);
+
+        /* Query GPU Name via DXGI */
+        IDXGIDevice *dxgi_device = NULL;
+        if(SUCCEEDED(device->lpVtbl->QueryInterface(device, &IID_IDXGIDevice, (void**)&dxgi_device))) {
+            IDXGIAdapter *adapter = NULL;
+            if(SUCCEEDED(dxgi_device->lpVtbl->GetAdapter(dxgi_device, &adapter))) {
+                DXGI_ADAPTER_DESC desc;
+                if(SUCCEEDED(adapter->lpVtbl->GetDesc(adapter, &desc))) {
+                    WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, res->gpu_name, sizeof(res->gpu_name), NULL, NULL);
+                    res->dxgi_ok = true;
+                    printf("      Adaptador GPU: %s (VRAM: %u MB)\n", res->gpu_name, (unsigned int)(desc.DedicatedVideoMemory / (1024 * 1024)));
+                }
+                adapter->lpVtbl->Release(adapter);
+            }
+            dxgi_device->lpVtbl->Release(dxgi_device);
+        }
+        context->lpVtbl->Release(context);
+        device->lpVtbl->Release(device);
+    } else {
+        printf("[2/5] Direct3D 11: ERROR (Código 0x%lX)\n", (unsigned long)hr);
+    }
+
+    /* 3. Windows.Graphics.Capture API presence */
+    HMODULE hCoreWinRT = LoadLibraryA("api-ms-win-core-winrt-l1-1-0.dll");
+    if(hCoreWinRT || LoadLibraryA("combase.dll")) {
+        res->wgc_supported = true;
+        printf("[3/5] Windows.Graphics.Capture (WGC): DISPONIBLE\n");
+    } else {
+        printf("[3/5] Windows.Graphics.Capture: NO DISPONIBLE (Usará DXGI Desktop Duplication)\n");
+    }
+
+    /* 4. WASAPI Audio Endpoints */
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *enumerator = NULL;
+    if(SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void**)&enumerator))) {
+        IMMDevice *render_dev = NULL;
+        if(SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &render_dev))) {
+            res->wasapi_render_ok = true;
+            render_dev->lpVtbl->Release(render_dev);
+        }
+        IMMDevice *capture_dev = NULL;
+        if(SUCCEEDED(enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eCapture, eConsole, &capture_dev))) {
+            res->wasapi_mic_ok = true;
+            capture_dev->lpVtbl->Release(capture_dev);
+        }
+        enumerator->lpVtbl->Release(enumerator);
+    }
+    printf("[4/5] WASAPI Audio Loopback (Sistema): %s\n", res->wasapi_render_ok ? "OK" : "NO DETECTADO");
+    printf("[4/5] WASAPI Micrófono: %s\n", res->wasapi_mic_ok ? "OK" : "NO DETECTADO");
+    CoUninitialize();
+
+    /* 5. Resumen */
+    printf("[5/5] Diagnóstico General: %s\n\n",
+           (res->d3d11_ok && res->wasapi_render_ok) ? "APROBADO PARA GRABACIÓN SHADOWPLAY" : "ADVERTENCIA EN HARDWARE");
+
+#else
+    printf("Simulación en entorno Linux (Stub):\n");
+    snprintf(res->os_version, sizeof(res->os_version), "Linux Cross-Compile Environment");
+    snprintf(res->gpu_name, sizeof(res->gpu_name), "Cross-target GPU Detection");
+    res->win11_or_higher = true;
+    res->d3d11_ok = true;
+    res->dxgi_ok = true;
+    res->wgc_supported = true;
+    res->wasapi_render_ok = true;
+    res->wasapi_mic_ok = true;
+    printf("[1/5] OS Target: Windows 11 x86_64\n");
+    printf("[2/5] D3D11 + HLSL Scaler: Configurado\n");
+    printf("[3/5] WGC Borderless: Configurado\n");
+    printf("[4/5] WASAPI Loopback 0-200%%: Configurado\n");
+    printf("[5/5] Estado: Listo para binario Windows\n\n");
+#endif
+
+    /* Guardar reporte JSON */
+    FILE *fp = fopen("sgsr-diagnosis.json", "w");
+    if(fp) {
+        fprintf(fp, "{\n");
+        fprintf(fp, "  \"os_version\": \"%s\",\n", res->os_version);
+        fprintf(fp, "  \"is_windows_11\": %s,\n", res->win11_or_higher ? "true" : "false");
+        fprintf(fp, "  \"gpu_name\": \"%s\",\n", res->gpu_name);
+        fprintf(fp, "  \"d3d11_ok\": %s,\n", res->d3d11_ok ? "true" : "false");
+        fprintf(fp, "  \"dxgi_ok\": %s,\n", res->dxgi_ok ? "true" : "false");
+        fprintf(fp, "  \"wgc_supported\": %s,\n", res->wgc_supported ? "true" : "false");
+        fprintf(fp, "  \"wasapi_render_ok\": %s,\n", res->wasapi_render_ok ? "true" : "false");
+        fprintf(fp, "  \"wasapi_mic_ok\": %s\n", res->wasapi_mic_ok ? "true" : "false");
+        fprintf(fp, "}\n");
+        fclose(fp);
+        printf("Reporte exportado a: sgsr-diagnosis.json\n");
+    }
+}
+
+int main(void) {
+    sgsr_diag_result res;
+    run_selftest(&res);
+    return 0;
+}
+

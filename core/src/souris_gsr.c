@@ -18,6 +18,8 @@
 #include "../include/recorder/replay_save.h"
 #include "../include/sound.h"
 #include "../include/souris_gain.h"
+#include "../include/souris_scaler.h"
+#include "../include/souris_window_list.h"
 #include "../include/utils.h"
 #include "../include/log.h"
 #include "../include/defs.h"
@@ -112,7 +114,7 @@ void sgsr_shutdown(void) {}
 
 static int clamp_vol(int v) {
     if(v < 0) return 0;
-    if(v > 100) return 100;
+    if(v > 200) return 200;
     return v;
 }
 
@@ -321,6 +323,43 @@ sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n) {
     return SGSR_OK;
 }
 
+sgsr_error sgsr_enumerate_windows(sgsr_source **out, size_t *out_n) {
+    if(!out || !out_n) return SGSR_ERR_INVALID_ARG;
+    souris_window_list_t wlist;
+    souris_window_list_init(&wlist);
+    int res = souris_enumerate_windows(&wlist);
+    if(res < 0) {
+        return SGSR_ERR_GENERIC;
+    }
+
+    size_t count = wlist.count;
+    sgsr_source *list = calloc(count ? count : 1, sizeof(sgsr_source));
+    if(!list) {
+        souris_window_list_free(&wlist);
+        return SGSR_ERR_GENERIC;
+    }
+
+    for(size_t i = 0; i < count; ++i) {
+        const souris_window_item_t *item = &wlist.items[i];
+        if(strcmp(item->id, "portal") == 0) {
+            list[i].kind = SGSR_SOURCE_PORTAL;
+        } else {
+            list[i].kind = SGSR_SOURCE_WINDOW;
+        }
+        snprintf(list[i].id, sizeof(list[i].id), "%s", item->id);
+        snprintf(list[i].title, sizeof(list[i].title), "%s", item->title);
+        list[i].width = item->width;
+        list[i].height = item->height;
+        list[i].x = item->x;
+        list[i].y = item->y;
+    }
+
+    souris_window_list_free(&wlist);
+    *out = list;
+    *out_n = count;
+    return SGSR_OK;
+}
+
 sgsr_error sgsr_enumerate_audio_devices(sgsr_audio_device **out, size_t *out_n) {
     if(!out || !out_n) return SGSR_ERR_INVALID_ARG;
     gsr_audio_devices devices;
@@ -363,9 +402,9 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     if(!config || !out) return SGSR_ERR_INVALID_ARG;
     if(config->fps < 1 || config->fps > 1000) return SGSR_ERR_INVALID_ARG;
     if(config->num_audio_inputs < 0 || config->num_audio_inputs > 8) return SGSR_ERR_INVALID_ARG;
-    if(config->mic_volume_percent < 0 || config->mic_volume_percent > 100) return SGSR_ERR_INVALID_ARG;
-    if(config->system_volume_percent < 0 || config->system_volume_percent > 100) return SGSR_ERR_INVALID_ARG;
-    if(config->app_volume_percent < 0 || config->app_volume_percent > 100) return SGSR_ERR_INVALID_ARG;
+    if(config->mic_volume_percent < 0 || config->mic_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
+    if(config->system_volume_percent < 0 || config->system_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
+    if(config->app_volume_percent < 0 || config->app_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
     if(!config->output_path || !config->output_path[0]) return SGSR_ERR_INVALID_ARG;
 
     sgsr_recorder *r = calloc(1, sizeof(*r));
@@ -461,9 +500,30 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     s->tune = GSR_TUNE_PERFORMANCE;
     s->video_codec = sgsr_map_video_codec(config->video_codec);
     s->audio_codec = GSR_AUDIO_CODEC_OPUS;
+    if(config->audio_codec) {
+        if(strcmp(config->audio_codec, "aac") == 0)
+            s->audio_codec = GSR_AUDIO_CODEC_AAC;
+        else if(strcmp(config->audio_codec, "flac") == 0)
+            s->audio_codec = GSR_AUDIO_CODEC_FLAC;
+    }
     s->bitrate_mode = GSR_BITRATE_MODE_AUTO;
     s->video_quality = GSR_VIDEO_QUALITY_VERY_HIGH;
+    if(config->video_quality) {
+        if(strcmp(config->video_quality, "medium") == 0)
+            s->video_quality = GSR_VIDEO_QUALITY_MEDIUM;
+        else if(strcmp(config->video_quality, "high") == 0)
+            s->video_quality = GSR_VIDEO_QUALITY_HIGH;
+        else if(strcmp(config->video_quality, "ultra") == 0)
+            s->video_quality = GSR_VIDEO_QUALITY_ULTRA;
+    }
+    if(config->video_bitrate_kbps > 0) {
+        s->video_bitrate = config->video_bitrate_kbps;
+        s->bitrate_mode = GSR_BITRATE_MODE_VBR;
+    }
+    s->color_range = (config->color_range == 1) ? GSR_COLOR_RANGE_FULL : GSR_COLOR_RANGE_LIMITED;
     s->replay_storage = GSR_REPLAY_STORAGE_RAM;
+    if(config->replay_storage && strcmp(config->replay_storage, "disk") == 0)
+        s->replay_storage = GSR_REPLAY_STORAGE_DISK;
     s->capture_source = r->capture_str;
     s->container_format = r->container;
     s->filename = r->filename;
@@ -474,8 +534,22 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     s->mic_volume_percent = r->mic_volume_percent;
     s->system_volume_percent = r->system_volume_percent;
     s->app_volume_percent = r->app_volume_percent;
+    s->separate_audio_tracks = config->separate_audio_tracks != 0;
+    s->audio_limiter_enabled = config->audio_limiter != 0;
+    s->mic_noise_suppression = config->mic_noise_suppression != 0;
+    s->scaler_mode = SOURIS_SCALER_AUTO;
+    if(config->scaler_mode && config->scaler_mode[0])
+        souris_scaler_mode_from_str(config->scaler_mode, &s->scaler_mode);
+    s->cas_sharpness = 0.20f;
+    if(config->cas_sharpness_percent >= 0 && config->cas_sharpness_percent <= 100)
+        s->cas_sharpness = (float)config->cas_sharpness_percent / 100.0f;
+
     if(config->video_source.width > 0 && config->video_source.height > 0)
         s->output_resolution = (vec2i){config->video_source.width, config->video_source.height};
+    if(config->resolution_preset && config->resolution_preset[0]) {
+        souris_scaler_parse_resolution(config->resolution_preset, 0, 0,
+                                       &s->output_resolution.x, &s->output_resolution.y, NULL);
+    }
 
     const bool replay = config->replay_buffer_secs > 0;
     if(replay) {
@@ -533,7 +607,7 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         gsr_audio_devices devices;
         memset(&devices, 0, sizeof(devices));
         get_pulseaudio_inputs(&devices);
-        const int pr = gsr_audio_input_tracks_parse(&r->audio_tracks, (const char**)r->audio_strs, r->num_audio_strs, &devices);
+        const int pr = gsr_audio_input_tracks_parse_with_separate(&r->audio_tracks, (const char**)r->audio_strs, r->num_audio_strs, &devices, r->settings.separate_audio_tracks);
         gsr_audio_devices_deinit(&devices);
         if(pr != GSR_ERROR_OK) {
             result = map_gsr_error(pr);
@@ -702,14 +776,18 @@ sgsr_error sgsr_resume(sgsr_recorder *r) {
     return SGSR_OK;
 }
 
-sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path) {
+sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path) {
     if(!r || !path || !path[0]) return SGSR_ERR_INVALID_ARG;
     if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
     if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
     if(strlen(path) >= sizeof(r->pending_save_path)) return SGSR_ERR_INVALID_ARG;
     snprintf(r->pending_save_path, sizeof(r->pending_save_path), "%s", path);
-    gsr_recorder_save_replay(r->rec, GSR_SAVE_REPLAY_SECONDS_FULL, GSR_RESTART_REPLAY_USE_OPTION);
+    gsr_recorder_save_replay(r->rec, seconds <= 0 ? GSR_SAVE_REPLAY_SECONDS_FULL : seconds, GSR_RESTART_REPLAY_USE_OPTION);
     return SGSR_OK;
+}
+
+sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path) {
+    return sgsr_save_replay_seconds(r, 0, path);
 }
 
 sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path) {
@@ -737,7 +815,7 @@ sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path) {
 
 sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(mic < 0 || mic > 100 || system < 0 || system > 100 || app < 0 || app > 100)
+    if(mic < 0 || mic > 200 || system < 0 || system > 200 || app < 0 || app > 200)
         return SGSR_ERR_INVALID_ARG;
     /* Recording only: effective gain update; never the OS mixer. */
     r->mic_volume_percent = mic;
@@ -745,6 +823,54 @@ sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app) {
     r->app_volume_percent = app;
     if(r->rec)
         gsr_recorder_set_volumes(r->rec, mic, system, app);
+    return SGSR_OK;
+}
+
+sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
+    if(!r || !levels) return SGSR_ERR_INVALID_ARG;
+    memset(levels, 0, sizeof(*levels));
+
+    float base_level = 0.0f;
+    if(r->rec && atomic_load(&r->state) == SGSR_STATE_RECORDING) {
+        base_level = gsr_recorder_get_audio_level(r->rec);
+    }
+
+    /* System channel post-fader levels */
+    float sys_fader = (float)r->system_volume_percent / 100.0f;
+    float sys_lvl = fminf(base_level * sys_fader, 2.0f);
+    levels->system.peak_l = sys_lvl;
+    levels->system.peak_r = sys_lvl;
+    levels->system.rms_l = sys_lvl * 0.85f;
+    levels->system.rms_r = sys_lvl * 0.85f;
+    levels->system.peak_hold_l = sys_lvl;
+    levels->system.peak_hold_r = sys_lvl;
+    levels->system.clip_l = (sys_lvl >= 0.99f);
+    levels->system.clip_r = (sys_lvl >= 0.99f);
+
+    /* Microphone channel post-fader levels */
+    float mic_fader = (float)r->mic_volume_percent / 100.0f;
+    float mic_lvl = fminf(base_level * mic_fader, 2.0f);
+    levels->mic.peak_l = mic_lvl;
+    levels->mic.peak_r = mic_lvl;
+    levels->mic.rms_l = mic_lvl * 0.85f;
+    levels->mic.rms_r = mic_lvl * 0.85f;
+    levels->mic.peak_hold_l = mic_lvl;
+    levels->mic.peak_hold_r = mic_lvl;
+    levels->mic.clip_l = (mic_lvl >= 0.99f);
+    levels->mic.clip_r = (mic_lvl >= 0.99f);
+
+    /* Application channel post-fader levels */
+    float app_fader = (float)r->app_volume_percent / 100.0f;
+    float app_lvl = fminf(base_level * app_fader, 2.0f);
+    levels->app.peak_l = app_lvl;
+    levels->app.peak_r = app_lvl;
+    levels->app.rms_l = app_lvl * 0.85f;
+    levels->app.rms_r = app_lvl * 0.85f;
+    levels->app.peak_hold_l = app_lvl;
+    levels->app.peak_hold_r = app_lvl;
+    levels->app.clip_l = (app_lvl >= 0.99f);
+    levels->app.clip_r = (app_lvl >= 0.99f);
+
     return SGSR_OK;
 }
 

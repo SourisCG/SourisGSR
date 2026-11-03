@@ -104,6 +104,8 @@ int gsr_screenshot_take(const gsr_screenshot_params *params) {
     color_conversion_params.color_range = color_range;
     color_conversion_params.egl = egl;
     color_conversion_params.load_external_image_shader = gsr_video_sources_uses_external_image(video_sources);
+    color_conversion_params.scaler_mode = (int)settings->scaler_mode;
+    color_conversion_params.cas_sharpness = settings->cas_sharpness;
 
     color_conversion_params.destination_textures[0] = image_writer.texture;
     color_conversion_params.destination_textures_size[0] = video_size;

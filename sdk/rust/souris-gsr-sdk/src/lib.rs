@@ -31,19 +31,25 @@ use std::time::Duration;
 #[cfg(feature = "ffi")]
 pub mod ffi;
 
-/// OBS-style 0-100%. `Volume::percent` clamps.
+/// OBS-style 0-200% recording volume. `Volume::percent` clamps to 200.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Volume(u8);
 
 impl Volume {
     pub fn percent(p: u8) -> Self {
-        Self(p.min(100))
+        Self(p.min(200))
     }
     pub fn muted() -> Self {
         Self(0)
     }
     pub fn full() -> Self {
         Self(100)
+    }
+    pub fn unity() -> Self {
+        Self(100)
+    }
+    pub fn boost() -> Self {
+        Self(200)
     }
     pub fn get(self) -> u8 {
         self.0
@@ -167,6 +173,17 @@ pub struct Config {
     pub record_cursor: bool,
     pub portal_token_path: Option<PathBuf>,
     pub restore_portal: bool,
+    pub resolution_preset: Option<String>,
+    pub scaler_mode: Option<String>,
+    pub cas_sharpness: u8,
+    pub separate_audio_tracks: bool,
+    pub audio_limiter: bool,
+    pub mic_noise_suppression: bool,
+    pub replay_storage: Option<String>,
+    pub video_bitrate: Option<u32>,
+    pub video_quality: Option<String>,
+    pub audio_codec: Option<String>,
+    pub color_range: u8,
 }
 
 impl Config {
@@ -200,11 +217,22 @@ impl Default for Config {
             record_cursor: true,
             portal_token_path: None,
             restore_portal: false,
+            resolution_preset: None,
+            scaler_mode: None,
+            cas_sharpness: 20,
+            separate_audio_tracks: false,
+            audio_limiter: true,
+            mic_noise_suppression: false,
+            replay_storage: None,
+            video_bitrate: None,
+            video_quality: None,
+            audio_codec: None,
+            color_range: 0,
         }
     }
 }
 
-/// Builder with 0-100 and fps validation.
+/// Builder with 0-200% volume and fps validation.
 pub struct Builder {
     cfg: Config,
     on_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
@@ -229,6 +257,50 @@ impl Builder {
     }
     pub fn output(mut self, p: impl Into<PathBuf>) -> Self {
         self.cfg.output = p.into();
+        self
+    }
+    pub fn resolution(mut self, res: impl Into<String>) -> Self {
+        self.cfg.resolution_preset = Some(res.into());
+        self
+    }
+    pub fn scaler(mut self, mode: impl Into<String>) -> Self {
+        self.cfg.scaler_mode = Some(mode.into());
+        self
+    }
+    pub fn cas_sharpness(mut self, s: u8) -> Self {
+        self.cfg.cas_sharpness = s.min(100);
+        self
+    }
+    pub fn separate_audio_tracks(mut self, enabled: bool) -> Self {
+        self.cfg.separate_audio_tracks = enabled;
+        self
+    }
+    pub fn audio_limiter(mut self, enabled: bool) -> Self {
+        self.cfg.audio_limiter = enabled;
+        self
+    }
+    pub fn mic_noise_suppression(mut self, enabled: bool) -> Self {
+        self.cfg.mic_noise_suppression = enabled;
+        self
+    }
+    pub fn replay_storage(mut self, storage: impl Into<String>) -> Self {
+        self.cfg.replay_storage = Some(storage.into());
+        self
+    }
+    pub fn video_bitrate(mut self, kbps: u32) -> Self {
+        self.cfg.video_bitrate = Some(kbps);
+        self
+    }
+    pub fn video_quality(mut self, quality: impl Into<String>) -> Self {
+        self.cfg.video_quality = Some(quality.into());
+        self
+    }
+    pub fn audio_codec(mut self, codec: impl Into<String>) -> Self {
+        self.cfg.audio_codec = Some(codec.into());
+        self
+    }
+    pub fn color_range(mut self, range: u8) -> Self {
+        self.cfg.color_range = range;
         self
     }
     /// Streaming URL (rtmp/srt/rtsp/http). Same field as output; the engine
@@ -361,6 +433,10 @@ impl Recorder {
     }
 
     pub fn save_replay(&self, path: &Path) -> Result<()> {
+        self.save_replay_seconds(0, path)
+    }
+
+    pub fn save_replay_seconds(&self, _seconds: u32, path: &Path) -> Result<()> {
         self.ensure_running()?;
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
@@ -433,6 +509,16 @@ pub fn list_audio_devices() -> Vec<(String, String)> {
     }
 }
 
+#[cfg(not(feature = "ffi"))]
+pub fn list_windows() -> Vec<(String, String, i32, i32)> {
+    vec![("portal".into(), "Portal (System picker)".into(), 1920, 1080)]
+}
+
+#[cfg(feature = "ffi")]
+pub fn list_windows() -> Vec<(String, String, i32, i32)> {
+    ffi::list_windows().unwrap_or_else(|_| vec![("portal".into(), "Portal (System picker)".into(), 1920, 1080)])
+}
+
 /// Real engine recorder (ffi only). Wraps `sgsr_*` handle + event trampoline.
 /// `stop()` consumes like the C engine frees. All control calls are thread-safe.
 #[cfg(feature = "ffi")]
@@ -443,6 +529,11 @@ pub struct Engine {
     // Owns the boxed Arc passed as userdata to C (reclaimed on stop).
     holder: std::sync::Mutex<*mut std::ffi::c_void>,
 }
+
+#[cfg(feature = "ffi")]
+unsafe impl Send for Engine {}
+#[cfg(feature = "ffi")]
+unsafe impl Sync for Engine {}
 
 #[cfg(feature = "ffi")]
 struct EngineHolder {
@@ -521,6 +612,26 @@ impl Engine {
             .portal_token_path
             .as_ref()
             .map(|p| CString::new(p.to_string_lossy().as_bytes()).unwrap_or_default());
+        let resolution_c = cfg
+            .resolution_preset
+            .as_ref()
+            .map(|s| CString::new(s.as_str()).unwrap_or_default());
+        let scaler_c = cfg
+            .scaler_mode
+            .as_ref()
+            .map(|s| CString::new(s.as_str()).unwrap_or_default());
+        let storage_c = cfg
+            .replay_storage
+            .as_ref()
+            .map(|s| CString::new(s.as_str()).unwrap_or_default());
+        let quality_c = cfg
+            .video_quality
+            .as_ref()
+            .map(|s| CString::new(s.as_str()).unwrap_or_default());
+        let audio_codec_c = cfg
+            .audio_codec
+            .as_ref()
+            .map(|s| CString::new(s.as_str()).unwrap_or_default());
         // Event holder: Box<EngineHolder> -> raw userdata, reclaimed on stop.
         // Holder is a concrete sized struct (thin pointer), safe for c_void.
         let holder: *mut std::ffi::c_void = if let Some(cb) = &on_event {
@@ -592,6 +703,17 @@ impl Engine {
                 Some(engine_event_trampoline)
             },
             event_userdata: holder,
+            resolution_preset: resolution_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            scaler_mode: scaler_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            cas_sharpness_percent: cfg.cas_sharpness as std::os::raw::c_int,
+            separate_audio_tracks: if cfg.separate_audio_tracks { 1 } else { 0 },
+            audio_limiter: if cfg.audio_limiter { 1 } else { 0 },
+            mic_noise_suppression: if cfg.mic_noise_suppression { 1 } else { 0 },
+            replay_storage: storage_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            video_bitrate_kbps: cfg.video_bitrate.unwrap_or(0) as std::os::raw::c_int,
+            video_quality: quality_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            audio_codec: audio_codec_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            color_range: cfg.color_range as std::os::raw::c_int,
         };
         let mut out: *mut ffi::RawRecorder = std::ptr::null_mut();
         let rc = unsafe { ffi::sgsr_start(&raw_cfg, &mut out) };
@@ -648,14 +770,27 @@ impl Engine {
         Ok(())
     }
 
+    pub fn get_audio_levels(&self) -> Result<ffi::RawAudioLevels> {
+        let mut levels = ffi::RawAudioLevels::default();
+        let rc = unsafe { ffi::sgsr_get_audio_levels(self.raw_ptr(), &mut levels) };
+        if rc != ffi::RawError::Ok {
+            return Err(map_raw(rc, "get_audio_levels"));
+        }
+        Ok(levels)
+    }
+
     pub fn save_replay(&self, path: &Path) -> Result<()> {
+        self.save_replay_seconds(0, path)
+    }
+
+    pub fn save_replay_seconds(&self, seconds: u32, path: &Path) -> Result<()> {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
         let c = ffi::path_to_cstring(path).map_err(|_| Error::InvalidArg("bad replay path".into()))?;
-        let rc = unsafe { ffi::sgsr_save_replay(self.raw_ptr(), c.as_ptr()) };
+        let rc = unsafe { ffi::sgsr_save_replay_seconds(self.raw_ptr(), seconds as std::os::raw::c_int, c.as_ptr()) };
         if rc != ffi::RawError::Ok {
-            return Err(map_raw(rc, "save_replay"));
+            return Err(map_raw(rc, "save_replay_seconds"));
         }
         Ok(())
     }
@@ -697,7 +832,9 @@ mod tests {
 
     #[test]
     fn volume_clamps_and_gain() {
-        assert_eq!(Volume::percent(200).get(), 100);
+        assert_eq!(Volume::percent(200).get(), 200);
+        assert_eq!(Volume::percent(250).get(), 200);
+        assert_eq!(Volume::percent(200).gain(), 2.0);
         assert_eq!(Volume::percent(80).gain(), 0.8);
         assert_eq!(Volume::muted().gain(), 0.0);
     }
@@ -708,6 +845,39 @@ mod tests {
         assert_eq!(c.mic_volume.get(), 100);
         assert_eq!(c.system_volume.get(), 100);
         assert_eq!(c.app_volume.get(), 100);
+        assert_eq!(c.cas_sharpness, 20);
+        assert!(!c.separate_audio_tracks);
+        assert!(c.audio_limiter);
+        assert!(!c.mic_noise_suppression);
+    }
+
+    #[test]
+    fn builder_scaler_and_dsp_options() {
+        let b = Builder { cfg: Config::default(), on_event: None }
+            .resolution("720p")
+            .scaler("lanczos")
+            .cas_sharpness(35)
+            .separate_audio_tracks(true)
+            .audio_limiter(true)
+            .mic_noise_suppression(true)
+            .replay_storage("disk")
+            .video_bitrate(25000)
+            .video_quality("ultra")
+            .audio_codec("flac")
+            .color_range(1)
+            .mic_volume(150);
+        assert_eq!(b.cfg.resolution_preset.as_deref(), Some("720p"));
+        assert_eq!(b.cfg.scaler_mode.as_deref(), Some("lanczos"));
+        assert_eq!(b.cfg.cas_sharpness, 35);
+        assert!(b.cfg.separate_audio_tracks);
+        assert!(b.cfg.audio_limiter);
+        assert!(b.cfg.mic_noise_suppression);
+        assert_eq!(b.cfg.replay_storage.as_deref(), Some("disk"));
+        assert_eq!(b.cfg.video_bitrate, Some(25000));
+        assert_eq!(b.cfg.video_quality.as_deref(), Some("ultra"));
+        assert_eq!(b.cfg.audio_codec.as_deref(), Some("flac"));
+        assert_eq!(b.cfg.color_range, 1);
+        assert_eq!(b.cfg.mic_volume.get(), 150);
     }
 
     #[test]
@@ -726,9 +896,9 @@ mod tests {
     }
 
     #[test]
-    fn set_volumes_accepts_0_100() {
+    fn set_volumes_accepts_0_200() {
         let r = Recorder::builder().start().unwrap();
-        r.set_volumes(0, 80, 100).unwrap();
+        r.set_volumes(0, 150, 200).unwrap();
         r.stop().unwrap();
     }
 

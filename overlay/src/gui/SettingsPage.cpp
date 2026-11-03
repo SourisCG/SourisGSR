@@ -51,7 +51,7 @@ namespace gsr {
     }
 
     // SourisGSR per-input recording-only volume: "id|vol=NN" suffix.
-    // Returns base id without suffix and vol 0-100 (100 = default/omitted).
+    // Returns base id without suffix and vol 0-200 (100 = default/omitted).
     static std::string souris_split_vol_suffix(const std::string &s, int &vol_out) {
         vol_out = 100;
         const size_t pos = s.rfind("|vol=");
@@ -61,42 +61,87 @@ namespace gsr {
         int v = 0;
         try { v = std::stoi(num); } catch(...) { return s; }
         if(v < 0) v = 0;
-        if(v > 100) v = 100;
+        if(v > 200) v = 200;
         vol_out = v;
         return s.substr(0, pos);
     }
 
     static std::string souris_with_vol_suffix(const std::string &id, int vol) {
         if(vol < 0) vol = 0;
-        if(vol > 100) vol = 100;
+        if(vol > 200) vol = 200;
         if(vol == 100)
             return id;
         return id + "|vol=" + std::to_string(vol);
     }
 
-    // SourisGSR per-input recording-only volume slider (0-100, default 100).
-    // Narrow bar (~old Entry footprint) so label + combo + slider + remove
-    // button fit in one audio row; the HORIZONTAL List never shrinks children.
-    static std::unique_ptr<Slider> souris_make_vol_slider() {
+    // SourisGSR per-input recording-only volume slider (0-200, default 100).
+    // Narrow bar with OBS-style stereo VU meter.
+    static std::unique_ptr<Slider> souris_make_vol_slider(MeterSourceType meter_source = MeterSourceType::OUTPUT) {
         const char *font_desc = get_theme().body_font_desc.c_str();
-        const float bar_w = 5.5f * mgl::Text::get_font_size_from_font_description(font_desc);
-        auto slider = std::make_unique<Slider>(font_desc, 0, 100, 100, bar_w);
-        slider->set_tooltip_text(TR("Volume for this input only (0-100, recording only). Drag, arrow keys, mouse wheel, double-click resets to 100."));
+        const float bar_w = 12.0f * mgl::Text::get_font_size_from_font_description(font_desc);
+        auto slider = std::make_unique<Slider>(font_desc, 0, 200, 100, bar_w);
+        slider->set_meter_source(meter_source);
+        slider->enable_meter(true);
+        slider->set_tooltip_text(TR("Volumen (0-200%, default 100%). Arrastra, usa flechas o rueda. Doble clic resetea a 100%."));
         return slider;
     }
 
-    static int souris_slider_vol(Widget *w) {
-        Slider *s = dynamic_cast<Slider*>(w);
+    static Slider* find_slider_in_widget(Widget *w) {
+        if(!w) return nullptr;
+        if(Slider *s = dynamic_cast<Slider*>(w)) return s;
+        if(List *l = dynamic_cast<List*>(w)) {
+            for(size_t i = 0; i < l->get_num_children(); ++i) {
+                if(Slider *s = find_slider_in_widget(l->get_child_widget_by_index(i))) return s;
+            }
+        }
+        return nullptr;
+    }
+
+    static ComboBox* find_combobox_in_widget(Widget *w) {
+        if(!w) return nullptr;
+        if(ComboBox *cb = dynamic_cast<ComboBox*>(w)) return cb;
+        if(List *l = dynamic_cast<List*>(w)) {
+            for(size_t i = 0; i < l->get_num_children(); ++i) {
+                if(ComboBox *cb = find_combobox_in_widget(l->get_child_widget_by_index(i))) return cb;
+            }
+        }
+        return nullptr;
+    }
+
+    static Entry* find_entry_in_widget(Widget *w) {
+        if(!w) return nullptr;
+        if(Entry *e = dynamic_cast<Entry*>(w)) return e;
+        if(List *l = dynamic_cast<List*>(w)) {
+            for(size_t i = 0; i < l->get_num_children(); ++i) {
+                if(Entry *e = find_entry_in_widget(l->get_child_widget_by_index(i))) return e;
+            }
+        }
+        return nullptr;
+    }
+
+    static Label* find_label_in_widget(Widget *w) {
+        if(!w) return nullptr;
+        if(Label *l = dynamic_cast<Label*>(w)) return l;
+        if(List *lst = dynamic_cast<List*>(w)) {
+            for(size_t i = 0; i < lst->get_num_children(); ++i) {
+                if(Label *l = find_label_in_widget(lst->get_child_widget_by_index(i))) return l;
+            }
+        }
+        return nullptr;
+    }
+
+    [[maybe_unused]] static int souris_slider_vol(Widget *w) {
+        Slider *s = find_slider_in_widget(w);
         if(!s) return 100;
         return s->get_value();
     }
 
     static void souris_slider_set_vol(Widget *w, int vol) {
-        if(Slider *s = dynamic_cast<Slider*>(w))
+        if(Slider *s = find_slider_in_widget(w))
             s->set_value(vol);
     }
 
-    static bool supports_vulkan_video_encoding(const SupportedVideoCodecs &supported_video_codecs) {
+    [[maybe_unused]] static bool supports_vulkan_video_encoding(const SupportedVideoCodecs &supported_video_codecs) {
         return supported_video_codecs.h264_vulkan
             || supported_video_codecs.hevc_vulkan
             || supported_video_codecs.hevc_hdr_vulkan
@@ -186,7 +231,7 @@ namespace gsr {
             record_area_box->add_item(name, monitor.name);
         }
         if(capture_options.portal)
-            record_area_box->add_item(TR("Desktop portal"), "portal");
+            record_area_box->add_item(TR("Select Game / Window (Wayland)"), "portal");
         record_area_box_ptr = record_area_box.get();
         return record_area_box;
     }
@@ -242,6 +287,102 @@ namespace gsr {
         return video_height_entry;
     }
 
+    std::unique_ptr<ComboBox> SettingsPage::create_video_resolution_preset_box() {
+        auto box = std::make_unique<ComboBox>(get_theme().body_font_desc.c_str());
+        box->add_item(TR("Nativa / Original"), "native");
+        box->add_item(TR("4K UHD (3840x2160)"), "3840x2160");
+        box->add_item(TR("1440p QHD (2560x1440)"), "2560x1440");
+        box->add_item(TR("1080p FHD (1920x1080)"), "1920x1080");
+        box->add_item(TR("900p HD+ (1600x900)"), "1600x900");
+        box->add_item(TR("720p HD (1280x720)"), "1280x720");
+        box->add_item(TR("Personalizada..."), "custom");
+
+        video_resolution_preset_box_ptr = box.get();
+
+        box->on_selection_changed = [this](std::string_view, std::string_view id) {
+            if(!video_width_entry_ptr || !video_height_entry_ptr || !change_video_resolution_checkbox_ptr)
+                return;
+            if(id == "native") {
+                change_video_resolution_checkbox_ptr->set_checked(false);
+            } else if(id == "3840x2160") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+                video_width_entry_ptr->set_text("3840");
+                video_height_entry_ptr->set_text("2160");
+            } else if(id == "2560x1440") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+                video_width_entry_ptr->set_text("2560");
+                video_height_entry_ptr->set_text("1440");
+            } else if(id == "1920x1080") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+                video_width_entry_ptr->set_text("1920");
+                video_height_entry_ptr->set_text("1080");
+            } else if(id == "1600x900") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+                video_width_entry_ptr->set_text("1600");
+                video_height_entry_ptr->set_text("900");
+            } else if(id == "1280x720") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+                video_width_entry_ptr->set_text("1280");
+                video_height_entry_ptr->set_text("720");
+            } else if(id == "custom") {
+                change_video_resolution_checkbox_ptr->set_checked(true);
+            }
+        };
+
+        return box;
+    }
+
+    std::unique_ptr<ComboBox> SettingsPage::create_scaler_mode_box() {
+        auto box = std::make_unique<ComboBox>(get_theme().body_font_desc.c_str());
+        box->add_item(TR("Lanczos-3 HQ (Máxima Fidelidad)"), "lanczos");
+        box->add_item(TR("Área (Downscaling Nítido)"), "area");
+        box->add_item(TR("Bicúbico (Equilibrado)"), "bicubic");
+        box->add_item(TR("Bilinear (Rápido)"), "bilinear");
+        scaler_mode_box_ptr = box.get();
+        return box;
+    }
+
+    std::unique_ptr<List> SettingsPage::create_cas_sharpness_slider() {
+        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
+        list->set_spacing(0.003f);
+
+        auto header = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        header->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Nitidez CAS (FidelityFX): "), get_color_theme().text_color));
+
+        auto val_label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "20%", get_color_theme().text_color);
+        Label *val_ptr = val_label.get();
+        header->add_widget(std::move(val_label));
+        list->add_widget(std::move(header));
+
+        const char *font_desc = get_theme().body_font_desc.c_str();
+        const float bar_w = 12.0f * mgl::Text::get_font_size_from_font_description(font_desc);
+        auto slider = std::make_unique<Slider>(font_desc, 0, 100, 20, bar_w);
+        cas_sharpness_slider_ptr = slider.get();
+        slider->on_changed = [val_ptr](int val) {
+            val_ptr->set_text(std::to_string(val) + "%");
+        };
+        list->add_widget(std::move(slider));
+        return list;
+    }
+
+    std::unique_ptr<Button> SettingsPage::create_reset_portal_button() {
+        auto btn = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Cambiar Ventana / Pantalla de Captura"), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        btn->set_tooltip_text(TR("Borra el token guardado del portal Wayland para que puedas volver a elegir otra ventana o monitor"));
+        btn->on_click = [btn_ptr = btn.get()]() {
+            const std::string token_file = get_config_dir() + "/sgsr-ui-window-capture-token";
+            unlink(token_file.c_str());
+            btn_ptr->set_text(TR("¡Listo! En la próxima grabación elegirás ventana"));
+        };
+        return btn;
+    }
+
+    std::unique_ptr<CheckBox> SettingsPage::create_remember_portal_window_checkbox() {
+        auto cb = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Recordar ventana seleccionada en Wayland"));
+        cb->set_checked(false);
+        remember_portal_window_checkbox_ptr = cb.get();
+        return cb;
+    }
+
     std::unique_ptr<List> SettingsPage::create_video_resolution() {
         auto area_size_params_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         area_size_params_list->add_widget(create_video_width_entry());
@@ -280,18 +421,47 @@ namespace gsr {
     }
 
     std::unique_ptr<Widget> SettingsPage::create_capture_target_section() {
-        auto ll = std::make_unique<List>(List::Orientation::VERTICAL);
+        auto main_list = std::make_unique<List>(List::Orientation::VERTICAL);
+        main_list->set_spacing(0.015f);
 
-        auto capture_target_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-        capture_target_list->add_widget(create_record_area());
-        capture_target_list->add_widget(create_area_size_section());
-        capture_target_list->add_widget(create_video_resolution_section());
-        capture_target_list->add_widget(create_restore_portal_session_section());
+        auto capture_source_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        capture_source_row->set_spacing(0.02f);
+        capture_source_row->add_widget(create_record_area());
+        capture_source_row->add_widget(create_area_size_section());
+        main_list->add_widget(std::move(capture_source_row));
 
-        ll->add_widget(std::move(capture_target_list));
-        ll->add_widget(create_change_video_resolution_section());
+        auto portal_controls_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        portal_controls_row->set_spacing(0.02f);
+        portal_controls_row->add_widget(create_reset_portal_button());
+        portal_controls_row->add_widget(create_remember_portal_window_checkbox());
+        portal_controls_row_ptr = portal_controls_row.get();
+        main_list->add_widget(std::move(portal_controls_row));
 
-        return std::make_unique<Subsection>(TR("Capture"), std::move(ll), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
+        auto scaling_box = std::make_unique<List>(List::Orientation::VERTICAL);
+        scaling_box->set_spacing(0.01f);
+        scaling_box->add_widget(create_change_video_resolution_section());
+
+        auto resolution_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        resolution_row->set_spacing(0.02f);
+
+        auto preset_col = std::make_unique<List>(List::Orientation::VERTICAL);
+        preset_col->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Resolución de Salida:"), get_color_theme().text_color));
+        preset_col->add_widget(create_video_resolution_preset_box());
+        resolution_row->add_widget(std::move(preset_col));
+
+        resolution_row->add_widget(create_video_resolution_section());
+
+        auto scaler_col = std::make_unique<List>(List::Orientation::VERTICAL);
+        scaler_col->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Algoritmo de Escalado:"), get_color_theme().text_color));
+        scaler_col->add_widget(create_scaler_mode_box());
+        resolution_row->add_widget(std::move(scaler_col));
+
+        resolution_row->add_widget(create_cas_sharpness_slider());
+
+        scaling_box->add_widget(std::move(resolution_row));
+        main_list->add_widget(std::move(scaling_box));
+
+        return std::make_unique<Subsection>(TR("Capture & Scaling"), std::move(main_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
     }
 
     std::unique_ptr<List> SettingsPage::create_webcam_sources() {
@@ -662,14 +832,22 @@ namespace gsr {
     }
 
     std::unique_ptr<List> SettingsPage::create_audio_device(AudioDeviceType device_type, List *audio_input_list_ptr) {
-        auto audio_device_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-        audio_device_list->userdata = (void*)(uintptr_t)AudioTrackType::DEVICE;
-        audio_device_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), device_type == AudioDeviceType::OUTPUT ? TR("Output device:") : TR("Input device:   "), get_color_theme().text_color));
-        audio_device_list->add_widget(create_audio_device_selection_combobox(device_type));
-        // Per-input recording-only volume 0-100 (appended as |vol=NN).
-        audio_device_list->add_widget(souris_make_vol_slider());
-        audio_device_list->add_widget(create_remove_audio_device_button(audio_input_list_ptr, audio_device_list.get()));
-        return audio_device_list;
+        auto card = std::make_unique<List>(List::Orientation::VERTICAL);
+        card->userdata = (void*)(uintptr_t)AudioTrackType::DEVICE;
+        card->set_spacing(0.005f);
+
+        auto header_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        header_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), device_type == AudioDeviceType::OUTPUT ? TR("Audio de Salida (Juego / Sistema):") : TR("Micrófono / Entrada de Voz:        "), get_color_theme().text_color));
+        header_row->add_widget(create_audio_device_selection_combobox(device_type));
+        header_row->add_widget(create_remove_audio_device_button(audio_input_list_ptr, card.get()));
+        card->add_widget(std::move(header_row));
+
+        auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
+        vol_row->add_widget(souris_make_vol_slider(device_type == AudioDeviceType::OUTPUT ? MeterSourceType::OUTPUT : MeterSourceType::INPUT));
+        card->add_widget(std::move(vol_row));
+
+        return card;
     }
 
     std::unique_ptr<Button> SettingsPage::create_add_audio_track_button() {
@@ -697,8 +875,8 @@ namespace gsr {
                 const AudioTrackType audio_track_type = (AudioTrackType)(uintptr_t)audio_track_line->userdata;
                 switch(audio_track_type) {
                     case AudioTrackType::DEVICE: {
-                        Label *label = dynamic_cast<Label*>(audio_track_line->get_child_widget_by_index(0));
-                        const bool is_output_device = starts_with(label->get_text(), TR("Output device"));
+                        ComboBox *cb = find_combobox_in_widget(audio_track_line);
+                        const bool is_output_device = cb && audio_device_is_output(std::string(cb->get_selected_id()));
                         if(is_output_device)
                             num_output_devices++;
                         break;
@@ -756,23 +934,41 @@ namespace gsr {
     }
 
     std::unique_ptr<List> SettingsPage::create_application_audio(List *audio_input_list_ptr) {
-        auto application_audio_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-        application_audio_list->userdata = (void*)(uintptr_t)AudioTrackType::APPLICATION;
-        application_audio_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Application:     "), get_color_theme().text_color));
-        application_audio_list->add_widget(create_application_audio_selection_combobox(application_audio_list.get()));
-        application_audio_list->add_widget(souris_make_vol_slider());
-        application_audio_list->add_widget(create_remove_audio_device_button(audio_input_list_ptr, application_audio_list.get()));
-        return application_audio_list;
+        auto card = std::make_unique<List>(List::Orientation::VERTICAL);
+        card->userdata = (void*)(uintptr_t)AudioTrackType::APPLICATION;
+        card->set_spacing(0.005f);
+
+        auto header_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        header_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Audio de Aplicación / Juego:      "), get_color_theme().text_color));
+        header_row->add_widget(create_application_audio_selection_combobox(card.get()));
+        header_row->add_widget(create_remove_audio_device_button(audio_input_list_ptr, card.get()));
+        card->add_widget(std::move(header_row));
+
+        auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
+        vol_row->add_widget(souris_make_vol_slider(MeterSourceType::OUTPUT));
+        card->add_widget(std::move(vol_row));
+
+        return card;
     }
 
     std::unique_ptr<List> SettingsPage::create_custom_application_audio(List *audio_input_list_ptr) {
-        auto application_audio_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-        application_audio_list->userdata = (void*)(uintptr_t)AudioTrackType::APPLICATION_CUSTOM;
-        application_audio_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Application:     "), get_color_theme().text_color));
-        application_audio_list->add_widget(std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "", (int)(2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 10.0f)));
-        application_audio_list->add_widget(souris_make_vol_slider());
-        application_audio_list->add_widget(create_remove_audio_device_button(audio_input_list_ptr, application_audio_list.get()));
-        return application_audio_list;
+        auto card = std::make_unique<List>(List::Orientation::VERTICAL);
+        card->userdata = (void*)(uintptr_t)AudioTrackType::APPLICATION_CUSTOM;
+        card->set_spacing(0.005f);
+
+        auto header_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        header_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Audio de Aplicación (Personalizada):"), get_color_theme().text_color));
+        header_row->add_widget(std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "", (int)(2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 10.0f)));
+        header_row->add_widget(create_remove_audio_device_button(audio_input_list_ptr, card.get()));
+        card->add_widget(std::move(header_row));
+
+        auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
+        vol_row->add_widget(souris_make_vol_slider(MeterSourceType::OUTPUT));
+        card->add_widget(std::move(vol_row));
+
+        return card;
     }
 
     std::unique_ptr<Button> SettingsPage::create_add_application_audio_button(List *audio_input_list_ptr) {
@@ -917,15 +1113,25 @@ namespace gsr {
         audio_section_ptr = subsection.get();
         audio_device_section_list_ptr->add_widget(create_add_audio_track_button());
         audio_device_section_list_ptr->add_widget(create_audio_track_section_list());
-        // SourisGSR per-track-only volumes: each audio input row carries its
-        // own 0-100 volume (stored as |vol=NN). Global mic/system/app volumes
-        // were removed from the UI; the engine keeps them as deprecated
-        // fallbacks for CLI/SDK compatibility.
+
+        // SourisGSR Audio DSP (Limiter & Noise Suppression)
         {
-            auto note = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-            note->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Volume is set per audio input above (0-100, recording only)."), get_color_theme().text_color));
-            audio_device_section_list_ptr->add_widget(std::move(note));
+            auto dsp_list = std::make_unique<List>(List::Orientation::VERTICAL);
+            dsp_list->set_spacing(0.005f);
+
+            auto limiter_cb = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Limitador Soft-Clip a -1 dBFS (Evita distorsión al amplificar a más de 100%)"));
+            limiter_cb->set_checked(true);
+            audio_limiter_checkbox_ptr = limiter_cb.get();
+            dsp_list->add_widget(std::move(limiter_cb));
+
+            auto denoiser_cb = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Supresión de Ruido de Micrófono (Filtro paso-alto 85Hz + compuerta espectral)"));
+            denoiser_cb->set_checked(true);
+            mic_noise_suppression_checkbox_ptr = denoiser_cb.get();
+            dsp_list->add_widget(std::move(denoiser_cb));
+
+            audio_device_section_list_ptr->add_widget(std::move(dsp_list));
         }
+
         audio_device_section_list_ptr->add_widget(create_audio_codec());
         return subsection;
     }
@@ -1178,10 +1384,16 @@ namespace gsr {
         record_area_box_ptr->on_selection_changed = [this](std::string_view, std::string_view id) {
             const bool focused_selected = id == "focused";
             const bool portal_selected = id == "portal";
-            area_size_list_ptr->set_visible(focused_selected);
-            video_resolution_list_ptr->set_visible(!focused_selected && change_video_resolution_checkbox_ptr->is_checked());
-            change_video_resolution_checkbox_ptr->set_visible(!focused_selected);
-            restore_portal_session_list_ptr->set_visible(portal_selected);
+            if(area_size_list_ptr)
+                area_size_list_ptr->set_visible(focused_selected);
+            if(video_resolution_list_ptr)
+                video_resolution_list_ptr->set_visible(!focused_selected && change_video_resolution_checkbox_ptr && change_video_resolution_checkbox_ptr->is_checked());
+            if(change_video_resolution_checkbox_ptr)
+                change_video_resolution_checkbox_ptr->set_visible(!focused_selected);
+            if(restore_portal_session_list_ptr)
+                restore_portal_session_list_ptr->set_visible(portal_selected);
+            if(portal_controls_row_ptr)
+                portal_controls_row_ptr->set_visible(portal_selected);
             return true;
         };
 
@@ -1271,15 +1483,54 @@ namespace gsr {
         return container_list;
     }
 
+    std::unique_ptr<ComboBox> SettingsPage::create_replay_time_preset_box() {
+        auto box = std::make_unique<ComboBox>(get_theme().body_font_desc.c_str());
+        box->add_item(TR("15 segundos"), "15");
+        box->add_item(TR("30 segundos"), "30");
+        box->add_item(TR("45 segundos"), "45");
+        box->add_item(TR("1 minuto"), "60");
+        box->add_item(TR("2 minutos"), "120");
+        box->add_item(TR("3 minutos"), "180");
+        box->add_item(TR("5 minutos"), "300");
+        box->add_item(TR("10 minutos"), "600");
+        box->add_item(TR("15 minutos"), "900");
+        box->add_item(TR("20 minutos"), "1200");
+        box->add_item(TR("Personalizado..."), "custom");
+        replay_time_preset_box_ptr = box.get();
+
+        box->on_selection_changed = [this](std::string_view, std::string_view id) {
+            if(!replay_time_entry_ptr) return;
+            if(id != "custom") {
+                replay_time_entry_ptr->set_text(std::string(id));
+                update_replay_time_text();
+            }
+        };
+
+        return box;
+    }
+
     std::unique_ptr<List> SettingsPage::create_replay_time_entry() {
         auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        list->set_spacing(0.01f);
 
         auto replay_time_entry = std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "60", 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 4);
         replay_time_entry->set_number_mode(true, 1, 86400);
         replay_time_entry_ptr = replay_time_entry.get();
+
+        replay_time_entry_ptr->on_changed = [this](std::string_view text) {
+            update_replay_time_text();
+            if(!replay_time_preset_box_ptr) return;
+            int sec = sv_to_int<int>(text);
+            if(sec == 15 || sec == 30 || sec == 45 || sec == 60 || sec == 120 || sec == 180 || sec == 300 || sec == 600 || sec == 900 || sec == 1200) {
+                replay_time_preset_box_ptr->set_selected_item(std::to_string(sec), false);
+            } else {
+                replay_time_preset_box_ptr->set_selected_item("custom", false);
+            }
+        };
+
         list->add_widget(std::move(replay_time_entry));
 
-        auto replay_time_label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "00h:00m:00s", get_color_theme().text_color);
+        auto replay_time_label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "00h:01m:00s", get_color_theme().text_color);
         replay_time_label_ptr = replay_time_label.get();
         list->add_widget(std::move(replay_time_label));
 
@@ -1288,8 +1539,15 @@ namespace gsr {
 
     std::unique_ptr<List> SettingsPage::create_replay_time() {
         auto replay_time_list = std::make_unique<List>(List::Orientation::VERTICAL);
-        replay_time_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Replay duration in seconds:"), get_color_theme().text_color));
-        replay_time_list->add_widget(create_replay_time_entry());
+        replay_time_list->set_spacing(0.005f);
+        replay_time_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Duración del Clip de Repetición Instantánea:"), get_color_theme().text_color));
+
+        auto row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+        row->set_spacing(0.015f);
+        row->add_widget(create_replay_time_preset_box());
+        row->add_widget(create_replay_time_entry());
+
+        replay_time_list->add_widget(std::move(row));
         return replay_time_list;
     }
 
@@ -1863,8 +2121,7 @@ namespace gsr {
                 // Strip |vol=NN for id matching, keep vol for the row widget.
                 const std::string audio_input_base = souris_split_vol_suffix(audio_input_raw, vol);
                 auto set_row_vol = [&](List *row) {
-                    if(row && row->get_num_children() >= 4)
-                        souris_slider_set_vol(row->get_child_widget_by_index(2), vol);
+                    souris_slider_set_vol(row, vol);
                 };
                 if(starts_with(audio_input_base, "app:")) {
                     // No silent drop: still show the row even without PipeWire
@@ -1879,14 +2136,16 @@ namespace gsr {
                     const std::string *app_audio = get_application_audio_by_name_case_insensitive(application_audio, audio_track_name);
                     if(app_audio) {
                         std::unique_ptr<List> application_audio_widget = create_application_audio(audio_input_list_ptr);
-                        ComboBox *application_audio_box = dynamic_cast<ComboBox*>(application_audio_widget->get_child_widget_by_index(1));
-                        application_audio_box->set_selected_item(*app_audio);
+                        ComboBox *application_audio_box = find_combobox_in_widget(application_audio_widget.get());
+                        if(application_audio_box)
+                            application_audio_box->set_selected_item(*app_audio);
                         set_row_vol(application_audio_widget.get());
                         audio_input_list_ptr->add_widget(std::move(application_audio_widget));
                     } else {
                         std::unique_ptr<List> application_audio_widget = create_custom_application_audio(audio_input_list_ptr);
-                        Entry *application_audio_entry = dynamic_cast<Entry*>(application_audio_widget->get_child_widget_by_index(1));
-                        application_audio_entry->set_text(std::move(audio_track_name));
+                        Entry *application_audio_entry = find_entry_in_widget(application_audio_widget.get());
+                        if(application_audio_entry)
+                            application_audio_entry->set_text(std::move(audio_track_name));
                         set_row_vol(application_audio_widget.get());
                         audio_input_list_ptr->add_widget(std::move(application_audio_widget));
                     }
@@ -1898,8 +2157,9 @@ namespace gsr {
                     if(dev_vol != 100) vol = dev_vol;
                     const AudioDeviceType audio_device_type = audio_device_is_output(device_name) ? AudioDeviceType::OUTPUT : AudioDeviceType::INPUT;
                     std::unique_ptr<List> audio_track_widget = create_audio_device(audio_device_type, audio_input_list_ptr);
-                    ComboBox *audio_device_box = dynamic_cast<ComboBox*>(audio_track_widget->get_child_widget_by_index(1));
-                    audio_device_box->set_selected_item(device_name);
+                    ComboBox *audio_device_box = find_combobox_in_widget(audio_track_widget.get());
+                    if(audio_device_box)
+                        audio_device_box->set_selected_item(device_name);
                     set_row_vol(audio_track_widget.get());
                     audio_input_list_ptr->add_widget(std::move(audio_track_widget));
                 } else {
@@ -1908,8 +2168,9 @@ namespace gsr {
                     if(bare_vol != 100) vol = bare_vol;
                     const AudioDeviceType audio_device_type = audio_device_is_output(bare) ? AudioDeviceType::OUTPUT : AudioDeviceType::INPUT;
                     std::unique_ptr<List> audio_track_widget = create_audio_device(audio_device_type, audio_input_list_ptr);
-                    ComboBox *audio_device_box = dynamic_cast<ComboBox*>(audio_track_widget->get_child_widget_by_index(1));
-                    audio_device_box->set_selected_item(bare);
+                    ComboBox *audio_device_box = find_combobox_in_widget(audio_track_widget.get());
+                    if(audio_device_box)
+                        audio_device_box->set_selected_item(bare);
                     set_row_vol(audio_track_widget.get());
                     audio_input_list_ptr->add_widget(std::move(audio_track_widget));
                 }
@@ -1946,8 +2207,10 @@ namespace gsr {
         view_radio_button_ptr->set_selected_item(record_options.advanced_view ? "advanced" : "simple");
         // TODO:
         //record_options.overclock = false;
-        record_cursor_checkbox_ptr->set_checked(record_options.record_cursor);
-        restore_portal_session_checkbox_ptr->set_checked(record_options.restore_portal_session);
+        if(record_cursor_checkbox_ptr)
+            record_cursor_checkbox_ptr->set_checked(record_options.record_cursor);
+        if(restore_portal_session_checkbox_ptr)
+            restore_portal_session_checkbox_ptr->set_checked(record_options.restore_portal_session);
         show_notification_checkbox_ptr->set_checked(record_options.show_notifications);
         led_indicator_checkbox_ptr->set_checked(record_options.use_led_indicator);
         low_power_mode_checkbox_ptr->set_checked(record_options.low_power_mode);
@@ -2003,6 +2266,36 @@ namespace gsr {
         if(record_options.video_bitrate < 1)
             record_options.video_bitrate = 1;
         video_bitrate_entry_ptr->set_text(std::to_string(record_options.video_bitrate));
+
+        if(scaler_mode_box_ptr)
+            scaler_mode_box_ptr->set_selected_item(record_options.scaler_mode.empty() ? "lanczos" : record_options.scaler_mode);
+        if(cas_sharpness_slider_ptr)
+            cas_sharpness_slider_ptr->set_value(record_options.cas_sharpness);
+        if(audio_limiter_checkbox_ptr)
+            audio_limiter_checkbox_ptr->set_checked(record_options.audio_limiter_enabled);
+        if(mic_noise_suppression_checkbox_ptr)
+            mic_noise_suppression_checkbox_ptr->set_checked(record_options.mic_noise_suppression_enabled);
+        if(remember_portal_window_checkbox_ptr)
+            remember_portal_window_checkbox_ptr->set_checked(record_options.remember_portal_window);
+        if(video_resolution_preset_box_ptr) {
+            const int w = record_options.video_width;
+            const int h = record_options.video_height;
+            if(!record_options.change_video_resolution) {
+                video_resolution_preset_box_ptr->set_selected_item("native", false);
+            } else if(w == 3840 && h == 2160) {
+                video_resolution_preset_box_ptr->set_selected_item("3840x2160", false);
+            } else if(w == 2560 && h == 1440) {
+                video_resolution_preset_box_ptr->set_selected_item("2560x1440", false);
+            } else if(w == 1920 && h == 1080) {
+                video_resolution_preset_box_ptr->set_selected_item("1920x1080", false);
+            } else if(w == 1600 && h == 900) {
+                video_resolution_preset_box_ptr->set_selected_item("1600x900", false);
+            } else if(w == 1280 && h == 720) {
+                video_resolution_preset_box_ptr->set_selected_item("1280x720", false);
+            } else {
+                video_resolution_preset_box_ptr->set_selected_item("custom", false);
+            }
+        }
     }
 
     void SettingsPage::load_replay() {
@@ -2023,6 +2316,15 @@ namespace gsr {
         if(config.replay_config.replay_time > 86400)
             config.replay_config.replay_time = 86400;
         replay_time_entry_ptr->set_text(std::to_string(config.replay_config.replay_time));
+        if(replay_time_preset_box_ptr) {
+            const int sec = config.replay_config.replay_time;
+            if(sec == 15 || sec == 30 || sec == 45 || sec == 60 || sec == 120 || sec == 180 || sec == 300 || sec == 600 || sec == 900 || sec == 1200) {
+                replay_time_preset_box_ptr->set_selected_item(std::to_string(sec), false);
+            } else {
+                replay_time_preset_box_ptr->set_selected_item("custom", false);
+            }
+        }
+        update_replay_time_text();
     }
 
     void SettingsPage::load_record() {
@@ -2063,26 +2365,26 @@ namespace gsr {
             audio_input_list_ptr->for_each_child_widget([&audio_tracks](std::unique_ptr<Widget> &child_widget){
                 List *audio_track_line = dynamic_cast<List*>(child_widget.get());
                 const AudioTrackType audio_track_type = (AudioTrackType)(uintptr_t)audio_track_line->userdata;
-                // Vol slider is index 2 when present (4 children), else default 100.
-                auto get_vol = [&]() -> int {
-                    if(audio_track_line->get_num_children() >= 4)
-                        return souris_slider_vol(audio_track_line->get_child_widget_by_index(2));
-                    return 100;
-                };
+                Slider *slider = find_slider_in_widget(audio_track_line);
+                const int vol = slider ? slider->get_value() : 100;
+
                 switch(audio_track_type) {
                     case AudioTrackType::DEVICE: {
-                        ComboBox *audio_device_box = dynamic_cast<ComboBox*>(audio_track_line->get_child_widget_by_index(1));
-                        audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("device:" + std::string(audio_device_box->get_selected_id()), get_vol()));
+                        ComboBox *audio_device_box = find_combobox_in_widget(audio_track_line);
+                        if(audio_device_box)
+                            audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("device:" + std::string(audio_device_box->get_selected_id()), vol));
                         break;
                     }
                     case AudioTrackType::APPLICATION: {
-                        ComboBox *application_audio_box = dynamic_cast<ComboBox*>(audio_track_line->get_child_widget_by_index(1));
-                        audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("app:" + std::string(application_audio_box->get_selected_id()), get_vol()));
+                        ComboBox *application_audio_box = find_combobox_in_widget(audio_track_line);
+                        if(application_audio_box)
+                            audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("app:" + std::string(application_audio_box->get_selected_id()), vol));
                         break;
                     }
                     case AudioTrackType::APPLICATION_CUSTOM: {
-                        Entry *application_audio_entry = dynamic_cast<Entry*>(audio_track_line->get_child_widget_by_index(1));
-                        audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("app:" + std::string(application_audio_entry->get_text()), get_vol()));
+                        Entry *application_audio_entry = find_entry_in_widget(audio_track_line);
+                        if(application_audio_entry)
+                            audio_tracks.back().audio_inputs.push_back(souris_with_vol_suffix("app:" + std::string(application_audio_entry->get_text()), vol));
                         break;
                     }
                 }
@@ -2102,7 +2404,10 @@ namespace gsr {
         record_options.video_height = sv_to_int<int32_t>(video_height_entry_ptr->get_text());
         record_options.fps = sv_to_int<int32_t>(framerate_entry_ptr->get_text());
         record_options.video_bitrate = sv_to_int<int32_t>(video_bitrate_entry_ptr->get_text());
-        record_options.change_video_resolution = change_video_resolution_checkbox_ptr->is_checked();
+        const std::string_view selected_res_preset = video_resolution_preset_box_ptr ? video_resolution_preset_box_ptr->get_selected_id() : "native";
+        record_options.change_video_resolution = (selected_res_preset != "native");
+        if(change_video_resolution_checkbox_ptr)
+            change_video_resolution_checkbox_ptr->set_checked(record_options.change_video_resolution);
         save_audio_tracks(record_options.audio_tracks_list, audio_track_section_list_ptr);
         // Deprecated: overlay no longer edits global volumes. Force 100 so
         // stale non-100 values from old configs are never emitted.
@@ -2117,12 +2422,29 @@ namespace gsr {
         record_options.advanced_view = view_radio_button_ptr->get_selected_id() == "advanced";
         // TODO:
         //record_options.overclock = false;
-        record_options.record_cursor = record_cursor_checkbox_ptr->is_checked();
-        record_options.restore_portal_session = restore_portal_session_checkbox_ptr->is_checked();
-        record_options.show_notifications = show_notification_checkbox_ptr->is_checked();
-        record_options.use_led_indicator = led_indicator_checkbox_ptr->is_checked();
-        record_options.low_power_mode = low_power_mode_checkbox_ptr->is_checked();
-        record_options.enable_vulkan_video_encoding = enable_vulkan_checkbox_ptr->is_checked();
+        if(record_cursor_checkbox_ptr)
+            record_options.record_cursor = record_cursor_checkbox_ptr->is_checked();
+        if(restore_portal_session_checkbox_ptr)
+            record_options.restore_portal_session = restore_portal_session_checkbox_ptr->is_checked();
+        if(show_notification_checkbox_ptr)
+            record_options.show_notifications = show_notification_checkbox_ptr->is_checked();
+        if(led_indicator_checkbox_ptr)
+            record_options.use_led_indicator = led_indicator_checkbox_ptr->is_checked();
+        if(low_power_mode_checkbox_ptr)
+            record_options.low_power_mode = low_power_mode_checkbox_ptr->is_checked();
+        if(enable_vulkan_checkbox_ptr)
+            record_options.enable_vulkan_video_encoding = enable_vulkan_checkbox_ptr->is_checked();
+
+        if(scaler_mode_box_ptr)
+            record_options.scaler_mode = scaler_mode_box_ptr->get_selected_id();
+        if(cas_sharpness_slider_ptr)
+            record_options.cas_sharpness = cas_sharpness_slider_ptr->get_value();
+        if(audio_limiter_checkbox_ptr)
+            record_options.audio_limiter_enabled = audio_limiter_checkbox_ptr->is_checked();
+        if(mic_noise_suppression_checkbox_ptr)
+            record_options.mic_noise_suppression_enabled = mic_noise_suppression_checkbox_ptr->is_checked();
+        if(remember_portal_window_checkbox_ptr)
+            record_options.remember_portal_window = remember_portal_window_checkbox_ptr->is_checked();
 
         // TODO: Set selected_camera_setup properly when updating and shit
 

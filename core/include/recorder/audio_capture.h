@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include "../sound.h"
+#include "../souris_gain.h"
 #include "recording_clock.h"
 #include "../encoder/encoder.h"
 #include "audio_input.h"
@@ -41,6 +42,10 @@ struct gsr_audio_device_capture {
        vol= times global mic/system/app). Default 1.0. Atomic because the
        device thread reads it while set_volumes may rewrite it. */
     _Atomic float volume_gain;
+    souris_limiter_t limiter;
+    souris_denoise_t denoise;
+    bool limiter_enabled;
+    bool denoise_enabled;
 };
 
 /* TODO: Instead of having a thread for each audio device, have one thread for all of them and read the data with non-blocking read */
@@ -92,7 +97,7 @@ int gsr_audio_init_filter_graph(AVCodecContext *audio_codec_context, AVFilterGra
 
 /* Returns a |gsr_error| value. Opens the sound devices of one audio track.
    mic/system/app_percent: 0-100, recording-only gain (not system). */
-int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix, int mic_volume_percent, int system_volume_percent, int app_volume_percent);
+int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled, bool mic_noise_suppression);
 #ifdef GSR_APP_AUDIO
 /* Returns a |gsr_error| value. Creates a combined sink that application audio is routed to.
    Combined sink mixes upstream in PipeWire, so per-source separation is impossible:
@@ -100,7 +105,7 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
    sink (stored as has_custom_volume so live set_volumes preserves it);
    mixed customs fall back to app_volume_percent with a warning. Device members
    linked into the same sink share the same gain (warned). */
-int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent);
+int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled);
 #endif
 void gsr_audio_track_deinit(gsr_audio_track *self);
 

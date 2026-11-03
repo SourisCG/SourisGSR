@@ -53,6 +53,23 @@ typedef struct {
     int is_input; /* 1 mic/input, 0 output/system */
 } sgsr_audio_device;
 
+typedef struct {
+    float peak_l;
+    float peak_r;
+    float rms_l;
+    float rms_r;
+    float peak_hold_l;
+    float peak_hold_r;
+    int clip_l;
+    int clip_r;
+} sgsr_channel_levels;
+
+typedef struct {
+    sgsr_channel_levels mic;
+    sgsr_channel_levels system;
+    sgsr_channel_levels app;
+} sgsr_audio_levels;
+
 typedef enum {
     SGSR_EVENT_STARTED = 0,
     SGSR_EVENT_STOPPED,
@@ -83,8 +100,8 @@ typedef struct {
     const char *output_path; /* or rtmp/srt URL for streaming */
     const char *audio_inputs[8]; /* same ids as CLI -a, vol=NN supported, e.g. "default_output|vol=80" */
     int num_audio_inputs;
-    /* Recording-only volumes 0-100, OBS style. Never touch the system.
-       start() rejects <0/>100 with INVALID_ARG; hot set_volumes() clamps. */
+    /* Recording-only volumes 0-200, OBS style. Never touch the system.
+       start() rejects <0/>200 with INVALID_ARG; hot set_volumes() clamps. */
     int mic_volume_percent;
     int system_volume_percent;
     int app_volume_percent;
@@ -95,6 +112,19 @@ typedef struct {
     int restore_portal_session; /* 1 = pass -restore-portal-session to portal capture */
     sgsr_event_cb on_event;
     void *event_userdata;
+
+    /* Scaler, storage and audio DSP options */
+    const char *resolution_preset; /* "720p", "900p", "1080p", "1440p", "native", or "WxH" */
+    const char *scaler_mode;       /* "auto", "lanczos", "bicubic", "area", "bilinear" */
+    int cas_sharpness_percent;     /* 0..100 */
+    int separate_audio_tracks;     /* 1 yes, 0 no */
+    int audio_limiter;             /* 1 yes, 0 no (default 1) */
+    int mic_noise_suppression;     /* 1 yes, 0 no (default 0) */
+    const char *replay_storage;    /* "ram" (default), "disk" */
+    int video_bitrate_kbps;        /* 0 = auto */
+    const char *video_quality;     /* "medium", "high", "very_high", "ultra" */
+    const char *audio_codec;       /* "opus", "aac", "flac" */
+    int color_range;               /* 0 limited (default), 1 full */
 } sgsr_config;
 
 const char* sgsr_version(void);
@@ -106,6 +136,7 @@ void sgsr_shutdown(void);
 
 /* Enumeration (caller frees with sgsr_free_*). */
 sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n);
+sgsr_error sgsr_enumerate_windows(sgsr_source **out, size_t *out_n);
 sgsr_error sgsr_enumerate_audio_devices(sgsr_audio_device **out, size_t *out_n);
 void sgsr_free_video_sources(sgsr_source *p);
 void sgsr_free_audio_devices(sgsr_audio_device *p);
@@ -122,12 +153,17 @@ sgsr_error sgsr_resume(sgsr_recorder *r);
    final path is reported via SGSR_EVENT_REPLAY_SAVED. Requires replay mode,
    else SGSR_ERR_UNSUPPORTED. */
 sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path);
+/* Save the last `seconds` of the replay buffer (0 = full buffer duration). */
+sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path);
 /* Single screenshot into path (format from extension, JPEG fallback).
    Requires a running recorder, else SGSR_ERR_NOT_RUNNING. */
 sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path);
 
-/* Hot 0-100 volumes (recording only). */
+/* Hot 0-200 volumes (recording only). */
 sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app);
+
+/* Query real-time stereo post-fader VU meter levels (OBS-style dBFS) */
+sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels);
 
 const char* sgsr_strerror(sgsr_error e);
 

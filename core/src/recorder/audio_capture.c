@@ -434,13 +434,26 @@ static void* audio_device_thread(void *userdata) {
             else
                 device->frame->data[0] = (uint8_t*)sound_buffer;
 
-            /* SourisGSR: recording-only gain. When there was no conversion
-               (data points at the device buffer) we can't safely modify it
-               in place for every backend, so it only applies when the frame
-               is ours (needs_audio_conversion). In practice
-               needs_audio_conversion is always true. */
-            if(needs_audio_conversion && atomic_load(&device->volume_gain) != 1.0f)
-                souris_apply_gain_to_frame(device->frame, track->codec_context, atomic_load(&device->volume_gain));
+            /* SourisGSR: recording-only DSP (denoiser for mic, limiter, gain). */
+            if(needs_audio_conversion) {
+                const int nb_channels = track->codec_context->ch_layout.nb_channels;
+                const int nb_samples = device->frame->nb_samples > 0 ? device->frame->nb_samples : track->codec_context->frame_size;
+                const enum AVSampleFormat fmt = track->codec_context->sample_fmt;
+
+                if(device->denoise_enabled) {
+                    souris_denoise_process_planes(&device->denoise, (uint8_t**)device->frame->data,
+                                                  nb_channels, nb_samples, fmt);
+                }
+
+                if(device->limiter_enabled) {
+                    souris_gain_and_limit_apply_planes((uint8_t**)device->frame->data,
+                                                       nb_channels, nb_samples, fmt,
+                                                       atomic_load(&device->volume_gain),
+                                                       &device->limiter);
+                } else if(atomic_load(&device->volume_gain) != 1.0f) {
+                    souris_apply_gain_to_frame(device->frame, track->codec_context, atomic_load(&device->volume_gain));
+                }
+            }
 
             /* SourisGSR VU peak (post-gain, thread-safe, throttled by reader). */
             if(needs_audio_conversion) {
@@ -675,7 +688,7 @@ static int audio_track_alloc_devices(gsr_audio_track *self, size_t num_devices) 
     return GSR_ERROR_OK;
 }
 
-int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix, int mic_volume_percent, int system_volume_percent, int app_volume_percent) {
+int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled, bool mic_noise_suppression) {
     const int alloc_result = audio_track_alloc_devices(self, merged_audio_inputs->num_items);
     if(alloc_result != GSR_ERROR_OK)
         return alloc_result;
@@ -691,6 +704,11 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
         atomic_store(&device->volume_gain, souris_resolve_gain(audio_input->has_custom_volume, audio_input->volume,
                                                   is_app, is_mic,
                                                   mic_volume_percent, system_volume_percent, app_volume_percent));
+
+        souris_limiter_init(&device->limiter, audio_codec_context->sample_rate);
+        souris_denoise_init(&device->denoise, audio_codec_context->sample_rate);
+        device->limiter_enabled = audio_limiter_enabled;
+        device->denoise_enabled = mic_noise_suppression && is_mic;
 
         if(audio_input->name[0] == '\0') {
             device->sound_device.handle = NULL;
@@ -716,12 +734,16 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
 }
 
 #ifdef GSR_APP_AUDIO
-int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent) {
+int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled) {
     const int alloc_result = audio_track_alloc_devices(self, 1);
     if(alloc_result != GSR_ERROR_OK)
         return alloc_result;
 
     gsr_audio_device_capture *device = &self->audio_devices[0];
+    souris_limiter_init(&device->limiter, audio_codec_context->sample_rate);
+    souris_denoise_init(&device->denoise, audio_codec_context->sample_rate);
+    device->limiter_enabled = audio_limiter_enabled;
+    device->denoise_enabled = false;
     /* Combined sink mixes upstream in PipeWire: honor per-input vol= when it is
        unambiguous (single custom or all app customs equal), else global. */
     bool has_app_custom = false;

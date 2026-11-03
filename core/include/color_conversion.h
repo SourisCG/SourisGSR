@@ -49,6 +49,10 @@ typedef struct {
     int gamma_lut_enabled;
     int color_matrix_transfer;
     int color_matrix;
+    int scaler_mode;
+    int cas_sharpness;
+    int source_size;
+    int dest_size;
 } gsr_color_graphics_uniforms;
 
 typedef struct {
@@ -62,6 +66,8 @@ typedef struct {
 
     gsr_color_range color_range;
     bool load_external_image_shader;
+    int scaler_mode;
+    float cas_sharpness;
 } gsr_color_conversion_params;
 
 typedef struct {

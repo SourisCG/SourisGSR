@@ -57,6 +57,7 @@ void gsr_merged_audio_inputs_deinit(gsr_merged_audio_inputs *self);
 
 /* Returns a |gsr_error| value. Parses every -a option value and validates that the audio devices exist */
 int gsr_audio_input_tracks_parse(gsr_audio_input_tracks *self, const char **audio_input_args, int num_audio_input_args, const gsr_audio_devices *audio_devices);
+int gsr_audio_input_tracks_parse_with_separate(gsr_audio_input_tracks *self, const char **audio_input_args, int num_audio_input_args, const gsr_audio_devices *audio_devices, bool separate_tracks);
 bool gsr_audio_input_tracks_add(gsr_audio_input_tracks *self, const gsr_merged_audio_inputs *merged_audio_inputs);
 void gsr_audio_input_tracks_deinit(gsr_audio_input_tracks *self);
 

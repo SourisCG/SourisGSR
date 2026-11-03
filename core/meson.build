@@ -60,6 +60,8 @@ src_lib = [
     'src/defs.c',
     'src/plugins.c',
     'src/souris_gain.c',
+    'src/souris_scaler.c',
+    'src/souris_window_list.c',
     'src/souris_gsr.c',
     # Platform-neutral SourisGSR shims (working stubs on Linux, real
     # implementations live in src/capture/win/ and are added below).
@@ -205,9 +207,21 @@ install_headers('../include/souris_gsr.h', subdir : 'souris')
 install_headers('plugin/plugin.h', install_dir : 'include/sgsr')
 
 # Offline unit tests for recording-only gain (no EGL/GPU needed).
+avutil_dep = dependency('libavutil')
 test_gain = executable('test-gain', ['tests/test_gain.c', 'src/souris_gain.c'],
+    dependencies : [avutil_dep, m_dep],
     include_directories : include_directories('include'))
 test('gain math + resolve + mic heuristic', test_gain)
+
+test_scaler = executable('test-scaler', ['tests/test_scaler.c', 'src/souris_scaler.c'],
+    dependencies : [m_dep],
+    include_directories : include_directories('include'))
+test('scaler downscale + CAS + bitrate', test_scaler)
+
+test_window_list = executable('test-window-list', ['tests/test_window_list.c', 'src/souris_window_list.c'],
+    include_directories : include_directories('include'))
+test('window list and monitor enumeration', test_window_list)
+
 # vol= parser tests link the static engine lib (no display/server needed).
 test_volparse = executable('test-volparse', ['tests/test_volparse.c'],
     link_with : souris_gsr_static, dependencies : dep,

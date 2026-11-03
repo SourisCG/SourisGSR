@@ -266,6 +266,21 @@ namespace gsr {
         return list;
     }
 
+    std::unique_ptr<List> GlobalSettingsPage::create_replay_save_custom_hotkey_options() {
+        auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
+
+        list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Save custom duration replay:"), get_color_theme().text_color));
+        auto save_replay_custom_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), "", mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        save_replay_custom_button_ptr = save_replay_custom_button.get();
+        list->add_widget(std::move(save_replay_custom_button));
+
+        save_replay_custom_button_ptr->on_click = [this] {
+            configure_hotkey_start(ConfigureHotkeyType::REPLAY_SAVE_CUSTOM);
+        };
+
+        return list;
+    }
+
     std::unique_ptr<List> GlobalSettingsPage::create_replay_partial_save_1min_hotkey_options() {
         auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
 
@@ -473,6 +488,7 @@ namespace gsr {
         list_ptr->add_widget(create_show_hide_hotkey_options());
         list_ptr->add_widget(create_replay_on_off_hotkey_options());
         list_ptr->add_widget(create_replay_save_hotkey_options());
+        list_ptr->add_widget(create_replay_save_custom_hotkey_options());
         list_ptr->add_widget(create_replay_partial_save_1min_hotkey_options());
         list_ptr->add_widget(create_replay_partial_save_10min_hotkey_options());
         list_ptr->add_widget(create_record_start_stop_hotkey_options());
@@ -701,6 +717,8 @@ namespace gsr {
     void GlobalSettingsPage::load_hotkeys() {
         turn_replay_on_off_button_ptr->set_text(config.replay_config.start_stop_hotkey.to_string());
         save_replay_button_ptr->set_text(config.replay_config.save_hotkey.to_string());
+        if(save_replay_custom_button_ptr)
+            save_replay_custom_button_ptr->set_text(config.replay_config.save_custom_replay_hotkey.to_string());
         save_replay_1_min_button_ptr->set_text(config.replay_config.save_1_min_hotkey.to_string());
         save_replay_10_min_button_ptr->set_text(config.replay_config.save_10_min_hotkey.to_string());
 
@@ -787,6 +805,8 @@ namespace gsr {
                 return turn_replay_on_off_button_ptr;
             case ConfigureHotkeyType::REPLAY_SAVE:
                 return save_replay_button_ptr;
+            case ConfigureHotkeyType::REPLAY_SAVE_CUSTOM:
+                return save_replay_custom_button_ptr;
             case ConfigureHotkeyType::REPLAY_SAVE_1_MIN:
                 return save_replay_1_min_button_ptr;
             case ConfigureHotkeyType::REPLAY_SAVE_10_MIN:
@@ -821,6 +841,8 @@ namespace gsr {
                 return &config.replay_config.start_stop_hotkey;
             case ConfigureHotkeyType::REPLAY_SAVE:
                 return &config.replay_config.save_hotkey;
+            case ConfigureHotkeyType::REPLAY_SAVE_CUSTOM:
+                return &config.replay_config.save_custom_replay_hotkey;
             case ConfigureHotkeyType::REPLAY_SAVE_1_MIN:
                 return &config.replay_config.save_1_min_hotkey;
             case ConfigureHotkeyType::REPLAY_SAVE_10_MIN:
@@ -851,6 +873,7 @@ namespace gsr {
         ConfigHotkey *config_hotkeys[] = {
             &config.replay_config.start_stop_hotkey,
             &config.replay_config.save_hotkey,
+            &config.replay_config.save_custom_replay_hotkey,
             &config.replay_config.save_1_min_hotkey,
             &config.replay_config.save_10_min_hotkey,
             &config.record_config.start_stop_hotkey,
@@ -887,6 +910,9 @@ namespace gsr {
                 break;
             case ConfigureHotkeyType::REPLAY_SAVE:
                 hotkey_configure_action_name = TR("Save replay");
+                break;
+            case ConfigureHotkeyType::REPLAY_SAVE_CUSTOM:
+                hotkey_configure_action_name = TR("Save custom duration replay");
                 break;
             case ConfigureHotkeyType::REPLAY_SAVE_1_MIN:
                 hotkey_configure_action_name = TR("Save 1 minute replay");

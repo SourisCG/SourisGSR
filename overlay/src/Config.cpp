@@ -150,6 +150,7 @@ namespace gsr {
 
         replay_config.start_stop_hotkey = {mgl::Keyboard::F10, HOTKEY_MOD_LALT | HOTKEY_MOD_LSHIFT};
         replay_config.save_hotkey = {mgl::Keyboard::F10, HOTKEY_MOD_LALT};
+        replay_config.save_custom_replay_hotkey = {mgl::Keyboard::F10, HOTKEY_MOD_LCTRL};
         replay_config.save_1_min_hotkey = {mgl::Keyboard::F11, HOTKEY_MOD_LALT};
         replay_config.save_10_min_hotkey = {mgl::Keyboard::F12, HOTKEY_MOD_LALT};
 
@@ -208,6 +209,11 @@ namespace gsr {
             {"streaming.record_options.overclock", &config.streaming_config.record_options.overclock},
             {"streaming.record_options.record_cursor", &config.streaming_config.record_options.record_cursor},
             {"streaming.record_options.restore_portal_session", &config.streaming_config.record_options.restore_portal_session},
+            {"streaming.record_options.remember_portal_window", &config.streaming_config.record_options.remember_portal_window},
+            {"streaming.record_options.scaler_mode", &config.streaming_config.record_options.scaler_mode},
+            {"streaming.record_options.cas_sharpness", &config.streaming_config.record_options.cas_sharpness},
+            {"streaming.record_options.audio_limiter_enabled", &config.streaming_config.record_options.audio_limiter_enabled},
+            {"streaming.record_options.mic_noise_suppression_enabled", &config.streaming_config.record_options.mic_noise_suppression_enabled},
             {"streaming.record_options.low_power_mode", &config.streaming_config.record_options.low_power_mode},
             {"streaming.record_options.enable_vulkan_video_encoding", &config.streaming_config.record_options.enable_vulkan_video_encoding},
             {"streaming.record_options.webcam_source", &config.streaming_config.record_options.webcam_source},
@@ -256,6 +262,11 @@ namespace gsr {
             {"record.record_options.overclock", &config.record_config.record_options.overclock},
             {"record.record_options.record_cursor", &config.record_config.record_options.record_cursor},
             {"record.record_options.restore_portal_session", &config.record_config.record_options.restore_portal_session},
+            {"record.record_options.remember_portal_window", &config.record_config.record_options.remember_portal_window},
+            {"record.record_options.scaler_mode", &config.record_config.record_options.scaler_mode},
+            {"record.record_options.cas_sharpness", &config.record_config.record_options.cas_sharpness},
+            {"record.record_options.audio_limiter_enabled", &config.record_config.record_options.audio_limiter_enabled},
+            {"record.record_options.mic_noise_suppression_enabled", &config.record_config.record_options.mic_noise_suppression_enabled},
             {"record.record_options.low_power_mode", &config.record_config.record_options.low_power_mode},
             {"record.record_options.enable_vulkan_video_encoding", &config.record_config.record_options.enable_vulkan_video_encoding},
             {"record.record_options.webcam_source", &config.record_config.record_options.webcam_source},
@@ -302,6 +313,11 @@ namespace gsr {
             {"replay.record_options.overclock", &config.replay_config.record_options.overclock},
             {"replay.record_options.record_cursor", &config.replay_config.record_options.record_cursor},
             {"replay.record_options.restore_portal_session", &config.replay_config.record_options.restore_portal_session},
+            {"replay.record_options.remember_portal_window", &config.replay_config.record_options.remember_portal_window},
+            {"replay.record_options.scaler_mode", &config.replay_config.record_options.scaler_mode},
+            {"replay.record_options.cas_sharpness", &config.replay_config.record_options.cas_sharpness},
+            {"replay.record_options.audio_limiter_enabled", &config.replay_config.record_options.audio_limiter_enabled},
+            {"replay.record_options.mic_noise_suppression_enabled", &config.replay_config.record_options.mic_noise_suppression_enabled},
             {"replay.record_options.low_power_mode", &config.replay_config.record_options.low_power_mode},
             {"replay.record_options.enable_vulkan_video_encoding", &config.replay_config.record_options.enable_vulkan_video_encoding},
             {"replay.record_options.webcam_source", &config.replay_config.record_options.webcam_source},
@@ -329,6 +345,7 @@ namespace gsr {
             {"replay.replay_storage", &config.replay_config.replay_storage},
             {"replay.start_stop_hotkey", &config.replay_config.start_stop_hotkey},
             {"replay.save_hotkey", &config.replay_config.save_hotkey},
+            {"replay.save_custom_replay_hotkey", &config.replay_config.save_custom_replay_hotkey},
             {"replay.save_1_min_hotkey", &config.replay_config.save_1_min_hotkey},
             {"replay.save_10_min_hotkey", &config.replay_config.save_10_min_hotkey},
 

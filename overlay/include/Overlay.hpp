@@ -101,6 +101,7 @@ namespace gsr {
         void start_replay();
         void stop_replay();
         void save_replay();
+        void save_replay_custom();
         void save_replay_1_min();
         void save_replay_10_min();
         void take_screenshot();
@@ -186,6 +187,7 @@ namespace gsr {
 
         void prepare_gsr_output_for_reading();
         void on_press_save_replay();
+        void on_press_save_replay_custom();
         void on_press_save_replay_1_min_replay();
         void on_press_save_replay_10_min_replay();
         bool is_recording() const;

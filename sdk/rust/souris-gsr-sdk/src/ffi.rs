@@ -99,6 +99,38 @@ pub struct RawConfig {
     pub restore_portal_session: c_int,
     pub on_event: RawEventCb,
     pub event_userdata: *mut std::ffi::c_void,
+    pub resolution_preset: *const c_char,
+    pub scaler_mode: *const c_char,
+    pub cas_sharpness_percent: c_int,
+    pub separate_audio_tracks: c_int,
+    pub audio_limiter: c_int,
+    pub mic_noise_suppression: c_int,
+    pub replay_storage: *const c_char,
+    pub video_bitrate_kbps: c_int,
+    pub video_quality: *const c_char,
+    pub audio_codec: *const c_char,
+    pub color_range: c_int,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RawChannelLevels {
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub rms_l: f32,
+    pub rms_r: f32,
+    pub peak_hold_l: f32,
+    pub peak_hold_r: f32,
+    pub clip_l: c_int,
+    pub clip_r: c_int,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RawAudioLevels {
+    pub mic: RawChannelLevels,
+    pub system: RawChannelLevels,
+    pub app: RawChannelLevels,
 }
 
 #[repr(C)]
@@ -113,6 +145,7 @@ unsafe extern "C" {
     pub fn sgsr_init() -> RawError;
     pub fn sgsr_shutdown();
     pub fn sgsr_enumerate_video_sources(out: *mut *mut RawSource, out_n: *mut usize) -> RawError;
+    pub fn sgsr_enumerate_windows(out: *mut *mut RawSource, out_n: *mut usize) -> RawError;
     pub fn sgsr_enumerate_audio_devices(out: *mut *mut RawAudioDevice, out_n: *mut usize) -> RawError;
     pub fn sgsr_free_video_sources(p: *mut RawSource);
     pub fn sgsr_free_audio_devices(p: *mut RawAudioDevice);
@@ -121,8 +154,10 @@ unsafe extern "C" {
     pub fn sgsr_pause(r: *mut RawRecorder) -> RawError;
     pub fn sgsr_resume(r: *mut RawRecorder) -> RawError;
     pub fn sgsr_save_replay(r: *mut RawRecorder, path: *const c_char) -> RawError;
+    pub fn sgsr_save_replay_seconds(r: *mut RawRecorder, seconds: c_int, path: *const c_char) -> RawError;
     pub fn sgsr_screenshot(r: *mut RawRecorder, path: *const c_char) -> RawError;
     pub fn sgsr_set_volumes(r: *mut RawRecorder, mic: c_int, system: c_int, app: c_int) -> RawError;
+    pub fn sgsr_get_audio_levels(r: *mut RawRecorder, levels: *mut RawAudioLevels) -> RawError;
     pub fn sgsr_strerror(e: RawError) -> *const c_char;
 }
 
@@ -181,6 +216,23 @@ pub fn list_video_sources() -> Result<Vec<(String, String, RawSourceKind)>, RawE
     Ok(out)
 }
 
+/// (id, title, width, height) for individual windows.
+pub fn list_windows() -> Result<Vec<(String, String, i32, i32)>, RawError> {
+    let mut ptr: *mut RawSource = std::ptr::null_mut();
+    let mut n: usize = 0;
+    let rc = unsafe { sgsr_enumerate_windows(&mut ptr, &mut n) };
+    if rc != RawError::Ok {
+        return Err(rc);
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let s = unsafe { &*ptr.add(i) };
+        out.push((fixed_to_string(&s.id), fixed_to_string(&s.title), s.width as i32, s.height as i32));
+    }
+    unsafe { sgsr_free_video_sources(ptr) };
+    Ok(out)
+}
+
 pub fn path_to_cstring(p: &Path) -> Result<CString, RawError> {
     CString::new(p.to_string_lossy().as_bytes()).map_err(|_| RawError::InvalidArg)
 }
@@ -205,6 +257,11 @@ mod tests {
         // Real monitors when a display is available, else stub screen+portal.
         assert!(video.len() >= 2);
         assert!(video.iter().any(|(_, _, k)| *k == RawSourceKind::Portal));
+
+        // Test window enumeration
+        let windows = list_windows().unwrap();
+        assert!(!windows.is_empty(), "expected at least one window entry or portal fallback");
+
         unsafe { sgsr_shutdown() };
     }
 

@@ -64,8 +64,8 @@ static bool parse_audio_input_callback(const char *sub, size_t size, void *userd
         int percent = atoi(numbuf);
         if(percent < 0)
             percent = 0;
-        if(percent > 100)
-            percent = 100;
+        if(percent > 200)
+            percent = 200;
         if(parse_userdata->merged_audio_inputs->num_items == 0) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "vol= token without a prior audio input (e.g.: -a \"default_output|vol=80\")");
             parse_userdata->error = GSR_ERROR_GENERIC;
@@ -134,6 +134,70 @@ bool gsr_audio_input_tracks_add(gsr_audio_input_tracks *self, const gsr_merged_a
     self->items[self->num_items] = *merged_audio_inputs;
     ++self->num_items;
     return true;
+}
+
+int gsr_audio_input_tracks_parse_with_separate(gsr_audio_input_tracks *self, const char **audio_input_args,
+                                                int num_audio_input_args, const gsr_audio_devices *audio_devices,
+                                                bool separate_tracks) {
+    if(!separate_tracks || num_audio_input_args <= 0)
+        return gsr_audio_input_tracks_parse(self, audio_input_args, num_audio_input_args, audio_devices);
+
+    /* Collect all unique individual audio input tokens across all -a arguments */
+    char *tokens[64];
+    int num_tokens = 0;
+    size_t combined_len = 0;
+
+    for(int i = 0; i < num_audio_input_args; ++i) {
+        if(!audio_input_args[i] || !*audio_input_args[i])
+            continue;
+        char *dup = strdup(audio_input_args[i]);
+        if(!dup)
+            continue;
+        char *saveptr = NULL;
+        for(char *tok = strtok_r(dup, "|", &saveptr); tok; tok = strtok_r(NULL, "|", &saveptr)) {
+            if(!*tok)
+                continue;
+            bool exists = false;
+            for(int k = 0; k < num_tokens; ++k) {
+                if(strcmp(tokens[k], tok) == 0) {
+                    exists = true;
+                    break;
+                }
+            }
+            if(!exists && num_tokens < 64) {
+                tokens[num_tokens] = strdup(tok);
+                combined_len += strlen(tok) + 2;
+                ++num_tokens;
+            }
+        }
+        free(dup);
+    }
+
+    if(num_tokens <= 1) {
+        for(int k = 0; k < num_tokens; ++k)
+            free(tokens[k]);
+        return gsr_audio_input_tracks_parse(self, audio_input_args, num_audio_input_args, audio_devices);
+    }
+
+    /* Track 1 = pipe-joined full mix, Tracks 2..(N+1) = isolated individual sources */
+    char *mix_str = calloc(1, combined_len + 1);
+    for(int k = 0; k < num_tokens; ++k) {
+        if(k > 0)
+            strcat(mix_str, "|");
+        strcat(mix_str, tokens[k]);
+    }
+
+    const char *expanded[65];
+    expanded[0] = mix_str;
+    for(int k = 0; k < num_tokens; ++k)
+        expanded[k + 1] = tokens[k];
+
+    const int res = gsr_audio_input_tracks_parse(self, expanded, num_tokens + 1, audio_devices);
+
+    free(mix_str);
+    for(int k = 0; k < num_tokens; ++k)
+        free(tokens[k]);
+    return res;
 }
 
 void gsr_audio_input_tracks_deinit(gsr_audio_input_tracks *self) {
