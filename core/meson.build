@@ -108,6 +108,7 @@ if is_windows
         'src/platform/platform_windows.c',
         'src/window/win32.c',
         'src/capture/win/win_capture.cpp',
+        'src/codec_query/win.c',
     ]
     src_lib += win_src
     src += win_src
@@ -274,6 +275,16 @@ if is_windows
         dependencies : win_cap_deps,
         include_directories : include_directories('include'))
     test('windows 11 WGC and DXGI capture engine', test_capture_win)
+
+    test_encoder_win = executable('test-encoder-win', [
+        'tests/test_encoder_win.c',
+        'src/codec_query/win.c',
+        'src/encoder/video/souris_win_encode.c',
+        'src/log.c'
+    ],
+        dependencies : [m_dep],
+        include_directories : include_directories('include'))
+    test('windows video encoders query and fallback selection', test_encoder_win)
 endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')
