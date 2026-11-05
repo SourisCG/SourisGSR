@@ -106,6 +106,7 @@ if is_windows
         'src/capture/win/dxgi.cpp',
         'src/souris_win_audio_wasapi.cpp',
         'src/platform/platform_windows.c',
+        'src/window/win32.c',
     ]
     src_lib += win_src
     src += win_src
@@ -250,6 +251,14 @@ test_platform = executable('test-platform', platform_test_src,
     dependencies : platform_deps,
     include_directories : include_directories('include'))
 test('platform abstraction (clock, sleep, threads, mutex, fs, ipc)', test_platform)
+
+if is_windows
+    win_window_deps = [m_dep, win_c.find_library('user32'), win_c.find_library('gdi32')]
+    test_win32_window = executable('test-window-win32', ['tests/test_window_win32.c', 'src/window/win32.c', 'src/window/window.c'],
+        dependencies : win_window_deps,
+        include_directories : include_directories('include'))
+    test('win32 window and monitor enumeration', test_win32_window)
+endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')
     install_subdir('scripts', install_dir: 'share/sourisgsr')

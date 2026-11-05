@@ -2,6 +2,9 @@
 #include "../../include/recorder/error.h"
 #include "../../include/window/x11.h"
 #include "../../include/window/wayland.h"
+#if defined(_WIN32)
+#include "../../include/window/win32.h"
+#endif
 #include "../../include/utils.h"
 #include "../../include/log.h"
 
@@ -65,13 +68,28 @@ static gsr_window* window_create(Display *display, bool wayland) {
 }
 
 bool monitor_capture_use_drm(const gsr_window *window, gsr_gpu_vendor vendor) {
+#if defined(_WIN32)
+    (void)window;
+    (void)vendor;
+    return false;
+#else
     return gsr_window_get_display_server(window) == GSR_DISPLAY_SERVER_WAYLAND || vendor != GSR_GPU_VENDOR_NVIDIA;
+#endif
 }
 
 int gsr_windowing_init(gsr_windowing *self, const gsr_windowing_params *params) {
     memset(self, 0, sizeof(*self));
     self->card_path_found = true;
 
+#if defined(_WIN32)
+    (void)params;
+    self->window = gsr_window_win32_create();
+    if(!self->window) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create win32 window backend");
+        return GSR_ERROR_GENERIC;
+    }
+    return GSR_ERROR_OK;
+#else
     disable_prime_run();
 
     bool wayland = false;
@@ -97,6 +115,7 @@ int gsr_windowing_init(gsr_windowing *self, const gsr_windowing_params *params) 
     }
 
     return GSR_ERROR_OK;
+#endif
 }
 
 static void monitor_found_callback(const gsr_monitor *monitor, void *userdata) {

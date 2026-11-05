@@ -3,10 +3,19 @@
 
 /* OpenGL EGL library with a hidden window context (to allow using the opengl functions) */
 
-#include <X11/X.h>
-#include <X11/Xutil.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
+#ifndef _WIN32
+#include <X11/X.h>
+#include <X11/Xutil.h>
+#else
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+typedef int Bool;
+typedef uintptr_t XID;
+typedef struct _XDisplay Display;
+#endif
 #include "vec2.h"
 #include "defs.h"
 

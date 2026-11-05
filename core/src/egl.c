@@ -7,10 +7,17 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../include/platform/platform.h"
+#ifndef _WIN32
 #include <dlfcn.h>
-#include <assert.h>
 #include <fcntl.h>
 #include <unistd.h>
+#else
+#define dlopen(name, flags) platform_dlopen(name)
+#define dlclose(handle) platform_dlclose(handle)
+#define dlerror() "win32 dl error"
+#endif
+#include <assert.h>
 
 // TODO: rename gsr_egl to something else since this includes both egl and glx and in the future maybe vulkan too
 
@@ -547,6 +554,25 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
     self->context_type = GSR_GL_CONTEXT_TYPE_EGL;
     self->window = window;
 
+#ifdef _WIN32
+    self->egl_library = platform_dlopen("libEGL.dll");
+    if(!self->egl_library)
+        self->egl_library = platform_dlopen("EGL.dll");
+    if(!self->egl_library) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load: failed to load libEGL.dll / EGL.dll");
+        goto fail;
+    }
+
+    self->glx_library = NULL;
+
+    self->gl_library = platform_dlopen("libGLESv2.dll");
+    if(!self->gl_library)
+        self->gl_library = platform_dlopen("GLESv2.dll");
+    if(!self->gl_library) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load: failed to load libGLESv2.dll / GLESv2.dll");
+        goto fail;
+    }
+#else
     dlerror(); /* clear */
     self->egl_library = dlopen("libEGL.so.1", RTLD_LAZY);
     if(!self->egl_library) {
@@ -561,13 +587,16 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load: failed to load libGL.so.1, error: %s", dlerror());
         goto fail;
     }
+#endif
 
     if(!gsr_egl_load_egl(self, self->egl_library))
         goto fail;
 
+#ifndef _WIN32
     /* In some distros (alpine for example libGLX doesn't exist, but libGL can be used instead) */
     if(!gsr_egl_load_glx(self, self->glx_library ? self->glx_library : self->gl_library))
         goto fail;
+#endif
 
     if(!gsr_egl_load_gl(self, self->gl_library))
         goto fail;
@@ -581,8 +610,13 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
        but on wayland the monitor to capture can be connected to another gpu than the one that the display server runs on */
     const bool use_monitor_gpu = card_path && card_path[0] != '\0' && gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_WAYLAND;
     bool display_created = false;
+#ifdef _WIN32
+    self->egl_display = self->eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    display_created = (self->egl_display != NULL);
+#else
     if(use_monitor_gpu)
         display_created = gsr_egl_create_display_from_card(self, card_path);
+#endif
 
     if(!display_created && !gsr_egl_create_display_from_window(self))
         goto fail;

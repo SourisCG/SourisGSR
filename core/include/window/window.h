@@ -9,7 +9,8 @@ typedef struct gsr_window gsr_window;
 
 typedef enum {
     GSR_DISPLAY_SERVER_X11,
-    GSR_DISPLAY_SERVER_WAYLAND
+    GSR_DISPLAY_SERVER_WAYLAND,
+    GSR_DISPLAY_SERVER_WIN32
 } gsr_display_server;
 
 struct gsr_window {

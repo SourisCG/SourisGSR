@@ -5,7 +5,11 @@
 #include "../defs.h"
 #include "../egl.h"
 
+#ifndef _WIN32
 #include <X11/Xlib.h>
+#else
+typedef struct _XDisplay Display;
+#endif
 
 typedef struct {
     bool monitor_capture;
