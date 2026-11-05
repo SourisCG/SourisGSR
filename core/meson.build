@@ -76,6 +76,7 @@ src = src_lib + src_cli_main
 
 if is_linux
     linux_src = [
+        'src/platform/platform_linux.c',
         'kms/client/kms_client.c',
         'src/capture/nvfbc.c',
         'src/capture/xcomposite.c',
@@ -104,6 +105,7 @@ if is_windows
         'src/capture/win/wgc.cpp',
         'src/capture/win/dxgi.cpp',
         'src/souris_win_audio_wasapi.cpp',
+        'src/platform/platform_windows.c',
     ]
     src_lib += win_src
     src += win_src
@@ -227,6 +229,27 @@ test_volparse = executable('test-volparse', ['tests/test_volparse.c'],
     link_with : souris_gsr_static, dependencies : dep,
     include_directories : include_directories('include'))
 test('vol= parse + tracks + resolve precedence', test_volparse)
+
+# Strict platform abstraction unit test (Win32 & POSIX)
+platform_test_src = ['tests/test_platform.c']
+if is_windows
+    platform_test_src += ['src/platform/platform_windows.c']
+else
+    platform_test_src += ['src/platform/platform_linux.c']
+endif
+
+platform_deps = [m_dep]
+if is_windows
+    win_c = meson.get_compiler('c')
+    platform_deps += [win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')]
+else
+    platform_deps += [dependency('threads')]
+endif
+
+test_platform = executable('test-platform', platform_test_src,
+    dependencies : platform_deps,
+    include_directories : include_directories('include'))
+test('platform abstraction (clock, sleep, threads, mutex, fs, ipc)', test_platform)
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')
     install_subdir('scripts', install_dir: 'share/sourisgsr')
