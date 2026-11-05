@@ -42,14 +42,15 @@ modules:
       - type: dir
         path: ../../core
 
-  - name: sourisgsr-app
-    buildsystem: simple
-    build-commands:
-      - cargo build --release --manifest-path app/Cargo.toml
-      - install -Dm755 app/target/release/souris-gsr-app /app/bin/sourisgsr
-      - install -Dm644 overlay/icons/hicolor/128x128/apps/sourisgsr.png /app/share/icons/hicolor/128x128/apps/com.sourisgsr.recorder.png
-      - install -Dm644 overlay/sourisgsr.desktop /app/share/applications/com.sourisgsr.recorder.desktop
+  - name: sourisgsr-ui
+    buildsystem: meson
+    config-opts:
+      - --buildtype=release
     sources:
       - type: dir
-        path: ../..
-
+        path: ../../overlay
+    post-install:
+      - printf '#!/bin/sh\nexec /app/bin/sgsr-ui launch-hide-announce "$@"\n' > /app/bin/sourisgsr
+      - chmod +x /app/bin/sourisgsr
+      - install -Dm644 icons/hicolor/128x128/apps/sourisgsr.png /app/share/icons/hicolor/128x128/apps/com.sourisgsr.recorder.png
+      - install -Dm644 sourisgsr.desktop /app/share/applications/com.sourisgsr.recorder.desktop

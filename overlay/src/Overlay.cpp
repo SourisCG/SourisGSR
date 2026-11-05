@@ -435,7 +435,7 @@ namespace gsr {
             config_hotkey_to_hotkey(ConfigHotkey{ mgl::Keyboard::Key::Escape, HOTKEY_MOD_LCTRL | HOTKEY_MOD_LSHIFT | HOTKEY_MOD_LALT }),
             "exit", [overlay](const std::string &id) {
                 fprintf(stderr, "pressed %s\n", id.c_str());
-                overlay->go_back_to_old_ui();
+                overlay->exit();
             });
 
         if(enable_region_exit) {
@@ -2222,14 +2222,6 @@ namespace gsr {
         do_exit = true;
     }
 
-    void Overlay::go_back_to_old_ui() {
-        const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
-        if(inside_flatpak)
-            exit_reason = "back-to-old-ui";
-        else
-            exit_reason = "exit";
-        exit();
-    }
 
     void Overlay::cancel_region_selection() {
         if(region_selector)

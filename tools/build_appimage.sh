@@ -19,7 +19,7 @@ mkdir -p "$APPDIR/usr/share/icons/hicolor/128x128/apps"
 mkdir -p "$APPDIR/usr/share/applications"
 mkdir -p "$OUT_DIR"
 
-# 1. Asegurar compilación de core (sgsr, sgsr-kms-server, libsouris_gsr)
+# 1. Asegurar compilación de core (sgsr, sgsr-kms-server, sgsr-cli, libsouris_gsr)
 echo "==> Compilando core de SourisGSR..."
 meson setup /tmp/sgsr-build "$REPO_ROOT/core" --buildtype=release || true
 ninja -C /tmp/sgsr-build
@@ -27,21 +27,25 @@ ninja -C /tmp/sgsr-build
 # Copiar binarios del core
 cp -f /tmp/sgsr-build/sgsr "$APPDIR/usr/bin/"
 cp -f /tmp/sgsr-build/sgsr-kms-server "$APPDIR/usr/bin/"
+cp -f /tmp/sgsr-build/sgsr-cli "$APPDIR/usr/bin/"
 cp -f /tmp/sgsr-build/libsouris_gsr.so* "$APPDIR/usr/lib/" || true
 
-# 2. Asegurar compilación de la app Tauri
-echo "==> Compilando SourisGSR App (Tauri v2)..."
-mkdir -p /tmp/sgsr-native
-cp -f /tmp/sgsr-build/libsouris_gsr.a /tmp/sgsr-native/
-SOURIS_GSR_LIB_DIR=/tmp/sgsr-native cargo build --release --offline --manifest-path "$REPO_ROOT/app/Cargo.toml" || \
-SOURIS_GSR_LIB_DIR=/tmp/sgsr-native cargo build --offline --manifest-path "$REPO_ROOT/app/Cargo.toml"
-
-# Copiar ejecutable de la app
-if [[ -f "$REPO_ROOT/app/target/release/souris-gsr-app" ]]; then
-    cp -f "$REPO_ROOT/app/target/release/souris-gsr-app" "$APPDIR/usr/bin/sourisgsr"
-else
-    cp -f "$REPO_ROOT/app/target/debug/souris-gsr-app" "$APPDIR/usr/bin/sourisgsr"
+# 2. Asegurar compilación del Overlay UI (ShadowPlay)
+echo "==> Compilando Overlay UI (ShadowPlay)..."
+if [[ ! -d "$REPO_ROOT/overlay/depends/mglpp" ]]; then
+    git clone --depth 1 https://repo.dec05eba.com/mglpp "$REPO_ROOT/overlay/depends/mglpp" || true
 fi
+meson setup /tmp/sgsr-overlay-build "$REPO_ROOT/overlay" --buildtype=release || true
+ninja -C /tmp/sgsr-overlay-build
+cp -f /tmp/sgsr-overlay-build/sgsr-ui "$APPDIR/usr/bin/"
+cp -f /tmp/sgsr-overlay-build/sgsr-ui-cli "$APPDIR/usr/bin/"
+
+# Crear launcher principal que arranca el overlay ShadowPlay
+cat > "$APPDIR/usr/bin/sourisgsr" << 'EOF'
+#!/usr/bin/env bash
+exec "$(dirname "$0")/sgsr-ui" launch-hide-announce "$@"
+EOF
+chmod +x "$APPDIR/usr/bin/sourisgsr"
 
 # 3. Desktop entry e iconos
 cp -f "$REPO_ROOT/overlay/icons/hicolor/128x128/apps/sourisgsr.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/"
@@ -51,8 +55,8 @@ cat > "$APPDIR/sourisgsr.desktop" << 'EOF'
 [Desktop Entry]
 Type=Application
 Name=SourisGSR
-GenericName=Screen Recorder & Replay Clipper
-Comment=ShadowPlay and Medal.tv alternative for Linux Wayland and Windows
+GenericName=Screen Recorder & Replay Clipper (ShadowPlay)
+Comment=ShadowPlay-like hardware-accelerated recorder for Wayland and Windows
 Exec=sourisgsr %U
 Icon=sourisgsr
 Categories=AudioVideo;Recorder;Game;
@@ -96,4 +100,3 @@ else
     echo "Para convertirlo a .AppImage en cualquier momento ejecuta:"
     echo "  ARCH=x86_64 appimagetool $APPDIR dist/SourisGSR-x86_64.AppImage"
 fi
-

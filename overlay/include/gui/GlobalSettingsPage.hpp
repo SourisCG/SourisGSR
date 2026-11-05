@@ -86,7 +86,6 @@ namespace gsr {
         std::unique_ptr<Subsection> create_keyboard_hotkey_subsection(ScrollablePage *parent_page);
         std::unique_ptr<Subsection> create_controller_hotkey_subsection(ScrollablePage *parent_page);
         std::unique_ptr<Button> create_exit_program_button();
-        std::unique_ptr<Button> create_go_back_to_old_ui_button();
         std::unique_ptr<List> create_notification_speed();
         std::unique_ptr<List> create_language();
         std::unique_ptr<Subsection> create_application_options_subsection(ScrollablePage *parent_page);

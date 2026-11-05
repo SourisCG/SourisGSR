@@ -24,7 +24,6 @@ overlay/              ShadowPlay overlay (same options Linux/Win)
   src/gui/SettingsPage.cpp                         globals + per-input vol= rows
   src/Overlay.cpp                                  no silent app-audio drop
 docs/book/            English mdBook (build-linux/windows, usage, arch, sdk)
-  ref-gtk/            gpu-screen-recorder-gtk (settings reference only)
 include/souris_gsr.h  stable C ABI v2 (sole surface for the SDK)
 sdk/rust/             souris-gsr-sdk (mock + Engine ffi) + embed_* examples
 tools/archive_libsouris.sh  libsouris_gsr.a helper for SDK link
@@ -98,7 +97,7 @@ cargo run -p embed_list --manifest-path sdk/rust/Cargo.toml
 ## Syncing with upstream (no `clone` inside this folder)
 This folder already has `origin`; upstream comes via remotes + `read-tree`:
 ```sh
-git remote -v  # origin + upstream-core/upstream-ui/upstream-gtk
+git remote -v  # origin + upstream-core/upstream-ui
 git fetch --all
 # re-import example (already done):
 git merge -s ours --no-commit --allow-unrelated-histories upstream-core/master

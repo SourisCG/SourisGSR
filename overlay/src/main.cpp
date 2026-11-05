@@ -355,16 +355,11 @@ int main(int argc, char **argv) {
     overlay.reset();
     mgl_deinit();
     /* Disconnect the borrowed Wayland display only after mgl_deinit and the
-       overlay destructor — both may use the connection during teardown. */
+       overlay destructor â€” both may use the connection during teardown. */
     if(wayland_dpy)
         wl_display_disconnect(wayland_dpy);
 
-    if(exit_reason == "back-to-old-ui") {
-        gsr::set_xdg_autostart(false);
-        const char *args[] = { "sgsr-gtk", "use-old-ui", nullptr };
-        execvp(args[0], (char* const*)args);
-        return 0;
-    } else if(exit_reason == "exit") {
+    if(exit_reason == "exit") {
         return 0;
     }
 

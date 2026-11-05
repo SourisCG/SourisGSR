@@ -544,14 +544,6 @@ namespace gsr {
         return exit_program_button;
     }
 
-    std::unique_ptr<Button> GlobalSettingsPage::create_go_back_to_old_ui_button() {
-        auto exit_program_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Go back to the old UI"), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
-        exit_program_button->on_click = [&]() {
-            if(on_click_exit_program_button)
-                on_click_exit_program_button("back-to-old-ui");
-        };
-        return exit_program_button;
-    }
 
     std::unique_ptr<List> GlobalSettingsPage::create_notification_speed() {
         auto list = std::make_unique<List>(List::Orientation::VERTICAL);
@@ -630,8 +622,6 @@ namespace gsr {
         const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
         auto navigate_list = std::make_unique<List>(List::Orientation::HORIZONTAL);
         navigate_list->add_widget(create_exit_program_button());
-        if(inside_flatpak)
-            navigate_list->add_widget(create_go_back_to_old_ui_button());
         list_ptr->add_widget(std::move(navigate_list));
 
         return subsection;
