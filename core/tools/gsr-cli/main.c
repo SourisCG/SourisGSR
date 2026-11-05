@@ -7,10 +7,20 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <afunix.h>
+#include <windows.h>
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+#define MSG_NOSIGNAL 0
+#define close closesocket
+#else
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#endif
 
 #define GSR_CLI_REQUEST_ID 1
 #define GSR_CLI_MAX_REQUEST_SIZE 256
@@ -83,12 +93,30 @@ static int ipc_connect(const char *socket_filepath, int reply_timeout_seconds) {
         return -1;
     }
 
+#ifdef _WIN32
+    const int fd = (int)socket(AF_UNIX, SOCK_STREAM, 0);
+#else
     const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#endif
     if(fd == -1) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create a socket, error: %s", strerror(errno));
         return -1;
     }
 
+#ifdef _WIN32
+    DWORD rcv_ms = (DWORD)(reply_timeout_seconds * 1000);
+    if(reply_timeout_seconds != GSR_CLI_NO_REPLY_TIMEOUT)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcv_ms, sizeof(rcv_ms));
+
+    DWORD snd_ms = GSR_CLI_REPLY_TIMEOUT_SECONDS * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&snd_ms, sizeof(snd_ms));
+
+    int connect_len = (int)(offsetof(struct sockaddr_un, sun_path) + strlen(addr.sun_path) + 1);
+    if(connect(fd, (const struct sockaddr*)&addr, connect_len) == -1) {
+        close(fd);
+        return -1;
+    }
+#else
     struct timeval timeout;
     timeout.tv_sec = reply_timeout_seconds;
     timeout.tv_usec = 0;
@@ -102,6 +130,7 @@ static int ipc_connect(const char *socket_filepath, int reply_timeout_seconds) {
         close(fd);
         return -1;
     }
+#endif
 
     return fd;
 }
@@ -267,6 +296,10 @@ static int send_request(const char *socket_filepath, const char *request, int re
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     if(argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
         usage();
         return 0;

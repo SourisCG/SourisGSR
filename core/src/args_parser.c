@@ -11,7 +11,42 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <assert.h>
+#ifndef _WIN32
 #include <libgen.h>
+#else
+#include <windows.h>
+#include "../include/platform/platform.h"
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#ifndef S_ISCHR
+#define S_ISCHR(m) (((m) & _S_IFMT) == _S_IFCHR)
+#endif
+#ifndef S_ISFIFO
+#define S_ISFIFO(m) 0
+#endif
+#ifndef S_IXUSR
+#define S_IXUSR 0
+#endif
+#ifndef PATH_MAX
+#define PATH_MAX MAX_PATH
+#endif
+#define create_directory_recursive platform_mkdir_recursive
+
+static char* win_dirname(char *path) {
+    char *p = strrchr(path, '/');
+    char *p2 = strrchr(path, '\\');
+    if (p2 > p) p = p2;
+    if (!p) return ".";
+    if (p == path) return "/";
+    *p = '\0';
+    return path;
+}
+#define dirname win_dirname
+#endif
 #include <sys/stat.h>
 
 #ifndef GSR_VERSION

@@ -295,6 +295,22 @@ if is_windows
         dependencies : [m_dep, win_cpp.find_library('ole32'), win_cpp.find_library('user32')],
         include_directories : include_directories('include'))
     test('windows WASAPI audio subsystem and loopback capture', test_audio_wasapi)
+
+    test_cli_parity = executable('test-cli-parity', [
+        'tests/test_cli_parity.c',
+        'src/args_parser.c',
+        'src/cli/commands_win.c',
+        'src/souris_win_audio_wasapi.cpp',
+        'src/codec_query/win.c',
+        'src/encoder/video/souris_win_encode.c',
+        'src/souris_scaler.c',
+        'src/utils.c',
+        'src/platform/platform_windows.c',
+        'src/log.c'
+    ],
+        dependencies : [m_dep, win_cpp.find_library('ole32'), win_cpp.find_library('user32')],
+        include_directories : include_directories('include'))
+    test('windows CLI argument parser and commands parity', test_cli_parity)
 endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')
