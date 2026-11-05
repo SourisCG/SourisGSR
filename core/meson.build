@@ -110,7 +110,7 @@ if is_windows
 endif
 
 cc = meson.get_compiler('c')
-m_dep = cc.find_library('m', required : true)
+m_dep = cc.find_library('m', required : not is_windows)
 
 # Overrides the libav* dependencies below with a statically linked ffmpeg built from source.
 if get_option('ffmpeg_static') == true

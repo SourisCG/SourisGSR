@@ -1,12 +1,29 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "sourisgsr",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dependencies": [
     {
       "name": "ffmpeg",
-      "features": ["avcodec", "avformat", "avutil", "swresample", "avfilter"]
+      "features": [
+        "avcodec",
+        "avformat",
+        "avutil",
+        "swresample",
+        "avfilter",
+        "nvcodec",
+        "amf",
+        "qsv",
+        "x264",
+        "opus",
+        "mp3lame",
+        "srt",
+        "openssl",
+        "gpl",
+        "nonfree"
+      ]
     },
+    "angle",
     "cppwinrt"
   ]
 }
