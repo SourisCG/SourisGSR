@@ -3,16 +3,9 @@
 
 /* SourisGSR — Windows 11 capture (priority) via Windows Graphics Capture.
    DXGI Desktop Duplication only as a monitor fallback.
-   On Linux this header exists but the functions return GSR_ERROR_UNSUPPORTED.
-   References:
-   - WGC: Windows.Graphics.Capture (WinRT, HWND window + monitor capture,
-     works with DirectFlip, requires Win10 1803+, best on Win11).
-   - DXGI: IDXGIOutputDuplication::AcquireNextFrame (monitors only,
-     must run on the same GPU as the display).
-   - Encode: D3D11 textures -> FFmpeg d3d11va -> h264_nvenc/hevc_nvenc/
-     av1_nvenc, h264_amf/hevc_amf, h264_qsv/hevc_qsv.
-   - NVIDIA sample: nvEncDXGIOutputDuplicationSample (DDA + NVENC). */
+   On Linux this header exists but the functions return GSR_ERROR_UNSUPPORTED. */
 
+#include "capture.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -30,14 +23,17 @@ typedef struct {
     int monitor_index;
     int fps;
     bool record_cursor;
+    const char *display_name;
 } souris_win_capture_params;
 
-/* Returns 0 if the backend is available on this OS, negative if not.
-   Always negative on Linux (stub). On Windows it checks WinRT WGC / D3D11. */
+/* Returns 0 if the backend is available on this OS, negative if not. */
 int souris_win_capture_available(souris_win_capture_backend backend);
 
 /* Describe the source for logs/UI. */
 const char* souris_win_capture_backend_name(souris_win_capture_backend backend);
+
+/* Create gsr_capture instance for Windows (WGC / DXGI) */
+gsr_capture* gsr_capture_win_create(const souris_win_capture_params *params);
 
 #ifdef __cplusplus
 }

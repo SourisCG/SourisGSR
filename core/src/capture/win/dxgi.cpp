@@ -1,97 +1,123 @@
-// SourisGSR — DXGI Desktop Duplication fallback (monitors only).
-//
-// Used when WGC is unavailable or for HW-cursor diagnostics. Requires
-// running on the same GPU as the display (unlike WGC, which is cross-GPU).
-// See the NVIDIA bulletin recommending DDA over NvFBC on Windows 10+ and
-// the nvEncDXGIOutputDuplicationSample for the encode pairing.
-//
-// NOTE: compiles on Windows only. Not built on Linux.
+// SourisGSR — DXGI Desktop Duplication backend (fallback for monitors).
 
 #ifdef _WIN32
 
 #include <windows.h>
 #include <new>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_6.h>
+#include <stdio.h>
 
 extern "C" {
 #include "capture/win_capture.h"
+#include "log.h"
 }
 
 struct souris_dxgi_session {
     ID3D11Device *device = nullptr;
     ID3D11DeviceContext *context = nullptr;
     IDXGIOutputDuplication *duplication = nullptr;
-    ID3D11Texture2D *last_frame = nullptr; // owned
+    ID3D11Texture2D *last_frame = nullptr;
     int width = 0;
     int height = 0;
 };
 
 extern "C" {
 
-// Create a duplication session for monitor_index (0 = primary).
-// Returns NULL on failure (e.g. wrong GPU, protected content).
 souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_width, int *out_height) {
     auto *s = new (std::nothrow) souris_dxgi_session();
     if(!s)
         return nullptr;
 
-    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
-    if(FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-                                levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
-                                &s->device, &chosen, &s->context))) {
+    IDXGIFactory1 *factory = nullptr;
+    HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory);
+    if(FAILED(hr)) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: CreateDXGIFactory1 failed: 0x%08X", (unsigned int)hr);
         delete s;
         return nullptr;
     }
 
-    IDXGIDevice *dxgi_device = nullptr;
-    IDXGIAdapter *adapter = nullptr;
-    IDXGIOutput *output = nullptr;
-    IDXGIOutput1 *output1 = nullptr;
-    bool ok = false;
-    if(SUCCEEDED(s->device->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxgi_device)) &&
-       SUCCEEDED(dxgi_device->GetAdapter(&adapter)) &&
-       SUCCEEDED(adapter->EnumOutputs(monitor_index, &output)) &&
-       SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput1), (void **)&output1))) {
-        DXGI_OUTDUPL_DESC desc;
-        output1->GetDesc(&desc);
-        // NOTE: rotation is reported un-rotated by AcquireNextFrame; the
-        // gsr_capture wrapper must rotate like the Linux KMS path does not
-        // need to (see desktop-duplication docs on rotated modes).
-        s->width = desc.ModeDesc.Width;
-        s->height = desc.ModeDesc.Height;
-        if(SUCCEEDED(output1->DuplicateOutput(s->device, &s->duplication)))
-            ok = true;
-    }
-    if(dxgi_device)
-        dxgi_device->Release();
-    if(adapter)
+    IDXGIAdapter1 *target_adapter = nullptr;
+    IDXGIOutput *target_output = nullptr;
+    int global_monitor_counter = 0;
+
+    // Search across all adapters for the requested monitor index
+    IDXGIAdapter1 *adapter = nullptr;
+    for(UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        IDXGIOutput *output = nullptr;
+        for(UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+            if(global_monitor_counter == monitor_index) {
+                target_adapter = adapter;
+                target_output = output;
+                break;
+            }
+            ++global_monitor_counter;
+            output->Release();
+        }
+        if(target_output)
+            break;
         adapter->Release();
-    if(output)
-        output->Release();
-    if(output1)
-        output1->Release();
-    if(!ok) {
-        if(s->context)
-            s->context->Release();
-        if(s->device)
-            s->device->Release();
+    }
+    factory->Release();
+
+    if(!target_adapter || !target_output) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: monitor index %d not found across adapters", monitor_index);
+        if(target_adapter) target_adapter->Release();
+        if(target_output) target_output->Release();
         delete s;
         return nullptr;
     }
-    if(out_width)
-        *out_width = s->width;
-    if(out_height)
-        *out_height = s->height;
+
+    // Must create device with D3D_DRIVER_TYPE_UNKNOWN when passing an explicit adapter
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
+    hr = D3D11CreateDevice(target_adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                           levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+                           &s->device, &chosen, &s->context);
+    if(FAILED(hr)) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: D3D11CreateDevice on adapter failed: 0x%08X", (unsigned int)hr);
+        target_adapter->Release();
+        target_output->Release();
+        delete s;
+        return nullptr;
+    }
+    target_adapter->Release();
+
+    IDXGIOutput1 *output1 = nullptr;
+    hr = target_output->QueryInterface(__uuidof(IDXGIOutput1), (void **)&output1);
+    target_output->Release();
+
+    if(FAILED(hr)) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: QueryInterface IDXGIOutput1 failed: 0x%08X", (unsigned int)hr);
+        s->context->Release();
+        s->device->Release();
+        delete s;
+        return nullptr;
+    }
+
+    hr = output1->DuplicateOutput(s->device, &s->duplication);
+    output1->Release();
+
+    if(FAILED(hr)) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: DuplicateOutput failed: 0x%08X", (unsigned int)hr);
+        s->context->Release();
+        s->device->Release();
+        delete s;
+        return nullptr;
+    }
+
+    DXGI_OUTDUPL_DESC dupl_desc;
+    s->duplication->GetDesc(&dupl_desc);
+    s->width = dupl_desc.ModeDesc.Width;
+    s->height = dupl_desc.ModeDesc.Height;
+
+    if(out_width) *out_width = s->width;
+    if(out_height) *out_height = s->height;
     return s;
 }
 
-// Acquire the newest desktop image (ID3D11Texture2D*, owned: release with
-// souris_dxgi_frame_release). Waits up to timeout_ms. Returns NULL on
-// timeout; DXGI_ERROR_ACCESS_LOST means re-create the session.
 void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
-    if(!s)
+    if(!s || !s->duplication)
         return nullptr;
     if(s->last_frame) {
         s->last_frame->Release();
@@ -103,7 +129,7 @@ void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
     if(hr == DXGI_ERROR_WAIT_TIMEOUT)
         return nullptr;
     if(FAILED(hr))
-        return nullptr; // incl. DXGI_ERROR_ACCESS_LOST -> recreate session
+        return nullptr;
     ID3D11Texture2D *texture = nullptr;
     if(FAILED(resource->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&texture))) {
         resource->Release();
@@ -113,26 +139,20 @@ void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
     resource->Release();
     s->last_frame = texture;
     s->duplication->ReleaseFrame();
-    return texture; // owned by session until next acquire/destroy
+    return texture;
 }
 
 void souris_dxgi_frame_release(void *texture) {
-    // Frames are owned by the session; explicit release is a no-op helper
-    // for API symmetry with the WGC path.
     (void)texture;
 }
 
 void souris_dxgi_session_destroy(souris_dxgi_session *s) {
     if(!s)
         return;
-    if(s->last_frame)
-        s->last_frame->Release();
-    if(s->duplication)
-        s->duplication->Release();
-    if(s->context)
-        s->context->Release();
-    if(s->device)
-        s->device->Release();
+    if(s->last_frame) s->last_frame->Release();
+    if(s->duplication) s->duplication->Release();
+    if(s->context) s->context->Release();
+    if(s->device) s->device->Release();
     delete s;
 }
 

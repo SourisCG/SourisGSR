@@ -1,6 +1,10 @@
 #ifndef GSR_CAPTURE_CAPTURE_H
 #define GSR_CAPTURE_CAPTURE_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "../color_conversion.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -60,5 +64,9 @@ int gsr_capture_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata
 bool gsr_capture_uses_external_image(gsr_capture *cap);
 bool gsr_capture_get_frame_hdr_metadata(gsr_capture *cap, AVMasteringDisplayMetadata *mastering_display_metadata, AVContentLightMetadata *light_metadata);
 void gsr_capture_destroy(gsr_capture *cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* GSR_CAPTURE_CAPTURE_H */

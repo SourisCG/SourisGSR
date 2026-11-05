@@ -107,6 +107,7 @@ if is_windows
         'src/souris_win_audio_wasapi.cpp',
         'src/platform/platform_windows.c',
         'src/window/win32.c',
+        'src/capture/win/win_capture.cpp',
     ]
     src_lib += win_src
     src += win_src
@@ -254,10 +255,25 @@ test('platform abstraction (clock, sleep, threads, mutex, fs, ipc)', test_platfo
 
 if is_windows
     win_window_deps = [m_dep, win_c.find_library('user32'), win_c.find_library('gdi32')]
-    test_win32_window = executable('test-window-win32', ['tests/test_window_win32.c', 'src/window/win32.c', 'src/window/window.c'],
+    test_win32_window = executable('test-window-win32', ['tests/test_window_win32.c', 'src/window/win32.c',
+        'src/capture/win/win_capture.cpp', 'src/window/window.c'],
         dependencies : win_window_deps,
         include_directories : include_directories('include'))
     test('win32 window and monitor enumeration', test_win32_window)
+
+    win_cap_deps = [m_dep, win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), win_cpp.find_library('ole32'), win_cpp.find_library('user32')]
+    test_capture_win = executable('test-capture-win', [
+        'tests/test_capture_win.cpp',
+        'src/capture/win/wgc.cpp',
+        'src/capture/win/dxgi.cpp',
+        'src/capture/win/win_capture.cpp',
+        'src/capture/win_capture_stub.c',
+        'src/capture/capture.c',
+        'src/log.c'
+    ],
+        dependencies : win_cap_deps,
+        include_directories : include_directories('include'))
+    test('windows 11 WGC and DXGI capture engine', test_capture_win)
 endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')

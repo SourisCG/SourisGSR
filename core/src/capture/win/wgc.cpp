@@ -4,11 +4,6 @@
 // Windows.Graphics.Capture (WinRT). Frames arrive as ID3D11Texture2D, so
 // they can feed FFmpeg d3d11va/NVENC/AMF/QSV with zero CPU copies,
 // mirroring the Linux zero-copy design.
-//
-// Integration point: wrap this session in a gsr_capture (see
-// include/capture/capture.h, like portal.c does for PipeWire).
-//
-// NOTE: compiles on Windows only (MSVC + C++/WinRT). Not built on Linux.
 
 #ifdef _WIN32
 
@@ -17,21 +12,22 @@
 #include <d3d11.h>
 #include <dxgi1_6.h>
 
-// C++/WinRT (vcpkg: cppwinrt)
+// C++/WinRT
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
-#include <winrt/Windows.Graphics.DirectX.Direct3d11.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <windows.graphics.capture.interop.h>
 
 extern "C" {
 #include "capture/win_capture.h"
+#include "log.h"
 }
 
 using namespace winrt::Windows::Graphics::Capture;
-using namespace winrt::Windows::Graphics::DirectX::Direct3d11;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 
-// Opaque session, owned by the gsr_capture wrapper.
 struct souris_wgc_session {
     winrt::com_ptr<ID3D11Device> d3d_device;
     winrt::com_ptr<ID3D11DeviceContext> d3d_context;
@@ -43,7 +39,8 @@ struct souris_wgc_session {
 };
 
 static IDirect3DDevice dxgi_to_winrt_device(ID3D11Device *d3d) {
-    auto dxgi = d3d->as<IDXGIDevice>();
+    winrt::com_ptr<IDXGIDevice> dxgi;
+    winrt::check_hresult(d3d->QueryInterface(IID_PPV_ARGS(dxgi.put())));
     winrt::com_ptr<IInspectable> inspectable;
     winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
     return inspectable.as<IDirect3DDevice>();
@@ -69,14 +66,18 @@ static GraphicsCaptureItem item_from_monitor(HMONITOR monitor) {
 
 extern "C" {
 
-// 0 when WGC capture sessions are supported on this system.
 int souris_wgc_is_supported(void) {
-    // WinRT must be initialized on the calling thread (winrt::init_apartment).
-    return GraphicsCaptureSession::IsSupported() ? 0 : -1;
+    try {
+        bool supp = GraphicsCaptureSession::IsSupported();
+        return supp ? 0 : -1;
+    } catch (const winrt::hresult_error &e) {
+        gsr_log(GSR_LOG_LEVEL_DEBUG, "souris_wgc: IsSupported threw 0x%08X", (unsigned int)e.code().value);
+        return -1;
+    } catch (...) {
+        return -1;
+    }
 }
 
-// Create a session. hwnd != 0 captures that window, else monitor_index
-// selects the display (0 = primary). Returns NULL on failure.
 souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monitor_index, int *out_width, int *out_height) {
     auto *s = new (std::nothrow) souris_wgc_session();
     if(!s)
@@ -98,13 +99,12 @@ souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monit
     }
     s->d3d_device = device;
     s->d3d_context = context;
-    s->winrt_device = dxgi_to_winrt_device(device.get());
 
     try {
+        s->winrt_device = dxgi_to_winrt_device(device.get());
         if(hwnd != 0) {
             s->item = item_from_hwnd(reinterpret_cast<HWND>(hwnd));
         } else {
-            // Nth monitor via EnumDisplayMonitors.
             struct Ctx { int want; int seen; HMONITOR found; };
             Ctx ctx{monitor_index, 0, nullptr};
             EnumDisplayMonitors(nullptr, nullptr,
@@ -130,11 +130,9 @@ souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monit
         if(out_height)
             *out_height = size.Height;
         s->pool = Direct3D11CaptureFramePool::Create(
-            s->winrt_device, winrt::Windows::Graphics::DirectX::DXGI_FORMAT_B8G8R8A8_UNORM,
+            s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized,
             2, size);
         s->session = s->pool.CreateCaptureSession(s->item);
-        // NOTE: IsCursorCaptureEnabled(false) keeps the HW cursor plane,
-        // matching the DXGI path. Default (true) uses a software cursor.
     } catch(...) {
         delete s;
         return nullptr;
@@ -144,14 +142,13 @@ souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monit
 
 void souris_wgc_session_start(souris_wgc_session *s) {
     if(s && !s->started) {
-        s->session.StartCapture();
-        s->started = true;
+        try {
+            s->session.StartCapture();
+            s->started = true;
+        } catch(...) {}
     }
 }
 
-// Newest frame as ID3D11Texture2D* (owned: release with
-// souris_wgc_texture_release). Returns NULL when no new frame is ready.
-// The texture holds its own reference, so outliving the pool frame is safe.
 void* souris_wgc_session_acquire(souris_wgc_session *s) {
     if(!s || !s->started)
         return nullptr;
@@ -159,10 +156,10 @@ void* souris_wgc_session_acquire(souris_wgc_session *s) {
         auto frame = s->pool.TryGetNextFrame();
         if(!frame)
             return nullptr;
-        auto access = frame.Surface().as<IDirect3DDxgiInterfaceAccess>();
+        auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         winrt::com_ptr<ID3D11Texture2D> texture;
         winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture.put())));
-        return texture.detach(); // ownership to caller
+        return texture.detach();
     } catch(...) {
         return nullptr;
     }
