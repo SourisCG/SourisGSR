@@ -6,33 +6,43 @@
 #include <time.h>
 #include <string.h>
 #include <stdio.h>
-#include <unistd.h>
-#include <fcntl.h>
 #include <stdlib.h>
-#include <sys/stat.h>
-#include <sys/random.h>
 #include <errno.h>
 #include <assert.h>
 
+#ifndef _WIN32
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/random.h>
 #include <xf86drmMode.h>
 #include <xf86drm.h>
 #include <X11/Xatom.h>
 #include <X11/extensions/Xrandr.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext_vaapi.h>
-
 #define DRM_NUM_BUF_ATTRS 4
+#else
+#include <windows.h>
+#include "../include/platform/platform.h"
+#endif
 
 double clock_get_monotonic_seconds(void) {
+#ifdef _WIN32
+    return platform_clock_get_monotonic_seconds();
+#else
     struct timespec ts;
     ts.tv_sec = 0;
     ts.tv_nsec = 0;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 0.000000001;
+#endif
 }
 
 bool generate_random_characters(char *buffer, int buffer_size, const char *alphabet, size_t alphabet_size) {
-    /* TODO: Use other functions on other platforms than linux */
+#ifdef _WIN32
+    return platform_get_random_characters(buffer, buffer_size, alphabet, alphabet_size);
+#else
     if(getrandom(buffer, buffer_size, 0) < buffer_size) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to get random bytes, error: %s", strerror(errno));
         return false;
@@ -44,12 +54,14 @@ bool generate_random_characters(char *buffer, int buffer_size, const char *alpha
     }
 
     return true;
+#endif
 }
 
 bool generate_random_characters_standard_alphabet(char *buffer, int buffer_size) {
     return generate_random_characters(buffer, buffer_size, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 62);
 }
 
+#ifndef _WIN32
 static const XRRModeInfo* get_mode_info(const XRRScreenResources *sr, RRMode id) {
     for(int i = 0; i < sr->nmode; ++i) {
         if(sr->modes[i].id == id)
@@ -832,6 +844,7 @@ bool get_nvidia_driver_version(int *major, int *minor) {
     fclose(f);
     return success;
 }
+#endif /* !_WIN32 */
 
 void gsr_string_split(const char *str, char delimiter, gsr_string_split_callback callback, void *userdata) {
     const size_t str_len = strlen(str);

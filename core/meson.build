@@ -285,6 +285,16 @@ if is_windows
         dependencies : [m_dep],
         include_directories : include_directories('include'))
     test('windows video encoders query and fallback selection', test_encoder_win)
+
+    test_audio_wasapi = executable('test-audio-wasapi', [
+        'tests/test_audio_wasapi.cpp',
+        'src/souris_win_audio_wasapi.cpp',
+        'src/utils.c',
+        'src/log.c'
+    ],
+        dependencies : [m_dep, win_cpp.find_library('ole32'), win_cpp.find_library('user32')],
+        include_directories : include_directories('include'))
+    test('windows WASAPI audio subsystem and loopback capture', test_audio_wasapi)
 endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')

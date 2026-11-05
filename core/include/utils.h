@@ -1,6 +1,10 @@
 #ifndef GSR_UTILS_H
 #define GSR_UTILS_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "vec2.h"
 #include "../include/egl.h"
 #include "../include/defs.h"
@@ -46,37 +50,40 @@ bool generate_random_characters(char *buffer, int buffer_size, const char *alpha
 bool generate_random_characters_standard_alphabet(char *buffer, int buffer_size);
 
 typedef void (*active_monitor_callback)(const gsr_monitor *monitor, void *userdata);
+#ifndef _WIN32
 void for_each_active_monitor_output_x11_not_cached(Display *display, active_monitor_callback callback, void *userdata);
+#endif
+
 /* |card_path| is only used when |connection_type| is |GSR_CONNECTION_DRM|. Every gpu is used when |card_path| is NULL or empty */
-void for_each_active_monitor_output(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, active_monitor_callback callback, void *userdata);
-bool get_monitor_by_name(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, const char *name, gsr_monitor *monitor);
-bool drm_monitor_get_display_server_data(const gsr_window *window, const gsr_monitor *monitor, gsr_monitor_rotation *monitor_rotation, vec2i *monitor_position);
+void for_each_active_monitor_output(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, active_monitor_callback callback, void *userdata);
 
-/* The display server coordinates are scaled when the monitor is scaled (xrandr --output DP-1 --scale 1.5) while the drm framebuffer the monitor scans out is not */
-vec2i gsr_monitor_drm_to_logical(const gsr_monitor *monitor, vec2i value);
+bool get_monitor_by_name(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, const char *name, gsr_monitor *monitor);
 
-/* Lists every /dev/dri/cardN device that is a hardware accelerated gpu */
-void gsr_dri_cards_get(gsr_dri_cards *self);
-/* |card_path| should be at least |GSR_DRI_CARD_PATH_MAX_SIZE| bytes in size. Returns the gpu that the monitor is connected to */
-bool gsr_get_monitor_card_path(const gsr_window *window, const char *monitor_name, char *card_path);
-/* Returns true if the two paths refer to the same drm device. The paths can be either a card or a render node */
-bool gsr_drm_device_paths_equal(const char *path1, const char *path2);
-/* |pci_bus_id| should be at least |GSR_PCI_BUS_ID_MAX_SIZE| bytes in size. Only works for gpus connected to pci */
-bool gsr_card_path_get_pci_bus_id(const char *card_path, char *pci_bus_id);
+/*
+    Returns true if the monitor with the name @name was found and disabled.
+    If the monitor was not found or if the monitor is not disabled then false is returned.
+*/
+bool monitor_is_disabled(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, const char *name);
 
-int get_connector_type_by_name(const char *name);
-/* Returns true if the two monitor names refer to the same drm connector. The display server monitor
-   names are not always the same as the drm monitor names (gnome names the HDMI-A-1 connector HDMI-1) */
-bool monitor_names_equal(const char *name1, const char *name2);
-int get_connector_type_id_by_name(const char *name);
-uint32_t monitor_identifier_from_type_and_count(int monitor_type_index, int monitor_type_count);
+/*
+    A match is found if the string inside |sub_str_array| is equal to |str| or if the string inside |sub_str_array| ends with "-" and is the prefix to |str|.
+    Matching is case-insensitive.
+    Returns -1 if no match is found.
+*/
+int string_array_find_prefix(const char **sub_str_array, int num_sub_strs, const char *str);
 
-bool gl_get_gpu_info(gsr_egl *egl, gsr_gpu_info *info);
+/*
+    A match is found if the string inside |sub_str_array| is equal to |str| or if the string inside |sub_str_array| ends with "-" and is the prefix to |str|.
+    Matching is case-sensitive.
+    Returns -1 if no match is found.
+*/
+int string_array_find_prefix_case_sensitive(const char **sub_str_array, int num_sub_strs, const char *str);
 
-/* |render_path| should be at least 128 bytes in size */
-bool gsr_card_path_get_render_path(const char *card_path, char *render_path);
-
-int create_directory_recursive(char *path);
+/*
+    Returns the index in |sub_str_array| or -1 if not found.
+    Matching is case-sensitive.
+*/
+int string_array_find_case_sensitive(const char **sub_str_array, int num_sub_strs, const char *str);
 
 /* |img_attr| needs to be at least 44 in size */
 void setup_dma_buf_attrs(intptr_t *img_attr, uint32_t format, uint32_t width, uint32_t height, const int *fds, const uint32_t *offsets, const uint32_t *pitches, const uint64_t *modifiers, int num_planes, bool use_modifier);
@@ -104,5 +111,9 @@ bool gsr_array_ensure_capacity(void **array, size_t num_items, size_t *capacity_
 void gsr_get_date_str(char *str, size_t size);
 void gsr_get_date_only_str(char *str, size_t size);
 void gsr_get_time_only_str(char *str, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* GSR_UTILS_H */
