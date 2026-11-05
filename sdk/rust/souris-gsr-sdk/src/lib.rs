@@ -118,16 +118,92 @@ impl Codec {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Started,
-    Stopped,
+    Started { path: Option<PathBuf> },
+    Stopped { path: Option<PathBuf> },
     Paused,
     Resumed,
     ReplaySaved { path: PathBuf },
     FrameDropped { count: u64 },
     LevelMeter { value: f32 },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BitrateMode {
+    #[default]
+    Auto,
+    Cbr,
+    Vbr,
+    Qp,
+}
+
+impl BitrateMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BitrateMode::Auto => "auto",
+            BitrateMode::Cbr => "cbr",
+            BitrateMode::Vbr => "vbr",
+            BitrateMode::Qp => "qp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FramerateMode {
+    #[default]
+    Auto,
+    Cfr,
+    Vfr,
+    Content,
+}
+
+impl FramerateMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FramerateMode::Auto => "auto",
+            FramerateMode::Cfr => "cfr",
+            FramerateMode::Vfr => "vfr",
+            FramerateMode::Content => "content",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tune {
+    #[default]
+    Auto,
+    Quality,
+    Performance,
+}
+
+impl Tune {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tune::Auto => "auto",
+            Tune::Quality => "quality",
+            Tune::Performance => "performance",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PixelFormat {
+    #[default]
+    Auto,
+    Yuv420,
+    Yuv444,
+}
+
+impl PixelFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PixelFormat::Auto => "auto",
+            PixelFormat::Yuv420 => "yuv420",
+            PixelFormat::Yuv444 => "yuv444",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -184,6 +260,10 @@ pub struct Config {
     pub video_quality: Option<String>,
     pub audio_codec: Option<String>,
     pub color_range: u8,
+    pub bitrate_mode: BitrateMode,
+    pub framerate_mode: FramerateMode,
+    pub tune: Tune,
+    pub pixel_format: PixelFormat,
 }
 
 impl Config {
@@ -228,6 +308,10 @@ impl Default for Config {
             video_quality: None,
             audio_codec: None,
             color_range: 0,
+            bitrate_mode: BitrateMode::Auto,
+            framerate_mode: FramerateMode::Auto,
+            tune: Tune::Auto,
+            pixel_format: PixelFormat::Auto,
         }
     }
 }
@@ -337,6 +421,22 @@ impl Builder {
     }
     /// Wayland portal session persistence (mirrors -restore-portal-session +
     /// -portal-session-token-filepath). No-op on X11.
+    pub fn bitrate_mode(mut self, m: BitrateMode) -> Self {
+        self.cfg.bitrate_mode = m;
+        self
+    }
+    pub fn framerate_mode(mut self, m: FramerateMode) -> Self {
+        self.cfg.framerate_mode = m;
+        self
+    }
+    pub fn tune(mut self, t: Tune) -> Self {
+        self.cfg.tune = t;
+        self
+    }
+    pub fn pixel_format(mut self, p: PixelFormat) -> Self {
+        self.cfg.pixel_format = p;
+        self
+    }
     pub fn portal_token(mut self, p: impl Into<PathBuf>) -> Self {
         self.cfg.portal_token_path = Some(p.into());
         self
@@ -386,8 +486,9 @@ impl Recorder {
             return Err(Error::InvalidArg("fps must be >= 1".into()));
         }
         // Volumes already come clamped via Volume::percent.
+        let output_path = cfg.output.clone();
         let r = Self { cfg, on_event, state: Mutex::new(State::Recording) };
-        r.emit(Event::Started);
+        r.emit(Event::Started { path: Some(output_path) });
         // Note: with the `ffi` feature, `ffi::` exposes the same surface
         // against the real engine (see ffi module docs to link libsouris_gsr).
         Ok(r)
@@ -461,8 +562,33 @@ impl Recorder {
             return Err(Error::NotRunning);
         }
         *s = State::Stopped;
+        let out = self.cfg.output.clone();
         drop(s);
-        self.emit(Event::Stopped);
+        self.emit(Event::Stopped { path: Some(out) });
+        Ok(())
+    }
+
+    pub fn start_replay_recording(&self) -> Result<()> {
+        self.ensure_running()?;
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        Ok(())
+    }
+
+    pub fn stop_replay_recording(&self) -> Result<()> {
+        self.ensure_running()?;
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        Ok(())
+    }
+
+    pub fn toggle_replay_recording(&self) -> Result<()> {
+        self.ensure_running()?;
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
         Ok(())
     }
 }
@@ -555,8 +681,12 @@ unsafe extern "C" fn engine_event_trampoline(
         String::from_utf8_lossy(&bytes).into_owned()
     };
     let e = match r.kind {
-        ffi::RawEventKind::Started => Event::Started,
-        ffi::RawEventKind::Stopped => Event::Stopped,
+        ffi::RawEventKind::Started => Event::Started {
+            path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
+        },
+        ffi::RawEventKind::Stopped => Event::Stopped {
+            path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
+        },
         ffi::RawEventKind::Paused => Event::Paused,
         ffi::RawEventKind::Resumed => Event::Resumed,
         ffi::RawEventKind::ReplaySaved => Event::ReplaySaved { path: PathBuf::from(msg) },
@@ -632,6 +762,10 @@ impl Engine {
             .audio_codec
             .as_ref()
             .map(|s| CString::new(s.as_str()).unwrap_or_default());
+        let bitrate_mode_c = CString::new(cfg.bitrate_mode.as_str()).unwrap_or_default();
+        let framerate_mode_c = CString::new(cfg.framerate_mode.as_str()).unwrap_or_default();
+        let tune_c = CString::new(cfg.tune.as_str()).unwrap_or_default();
+        let pixel_format_c = CString::new(cfg.pixel_format.as_str()).unwrap_or_default();
         // Event holder: Box<EngineHolder> -> raw userdata, reclaimed on stop.
         // Holder is a concrete sized struct (thin pointer), safe for c_void.
         let holder: *mut std::ffi::c_void = if let Some(cb) = &on_event {
@@ -662,8 +796,7 @@ impl Engine {
                 *y,
             ),
             Source::Focused => {
-                // Focused needs output size; use 1920x1080 fallback if unset.
-                (ffi::RawSourceKind::Focused, String::new(), String::new(), 1920, 1080, 0, 0)
+                (ffi::RawSourceKind::Focused, String::new(), String::new(), 0, 0, 0, 0)
             }
         };
         let mut raw_src = ffi::RawSource {
@@ -714,6 +847,10 @@ impl Engine {
             video_quality: quality_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
             audio_codec: audio_codec_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
             color_range: cfg.color_range as std::os::raw::c_int,
+            bitrate_mode: bitrate_mode_c.as_ptr(),
+            framerate_mode: framerate_mode_c.as_ptr(),
+            tune: tune_c.as_ptr(),
+            pixel_format: pixel_format_c.as_ptr(),
         };
         let mut out: *mut ffi::RawRecorder = std::ptr::null_mut();
         let rc = unsafe { ffi::sgsr_start(&raw_cfg, &mut out) };
@@ -749,7 +886,6 @@ impl Engine {
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "pause"));
         }
-        self.emit(Event::Paused);
         Ok(())
     }
 
@@ -758,7 +894,6 @@ impl Engine {
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "resume"));
         }
-        self.emit(Event::Resumed);
         Ok(())
     }
 
@@ -821,7 +956,39 @@ impl Engine {
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "stop"));
         }
-        self.emit(Event::Stopped);
+        Ok(())
+    }
+
+    pub fn start_replay_recording(&self) -> Result<()> {
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        let rc = unsafe { ffi::sgsr_start_replay_recording(self.raw_ptr()) };
+        if rc != ffi::RawError::Ok {
+            return Err(map_raw(rc, "start_replay_recording"));
+        }
+        Ok(())
+    }
+
+    pub fn stop_replay_recording(&self) -> Result<()> {
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        let rc = unsafe { ffi::sgsr_stop_replay_recording(self.raw_ptr()) };
+        if rc != ffi::RawError::Ok {
+            return Err(map_raw(rc, "stop_replay_recording"));
+        }
+        Ok(())
+    }
+
+    pub fn toggle_replay_recording(&self) -> Result<()> {
+        if self.cfg.replay.is_none() {
+            return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        let rc = unsafe { ffi::sgsr_toggle_replay_recording(self.raw_ptr()) };
+        if rc != ffi::RawError::Ok {
+            return Err(map_raw(rc, "toggle_replay_recording"));
+        }
         Ok(())
     }
 }
@@ -928,14 +1095,42 @@ mod tests {
         assert!(matches!(r, Err(Error::InvalidArg(_))));
     }
 
+    #[test]
+    fn v3_options_and_event_paths() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = events.clone();
+        let r = Recorder::builder()
+            .source(Source::focused())
+            .bitrate_mode(BitrateMode::Vbr)
+            .framerate_mode(FramerateMode::Cfr)
+            .tune(Tune::Quality)
+            .pixel_format(PixelFormat::Yuv420)
+            .on_event(move |e| events_clone.lock().unwrap().push(e))
+            .start()
+            .unwrap();
+        assert_eq!(r.config().bitrate_mode, BitrateMode::Vbr);
+        assert_eq!(r.config().framerate_mode, FramerateMode::Cfr);
+        assert_eq!(r.config().tune, Tune::Quality);
+        assert_eq!(r.config().pixel_format, PixelFormat::Yuv420);
+        assert!(matches!(r.start_replay_recording(), Err(Error::Unsupported(_))));
+        r.stop().unwrap();
+
+        let captured = events.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert!(matches!(&captured[0], Event::Started { path: Some(_) }));
+        assert!(matches!(&captured[1], Event::Stopped { path: Some(_) }));
+    }
+
     #[cfg(feature = "ffi")]
     #[test]
     fn engine_start_fails_cleanly_headless_or_no_gpu() {
         // Portal start headless should fail with NoDevice/Generic, not crash.
         // Accept Ok too (real display present) but then stop it.
+        let tmp_output = std::env::temp_dir().join("sgsr-engine-test.mp4");
+        let tmp_shot = std::env::temp_dir().join("sgsr-engine-shot.jpg");
         let cfg = Config {
             source: Source::Portal,
-            output: PathBuf::from("/tmp/sgsr-engine-test.mp4"),
+            output: tmp_output,
             ..Config::default()
         };
         match (Builder { cfg, on_event: None }).start_engine() {
@@ -944,7 +1139,7 @@ mod tests {
                 let _ = e.pause();
                 let _ = e.resume();
                 let _ = e.set_volumes(80, 90, 100);
-                let _ = e.screenshot(Path::new("/tmp/sgsr-engine-shot.jpg"));
+                let _ = e.screenshot(&tmp_shot);
                 let _ = e.stop();
             }
             Err(Error::NoDevice(_)) | Err(Error::Generic(_)) | Err(Error::Unsupported(_)) => {}

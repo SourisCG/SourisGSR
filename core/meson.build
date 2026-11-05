@@ -311,6 +311,22 @@ if is_windows
         dependencies : [m_dep, win_cpp.find_library('ole32'), win_cpp.find_library('user32')],
         include_directories : include_directories('include'))
     test('windows CLI argument parser and commands parity', test_cli_parity)
+
+    test_c_abi_v3 = executable('test-c-abi-v3', [
+        'tests/test_c_abi_v3.c',
+        'src/souris_gsr.c',
+        'src/souris_win_audio_wasapi.cpp',
+        'src/souris_scaler.c',
+        'src/souris_gain.c',
+        'src/souris_window_list.c',
+        'src/utils.c',
+        'src/platform/platform_windows.c',
+        'src/log.c',
+        'src/defs.c'
+    ],
+        dependencies : [m_dep, win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('shell32'), win_cpp.find_library('ws2_32'), win_cpp.find_library('bcrypt')],
+        include_directories : [include_directories('include'), include_directories('../include')])
+    test('windows C ABI v3 parity and strict API test', test_c_abi_v3)
 endif
 if is_linux
     install_man('sgsr.1', 'sgsr-cli.1', 'sgsr-kms-server.1')

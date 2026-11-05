@@ -1,7 +1,12 @@
 #include "../include/souris_gain.h"
 #include <math.h>
 #include <string.h>
+#ifndef _WIN32
 #include <strings.h>
+#else
+#define strcasecmp _stricmp
+#define strncasecmp _strnicmp
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846

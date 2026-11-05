@@ -4,8 +4,18 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <limits.h>
-#include <pthread.h>
+#ifndef PATH_MAX
+#define PATH_MAX 260
+#endif
 #include <stdatomic.h>
+
+#ifndef _WIN32
+#include <pthread.h>
+#else
+#include "../platform/platform.h"
+typedef platform_thread_t pthread_t;
+#endif
+
 #include "muxer.h"
 #include "audio_capture.h"
 #include "capture_setup.h"
@@ -48,6 +58,6 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
 /* Returns true when the replay finished saving, in which case |success| and |output_filepath| are set. |output_filepath| is empty when nothing was saved */
 bool gsr_replay_save_poll(gsr_replay_save *self, bool *success, const char **output_filepath);
 /* Waits for an ongoing replay save to finish. Returns the same values as gsr_replay_save_poll */
-bool gsr_replay_save_join(gsr_replay_save *self, bool *success, const char **output_filepath);
+bool gsr_replay_save_wait(gsr_replay_save *self, bool *success, const char **output_filepath);
 
 #endif /* GSR_RECORDER_REPLAY_SAVE_H */

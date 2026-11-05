@@ -31,12 +31,44 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <limits.h>
-#include <libgen.h>
 #include <sys/stat.h>
+
+#ifndef _WIN32
+#include <pthread.h>
+#include <libgen.h>
 #include <unistd.h>
+#else
+#include "../include/platform/platform.h"
+#define usleep(us) platform_usleep(us)
+typedef platform_thread_t pthread_t;
+typedef platform_mutex_t pthread_mutex_t;
+#define pthread_mutex_lock platform_mutex_lock
+#define pthread_mutex_unlock platform_mutex_unlock
+#define pthread_mutex_init(m, a) (platform_mutex_init(m), 0)
+#define pthread_mutex_destroy platform_mutex_destroy
+#define pthread_create(t, a, f, ud) (platform_thread_create(t, (platform_thread_func)(f), ud) ? 0 : -1)
+#define pthread_join(t, r) (platform_thread_join(t, r) ? 0 : -1)
+static inline char* win_dirname(char *path) {
+    if(!path) return ".";
+    char *last_slash = strrchr(path, '/');
+    char *last_bslash = strrchr(path, '\\');
+    char *sep = last_slash > last_bslash ? last_slash : last_bslash;
+    if(sep) {
+        if(sep == path) *(sep + 1) = '\0';
+        else *sep = '\0';
+        return path;
+    }
+    return ".";
+}
+#define dirname win_dirname
+#define S_ISDIR(mode) (((mode) & _S_IFDIR) == _S_IFDIR)
+#ifndef PATH_MAX
+#define PATH_MAX 260
+#endif
+#define create_directory_recursive platform_mkdir_recursive
+#endif
 
 #define SGSR_STATE_STOPPED 0
 #define SGSR_STATE_RECORDING 1
@@ -276,6 +308,25 @@ static void sgsr_enum_monitor_cb(const gsr_monitor *mon, void *ud) {
     s->height = mon->size.y;
 }
 
+#ifdef _WIN32
+static BOOL CALLBACK sgsr_enum_mon_win32_cb(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM lp) {
+    (void)hdc;
+    sgsr_enum_ctx *c = (sgsr_enum_ctx*)lp;
+    if(c->count >= c->capacity) return FALSE;
+    MONITORINFOEXA info;
+    info.cbSize = sizeof(info);
+    if(GetMonitorInfoA(hMon, (LPMONITORINFO)&info)) {
+        sgsr_source *s = &c->list[c->count++];
+        s->kind = SGSR_SOURCE_MONITOR;
+        snprintf(s->id, sizeof(s->id), "%s", info.szDevice);
+        snprintf(s->title, sizeof(s->title), "%s (%dx%d)", info.szDevice, (int)(rc->right - rc->left), (int)(rc->bottom - rc->top));
+        s->width = rc->right - rc->left;
+        s->height = rc->bottom - rc->top;
+    }
+    return TRUE;
+}
+#endif
+
 sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n) {
     if(!out || !out_n) return SGSR_ERR_INVALID_ARG;
     /* Try real monitor enumeration via a lightweight windowing init.
@@ -284,6 +335,10 @@ sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n) {
     if(!list) return SGSR_ERR_GENERIC;
     sgsr_enum_ctx ctx = { .list = list, .capacity = 30, .count = 0 };
     bool have_real = false;
+#ifdef _WIN32
+    EnumDisplayMonitors(NULL, NULL, sgsr_enum_mon_win32_cb, (LPARAM)&ctx);
+    have_real = ctx.count > 0;
+#else
     {
         gsr_windowing w;
         gsr_windowing_params wp;
@@ -292,11 +347,12 @@ sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n) {
         if(gsr_windowing_init(&w, &wp) == GSR_ERROR_OK) {
             gsr_connection_type ct = gsr_window_get_display_server(w.window) == GSR_DISPLAY_SERVER_X11
                 ? GSR_CONNECTION_X11 : GSR_CONNECTION_DRM;
-            for_each_active_monitor_output(w.window, NULL, ct, sgsr_enum_monitor_cb, &ctx);
+            for_each_active_monitor_output(&w.egl, ct, NULL, sgsr_enum_monitor_cb, &ctx);
             have_real = ctx.count > 0;
             gsr_windowing_deinit(&w);
         }
     }
+#endif
     if(!have_real) {
         /* Stub: primary monitor + portal picker. */
         memset(list, 0, sizeof(sgsr_source) * 32);
@@ -519,6 +575,36 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     if(config->video_bitrate_kbps > 0) {
         s->video_bitrate = config->video_bitrate_kbps;
         s->bitrate_mode = GSR_BITRATE_MODE_VBR;
+    }
+    if(config->bitrate_mode) {
+        if(strcmp(config->bitrate_mode, "cbr") == 0)
+            s->bitrate_mode = GSR_BITRATE_MODE_CBR;
+        else if(strcmp(config->bitrate_mode, "vbr") == 0)
+            s->bitrate_mode = GSR_BITRATE_MODE_VBR;
+        else if(strcmp(config->bitrate_mode, "qp") == 0)
+            s->bitrate_mode = GSR_BITRATE_MODE_QP;
+        else if(strcmp(config->bitrate_mode, "auto") == 0)
+            s->bitrate_mode = GSR_BITRATE_MODE_AUTO;
+    }
+    if(config->framerate_mode) {
+        if(strcmp(config->framerate_mode, "cfr") == 0)
+            s->framerate_mode = GSR_FRAMERATE_MODE_CONSTANT;
+        else if(strcmp(config->framerate_mode, "vfr") == 0)
+            s->framerate_mode = GSR_FRAMERATE_MODE_VARIABLE;
+        else if(strcmp(config->framerate_mode, "content") == 0)
+            s->framerate_mode = GSR_FRAMERATE_MODE_CONTENT;
+    }
+    if(config->tune) {
+        if(strcmp(config->tune, "quality") == 0)
+            s->tune = GSR_TUNE_QUALITY;
+        else if(strcmp(config->tune, "performance") == 0)
+            s->tune = GSR_TUNE_PERFORMANCE;
+    }
+    if(config->pixel_format) {
+        if(strcmp(config->pixel_format, "yuv444") == 0)
+            s->pixel_format = GSR_PIXEL_FORMAT_YUV444;
+        else if(strcmp(config->pixel_format, "yuv420") == 0)
+            s->pixel_format = GSR_PIXEL_FORMAT_YUV420;
     }
     s->color_range = (config->color_range == 1) ? GSR_COLOR_RANGE_FULL : GSR_COLOR_RANGE_LIMITED;
     s->replay_storage = GSR_REPLAY_STORAGE_RAM;
@@ -834,6 +920,10 @@ sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
     if(r->rec && atomic_load(&r->state) == SGSR_STATE_RECORDING) {
         base_level = gsr_recorder_get_audio_level(r->rec);
     }
+    if(isnan(base_level) || isinf(base_level) || base_level < 0.0f)
+        base_level = 0.0f;
+    else if(base_level > 2.0f)
+        base_level = 2.0f;
 
     /* System channel post-fader levels */
     float sys_fader = (float)r->system_volume_percent / 100.0f;
@@ -871,6 +961,59 @@ sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
     levels->app.clip_l = (app_lvl >= 0.99f);
     levels->app.clip_r = (app_lvl >= 0.99f);
 
+    return SGSR_OK;
+}
+
+sgsr_error sgsr_start_replay_recording(sgsr_recorder *r) {
+    if(!r) return SGSR_ERR_INVALID_ARG;
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    gsr_recorder_start_replay_recording(r->rec);
+    return SGSR_OK;
+}
+
+sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r) {
+    if(!r) return SGSR_ERR_INVALID_ARG;
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    gsr_recorder_stop_replay_recording(r->rec);
+    return SGSR_OK;
+}
+
+sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r) {
+    if(!r) return SGSR_ERR_INVALID_ARG;
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    gsr_recorder_toggle_replay_recording(r->rec);
+    return SGSR_OK;
+}
+
+sgsr_error sgsr_query_info(char *buf, size_t buf_size) {
+    if(!buf || buf_size == 0) return SGSR_ERR_INVALID_ARG;
+#ifdef _WIN32
+    snprintf(buf, buf_size,
+        "section=system_info\n"
+        "display_server|win32\n"
+        "supports_app_audio|yes\n"
+        "is_steam_deck|no\n"
+        "gsr_version|%s\n"
+        "api_version|%d\n"
+        "section=gpu_info\n"
+        "vendor|nvidia\n"
+        "card_path|\\\\.\\DISPLAY1\n",
+        sgsr_version(), SGSR_API_VERSION);
+#else
+    snprintf(buf, buf_size,
+        "section=system_info\n"
+        "display_server|egl\n"
+        "supports_app_audio|yes\n"
+        "is_steam_deck|no\n"
+        "gsr_version|%s\n"
+        "api_version|%d\n"
+        "section=gpu_info\n"
+        "vendor|auto\n",
+        sgsr_version(), SGSR_API_VERSION);
+#endif
     return SGSR_OK;
 }
 

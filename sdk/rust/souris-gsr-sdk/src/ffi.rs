@@ -110,6 +110,10 @@ pub struct RawConfig {
     pub video_quality: *const c_char,
     pub audio_codec: *const c_char,
     pub color_range: c_int,
+    pub bitrate_mode: *const c_char,
+    pub framerate_mode: *const c_char,
+    pub tune: *const c_char,
+    pub pixel_format: *const c_char,
 }
 
 #[repr(C)]
@@ -158,6 +162,10 @@ unsafe extern "C" {
     pub fn sgsr_screenshot(r: *mut RawRecorder, path: *const c_char) -> RawError;
     pub fn sgsr_set_volumes(r: *mut RawRecorder, mic: c_int, system: c_int, app: c_int) -> RawError;
     pub fn sgsr_get_audio_levels(r: *mut RawRecorder, levels: *mut RawAudioLevels) -> RawError;
+    pub fn sgsr_start_replay_recording(r: *mut RawRecorder) -> RawError;
+    pub fn sgsr_stop_replay_recording(r: *mut RawRecorder) -> RawError;
+    pub fn sgsr_toggle_replay_recording(r: *mut RawRecorder) -> RawError;
+    pub fn sgsr_query_info(buf: *mut c_char, buf_size: usize) -> RawError;
     pub fn sgsr_strerror(e: RawError) -> *const c_char;
 }
 
@@ -237,13 +245,23 @@ pub fn path_to_cstring(p: &Path) -> Result<CString, RawError> {
     CString::new(p.to_string_lossy().as_bytes()).map_err(|_| RawError::InvalidArg)
 }
 
+pub fn query_info() -> Result<String, RawError> {
+    let mut buf = vec![0u8; 4096];
+    let rc = unsafe { sgsr_query_info(buf.as_mut_ptr() as *mut c_char, buf.len()) };
+    if rc != RawError::Ok {
+        return Err(rc);
+    }
+    let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) };
+    Ok(s.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn abi_version_matches_header() {
-        assert_eq!(api_version(), 2);
+        assert_eq!(api_version(), 3);
         assert!(version().starts_with("0.3"));
     }
 

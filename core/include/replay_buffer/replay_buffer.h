@@ -3,7 +3,11 @@
 
 #include "../defs.h"
 #include <stdbool.h>
+#if __has_include(<libavcodec/packet.h>)
 #include <libavcodec/packet.h>
+#else
+typedef struct AVPacket AVPacket;
+#endif
 
 typedef struct gsr_replay_buffer gsr_replay_buffer;
 

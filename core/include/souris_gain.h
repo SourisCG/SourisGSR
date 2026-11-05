@@ -4,7 +4,35 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#if __has_include(<libavutil/samplefmt.h>)
 #include <libavutil/samplefmt.h>
+#else
+enum AVSampleFormat {
+    AV_SAMPLE_FMT_NONE = -1,
+    AV_SAMPLE_FMT_U8,
+    AV_SAMPLE_FMT_S16,
+    AV_SAMPLE_FMT_S32,
+    AV_SAMPLE_FMT_FLT,
+    AV_SAMPLE_FMT_DBL,
+    AV_SAMPLE_FMT_U8P,
+    AV_SAMPLE_FMT_S16P,
+    AV_SAMPLE_FMT_S32P,
+    AV_SAMPLE_FMT_FLTP,
+    AV_SAMPLE_FMT_DBLP,
+    AV_SAMPLE_FMT_S64,
+    AV_SAMPLE_FMT_S64P,
+    AV_SAMPLE_FMT_NB
+};
+static inline int av_sample_fmt_is_planar(enum AVSampleFormat fmt) {
+    return (fmt >= AV_SAMPLE_FMT_U8P && fmt <= AV_SAMPLE_FMT_DBLP) || fmt == AV_SAMPLE_FMT_S64P;
+}
+static inline enum AVSampleFormat av_get_packed_sample_fmt(enum AVSampleFormat fmt) {
+    if(fmt >= AV_SAMPLE_FMT_U8P && fmt <= AV_SAMPLE_FMT_DBLP)
+        return (enum AVSampleFormat)(fmt - AV_SAMPLE_FMT_U8P + AV_SAMPLE_FMT_U8);
+    if(fmt == AV_SAMPLE_FMT_S64P) return AV_SAMPLE_FMT_S64;
+    return fmt;
+}
+#endif
 
 #ifdef __cplusplus
 extern "C" {

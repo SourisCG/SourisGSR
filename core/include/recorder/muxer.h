@@ -8,7 +8,12 @@
 #include "capture_setup.h"
 #include "settings.h"
 
+#if __has_include(<libavformat/avformat.h>)
 #include <libavformat/avformat.h>
+#else
+typedef struct AVFormatContext AVFormatContext;
+typedef struct AVStream AVStream;
+#endif
 
 typedef struct {
     const gsr_audio_track *audio_track;

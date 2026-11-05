@@ -4,7 +4,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#ifndef _WIN32
 #include <pthread.h>
+#else
+#include "../platform/platform.h"
+typedef platform_thread_t pthread_t;
+typedef platform_mutex_t pthread_mutex_t;
+#endif
 #include "../sound.h"
 #include "../souris_gain.h"
 #include "recording_clock.h"
@@ -15,8 +21,14 @@
 #include "../pipewire_audio.h"
 #endif
 
+#if __has_include(<libavcodec/avcodec.h>)
 #include <libavcodec/avcodec.h>
 #include <libavfilter/avfilter.h>
+#else
+typedef struct AVCodecContext AVCodecContext;
+typedef struct AVFilterContext AVFilterContext;
+typedef struct AVFilterGraph AVFilterGraph;
+#endif
 
 #define GSR_MAX_AUDIO_SOURCES_PER_TRACK 32
 

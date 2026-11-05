@@ -4,6 +4,13 @@
 #include "egl.h"
 #include "vec2.h"
 
+#ifdef _WIN32
+typedef union _XEvent XEvent;
+typedef uintptr_t Window;
+#else
+#include <X11/Xlib.h>
+#endif
+
 typedef struct {
     gsr_egl *egl;
     Display *display;

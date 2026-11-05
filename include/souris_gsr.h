@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define SGSR_API_VERSION 2
+#define SGSR_API_VERSION 3
 
 typedef struct sgsr_recorder sgsr_recorder;
 
@@ -125,6 +125,12 @@ typedef struct {
     const char *video_quality;     /* "medium", "high", "very_high", "ultra" */
     const char *audio_codec;       /* "opus", "aac", "flac" */
     int color_range;               /* 0 limited (default), 1 full */
+
+    /* v3+: encoder and format overrides */
+    const char *bitrate_mode;      /* "auto", "cbr", "vbr", "qp" */
+    const char *framerate_mode;    /* "auto", "cfr", "vfr", "content" */
+    const char *tune;              /* "auto", "quality", "performance" */
+    const char *pixel_format;      /* "auto", "yuv420", "yuv444" */
 } sgsr_config;
 
 const char* sgsr_version(void);
@@ -164,6 +170,14 @@ sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app);
 
 /* Query real-time stereo post-fader VU meter levels (OBS-style dBFS) */
 sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels);
+
+/* Explicit replay recording control (v3+) */
+sgsr_error sgsr_start_replay_recording(sgsr_recorder *r);
+sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r);
+sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r);
+
+/* Query system/GPU/version information formatted as key-value pairs (v3+) */
+sgsr_error sgsr_query_info(char *buf, size_t buf_size);
 
 const char* sgsr_strerror(sgsr_error e);
 

@@ -1,6 +1,6 @@
 //! Link helper for the `ffi` feature.
 //!
-//! Set `SOURIS_GSR_LIB_DIR` to a directory containing `libsouris_gsr.a`
+//! Set `SOURIS_GSR_LIB_DIR` to a directory containing `libsouris_gsr.a` (or `souris_gsr.lib`)
 //! (archived from a core meson build, minus the CLI `main` object).
 //! Optionally set `SOURIS_GSR_PKG_CONFIG_PATH` to prepend entries to
 //! `PKG_CONFIG_PATH` (e.g. a sysroot with libcap-devel-only headers).
@@ -17,9 +17,24 @@ fn main() {
         return;
     }
     let dir = std::env::var("SOURIS_GSR_LIB_DIR").unwrap();
-    println!("cargo::rerun-if-changed={dir}/libsouris_gsr.a");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
     println!("cargo::rustc-link-search=native={dir}");
     println!("cargo::rustc-link-lib=static=souris_gsr");
+
+    if target_os == "windows" {
+        println!("cargo::rustc-link-lib=ole32");
+        println!("cargo::rustc-link-lib=user32");
+        println!("cargo::rustc-link-lib=gdi32");
+        println!("cargo::rustc-link-lib=shell32");
+        println!("cargo::rustc-link-lib=ws2_32");
+        println!("cargo::rustc-link-lib=bcrypt");
+        println!("cargo::rustc-link-lib=d3d11");
+        println!("cargo::rustc-link-lib=dxgi");
+        println!("cargo::rustc-link-lib=avrt");
+        println!("cargo::rustc-link-lib=windowsapp");
+        return;
+    }
 
     let mut pkg_path = std::env::var("PKG_CONFIG_PATH").unwrap_or_default();
     if let Ok(extra) = std::env::var("SOURIS_GSR_PKG_CONFIG_PATH") {

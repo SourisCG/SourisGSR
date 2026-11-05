@@ -5,7 +5,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#ifndef _WIN32
 #include <pthread.h>
+#else
+#include "../platform/platform.h"
+typedef platform_thread_t pthread_t;
+typedef platform_mutex_t pthread_mutex_t;
+#endif
 
 #define GSR_MAX_RECORDING_DESTINATIONS 128
 

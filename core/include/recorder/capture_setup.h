@@ -5,13 +5,21 @@
 #include <stddef.h>
 #include "../egl.h"
 #include "../cursor.h"
-#include "../kde_night_light.h"
 #include "../capture/capture.h"
-#include "../../kms/client/kms_client.h"
 #include "capture_source.h"
 #include "settings.h"
 
+#ifndef _WIN32
+#include "../kde_night_light.h"
+#include "../../kms/client/kms_client.h"
 #include <X11/Xlib.h>
+#else
+typedef struct gsr_kms_client { int dummy; } gsr_kms_client;
+typedef struct gsr_kms_response { int dummy; } gsr_kms_response;
+typedef struct gsr_kde_night_light gsr_kde_night_light;
+typedef union _XEvent XEvent;
+typedef uintptr_t Window;
+#endif
 
 typedef struct {
     gsr_kms_client kms_client;
