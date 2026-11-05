@@ -24,7 +24,12 @@
 #include <locale.h>
 #include <signal.h>
 #include <stdatomic.h>
+#ifndef _WIN32
 #include <unistd.h>
+#else
+#include "../include/platform/platform.h"
+#define sleep(s) platform_usleep((uint64_t)(s) * 1000000)
+#endif
 #include <malloc.h>
 
 static atomic_int running = 1;
@@ -219,6 +224,7 @@ static bool ipc_set_volumes_handler(int mic_volume, int system_volume, int app_v
 static void install_signal_handlers(void) {
     signal(SIGINT, stop_handler);
     signal(SIGTERM, stop_handler);
+#ifndef _WIN32
     signal(SIGUSR1, save_replay_handler);
     signal(SIGUSR2, toggle_pause_handler);
     signal(SIGRTMIN, toggle_replay_recording_handler);
@@ -228,6 +234,9 @@ static void install_signal_handlers(void) {
     signal(SIGRTMIN+4, save_replay_5_minutes_handler);
     signal(SIGRTMIN+5, save_replay_10_minutes_handler);
     signal(SIGRTMIN+6, save_replay_30_minutes_handler);
+#else
+    // On Windows, SIGINT and SIGTERM handle clean termination
+#endif
 }
 
 static void set_display_server_environment_variables(void) {

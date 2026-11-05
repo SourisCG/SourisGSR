@@ -4,6 +4,8 @@
    License: GPL-3.0-only
 */
 
+#define INITGUID
+#define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -11,10 +13,18 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <initguid.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+
+static const GUID sgsr_CLSID_MMDeviceEnumerator = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+static const GUID sgsr_IID_IMMDeviceEnumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+#undef CLSID_MMDeviceEnumerator
+#undef IID_IMMDeviceEnumerator
+#define CLSID_MMDeviceEnumerator sgsr_CLSID_MMDeviceEnumerator
+#define IID_IMMDeviceEnumerator sgsr_IID_IMMDeviceEnumerator
 #else
 /* Linux stub for test compiling */
 typedef void* HWND;
