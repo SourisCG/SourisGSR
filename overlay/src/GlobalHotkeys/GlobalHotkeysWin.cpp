@@ -2,6 +2,7 @@
 
 #include "../../include/GlobalHotkeys/GlobalHotkeysWin.hpp"
 #include <cstring>
+#include <utility>
 
 namespace gsr {
 

@@ -2,6 +2,7 @@
 
 #include "../include/OverlayWin.hpp"
 
+#include <ole2.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shlobj.h>
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 
 namespace gsr {

@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <cstring>
+#include <cwchar>
+#include <utility>
 
 namespace gsr {
 

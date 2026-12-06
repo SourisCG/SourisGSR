@@ -3,7 +3,9 @@ project('sgsr-ui', ['c', 'cpp'], version : '2.0.1', default_options : ['warning_
 add_project_arguments('-D_FILE_OFFSET_BITS=64', language : ['c', 'cpp'])
 
 if get_option('buildtype') == 'debug'
-    add_project_arguments('-g3', language : ['c', 'cpp'])
+    if meson.get_compiler('cpp').get_argument_syntax() != 'msvc'
+        add_project_arguments('-g3', language : ['c', 'cpp'])
+    endif
 elif get_option('buildtype') == 'release'
     add_project_arguments('-DNDEBUG', language : ['c', 'cpp'])
 endif
@@ -12,7 +14,15 @@ is_windows = host_machine.system() == 'windows'
 
 if is_windows
     cpp = meson.get_compiler('cpp')
-    win_inc = include_directories('include', 'depends/mglpp/include', 'depends/mglpp/depends/mgl/include')
+    fs = import('fs')
+    win_inc_dirs = ['include']
+    if fs.is_dir('depends/mglpp/include')
+        win_inc_dirs += ['depends/mglpp/include']
+    endif
+    if fs.is_dir('depends/mglpp/depends/mgl/include')
+        win_inc_dirs += ['depends/mglpp/depends/mgl/include']
+    endif
+    win_inc = include_directories(win_inc_dirs)
 
     win_deps = [
         cpp.find_library('user32'),

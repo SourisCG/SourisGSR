@@ -8,7 +8,6 @@
       "features": [
         "avcodec",
         "avformat",
-        "avutil",
         "swresample",
         "avfilter",
         "nvcodec",

@@ -3,9 +3,14 @@ project('sourisgsr', 'c', 'cpp', version : '6.2.1', default_options : ['c_std=gn
 is_windows = build_machine.system() == 'windows'
 is_linux = build_machine.system() == 'linux'
 
-add_project_arguments('-Wshadow', language : 'c')
+cc = meson.get_compiler('c')
+if cc.get_id() != 'msvc'
+    add_project_arguments('-Wshadow', language : 'c')
+endif
 if get_option('buildtype') == 'debug'
-    add_project_arguments('-g3', language : 'c')
+    if cc.get_id() != 'msvc'
+        add_project_arguments('-g3', language : 'c')
+    endif
 elif get_option('buildtype') == 'release'
     add_project_arguments('-DNDEBUG', language : 'c')
 endif
@@ -111,7 +116,6 @@ if is_windows
     src += win_src
 endif
 
-cc = meson.get_compiler('c')
 m_dep = cc.find_library('m', required : not is_windows)
 
 ffmpeg_static = get_option('ffmpeg_static')
