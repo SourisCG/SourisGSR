@@ -36,6 +36,7 @@ Started recording %s=Kayıt başlatıldı: %s
 Saved a %s recording of %s to "%s"=%s sürelik %s kaydı "%s" konumuna kaydedildi
 Saved a %s recording of %s=%s sürelik %s kaydı kaydedildi
 Failed to start/save recording=Kaydetme başlatılamadı/kaydedilemedi
+Recording settings have been modified. You may need to restart recording to apply the changes.=Kayıt ayarları değiştirildi. Değişiklikleri uygulamak için kaydı yeniden başlatmanız gerekebilir.
 
 # Notifications - Replay
 Replay stopped=Yeniden oynatma durduruldu
@@ -57,6 +58,9 @@ Streaming settings have been modified. You may need to restart streaming to appl
 Saved a screenshot of %s to "%s"=%s ekran görüntüsü "%s" konumuna kaydedildi
 Saved a screenshot of %s=%s ekran görüntüsü kaydedildi
 Failed to take a screenshot=Ekran görüntüsü alınamadı
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=Portal seçimi sıfırlandı. Portal bir sonraki kullanımda neyi kaydetmek istediğinizi soracak.
 
 # Error messages
 Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=GPU Screen Recorder arayüzünün başka bir kopyası zaten çalışıyor. Arayüzü açmak için %s tuşlarına basın.
@@ -112,7 +116,7 @@ GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install 
 Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=Wayland, GPU Screen Recorder UI'ı düzgün desteklemiyor, bazı şeyler beklendiği gibi çalışmayabilir. Sorun yaşarsanız X11 kullanın.
 
 # CPU encoding warning
-Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers.=Sisteminizde yalnızca CPU kodlaması kullanılabilir. Ya sisteminiz GPU kodlamasını desteklemiyor ya da uygun video kodlama sürücülerini yüklememişsiniz.
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=Sisteminizde yalnızca CPU kodlaması kullanılabilir. Ya sisteminiz GPU kodlamasını desteklemiyor ya da uygun video kodlama sürücülerini yüklememişsiniz. Bu yazılımın flatpak sürümünü NVIDIA ile kullanıyorsanız "flatpak update" komutunu çalıştırmayı deneyin ve ardından bilgisayarınızı yeniden başlatın.
 
 # Hotkey conflicts
 Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=Sisteminizdeki bazı klavye yeniden eşleme yazılımları GPU Screen Recorder ile çakışıyor.\nKlavyelerin kilitleri kaldırıldı, uygulamalar artık bastığınız kısayolları alacaktır.
@@ -136,6 +140,7 @@ portal=portal
 
 # Global Settings Page UI elements
 Accent color=Arayüz rengi
+Use rounded corners=Yuvarlatılmış köşeler kullan
 Red=Kırmızı
 Green=Yeşil
 Blue=Mavi
@@ -169,10 +174,13 @@ Clear hotkeys=Kısayolları temizle
 Reset hotkeys to default=Kısayolları varsayılana sıfırla
 
 Enable controller hotkeys?=Kontrolcü kısayolları etkinleştirilsin mi?
-Press=Basın
-and=ve
+Controller button icons=Kontrolcü düğme simgeleri
+Generic=Genel
+Press=Bas
+Hold=Basılı tut
 
 Notification speed:=Bildirim hızı:
+Slow=Yavaş
 Normal=Normal
 Fast=Hızlı
 
@@ -202,7 +210,11 @@ GPU vendor: %s=GPU üreticisi: %s
 
 # Hotkey configuration dialog
 Press a key combination to use for the hotkey: "%s"="%s" kısayolu için kullanmak istediğiniz tuş kombinasyonuna basın
-Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc to cancel or Backspace to remove the hotkey.=Alfasayısal tuşlar kısayollarda tek başına kullanılamaz; Alt, Ctrl, Shift ve Super tuşlarından biri veya birkaçıyla birlikte kullanılmalıdır.\nİptal etmek için Esc'ye, kısayolu kaldırmak için Backspace'e basın.
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=Alfasayısal tuşlar kısayollarda tek başına kullanılamaz; Alt, Ctrl, Shift ve Super tuşlarından biri veya birkaçıyla birlikte kullanılmalıdır.\nİptal etmek için Esc'ye basın veya tıklayın, kısayolu kaldırmak için Backspace'e basın.
+Press a controller button combination to use for the hotkey: "%s"="%s" kısayolu için kullanmak istediğiniz kontrolcü düğme kombinasyonuna basın
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=Tek bir düğme veya birlikte basılan iki düğme kullanın. Yalnızca home, select, share ve view düğmeleri tek başına kullanılabilir.\nİptal etmek için Esc'ye basın veya tıklayın, kısayolu kaldırmak için Backspace'e basın.
+This button can't be used alone, press it together with another button.=Bu düğme tek başına kullanılamaz, başka bir düğmeyle birlikte basın.
+Failed to read controller input=Kontrolcü girişi okunamadı
 
 # Hotkey action names
 Show/hide UI=Arayüzü göster/gizle
@@ -221,17 +233,9 @@ Take a screenshot of a region=Seçilen alandan bir ekran görüntüsü al
 Take a screenshot of a window=Pencereden bir ekran görüntüsü al
 Take a screenshot with desktop portal=Masaüstü portalı ile bir ekran görüntüsü al
 
-# Controller hotkey descriptions
-to show/hide the UI=arayüzü göstermek/gizlemek için
-to take a screenshot=ekran görüntüsü almak için
-to save a replay=yeniden oynatmayı kaydetmek için
-to start/stop recording=kaydı başlatmak/durdurmak için
-to turn replay on/off=yeniden oynatmayı açmak/kapatmak için
-to save a 1 minute replay=1 dakikalık yeniden oynatmayı kaydetmek için
-to save a 10 minute replay=10 dakikalık yeniden oynatmayı kaydetmek için
-
 # Error message for duplicate hotkey
 The hotkey %s is already used for something else=%s kısayolu zaten başka bir şey için kullanılıyor
+The hotkey conflicts with the hotkey for "%s"=Kısayol, "%s" kısayoluyla çakışıyor
 
 # Screenshot settings page
 Screenshot=Ekran görüntüsü
@@ -240,7 +244,6 @@ Image=Görüntü
 File info=Dosya bilgisi
 General=Genel
 Screenshot indicator=Ekran görüntüsü göstergesi
-Script=Betik
 File=Dosya
 
 Back=Geri
@@ -256,7 +259,7 @@ Screen=Ekran
 
 Image resolution limit:=Görüntü çözünürlük sınırı:
 Change image resolution=Görüntü çözünürlüğünü değiştir
-Restore portal session=Portal oturumunu geri yükle
+Reset selection=Seçimi sıfırla
 
 Image quality:=Görüntü kalitesi:
 Medium=Orta
@@ -322,6 +325,7 @@ Custom...=Özel...
 
 Organize videos into folders:=Videoları klasörlere ayır:
 Name the video file after the captured application:=Video dosyasını yakalanan uygulamanın adına göre adlandır:
+Command to run on the saved video:=Kaydedilen video için çalıştırılacak komut:
 Yes, but only for videos of games=Evet, ancak yalnızca oyunların videoları için
 
 Add audio track=Ses kanalı ekle
@@ -364,6 +368,7 @@ Sync to content (Only X11 or desktop portal capture)=İçeriğe senkronize et (Y
 
 # Color range
 Color range:=Renk aralığı:
+Compress colors?=Renkler sıkıştırılsın mı?
 Limited=Sınırlı
 Full=Tümü
 
@@ -391,7 +396,7 @@ Audio track #%d=Ses kanalı #%d
 Track title:=Kanal başlığı:
 Output device=Çıkış cihazı
 Input device:   =Giriş cihazı:
-Estimated video file size per minute (excluding audio): %.2fMB=Dakika başına tahmini video dosyası boyutu (ses hariç): %.2fMB
+Estimated video file size per minute (excluding audio): %s=Dakika başına tahmini video dosyası boyutu (ses hariç): %s
 
 # Replay settings
 Directory to save replays:=Yeniden oynatmaların kaydedileceği dizin:
@@ -408,7 +413,7 @@ Turn on replay when this program starts=Bu program başladığında yeniden oyna
 Only turn on replay if a power supply is connected=Yalnızca bir güç kaynağı bağlıysa yeniden oynatmayı aç
 Don't turn on replay automatically=Yeniden oynatmayı otomatik olarak açma
 Restart replay on save=Kaydettikten sonra yeniden oynatmayı yeniden başlat
-Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size.=Tahmini maksimum video dosya boyutu %s: %.2fMB.\nDosya boyutunu değiştirmek için video bit hızını veya yeniden oynatma süresini değiştirin.
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=Tahmini maksimum video dosya boyutu %s: %s.\nDosya boyutunu değiştirmek için video bit hızını veya yeniden oynatma süresini değiştirin.
 
 # Streaming settings
 Stream service:=Yayın servisi:
@@ -423,3 +428,70 @@ Stream key:=Yayın anahtarı:
 Bearer token (optional):=Bearer token (isteğe bağlı):
 Streaming info=Yayın bilgisi
 Streaming indicator=Yayın göstergesi
+
+# System tray
+Show the UI=Arayüzü göster
+Quit=Çıkış
+Show system tray icon=Sistem tepsisinde simge göster
+
+# Video editor
+No videos have been recorded yet=Henüz hiç video kaydedilmedi
+Video editor=Video düzenleyici
+Failed to play the video=Video oynatılamadı
+Insert section=Bölüm ekle
+Set start=Başlangıcı ayarla
+Set end=Bitişi ayarla
+Remove section=Bölümü kaldır
+Remove all sections=Tüm bölümleri kaldır
+Only play sections=Yalnızca bölümleri oynat
+Audio tracks=Ses parçaları
+Merge audio tracks=Ses parçalarını birleştir
+Precise cutting (slightly slower)=Hassas kesim (biraz daha yavaş)
+Target file size (MiB)=Hedef dosya boyutu (MiB)
+Resolution=Çözünürlük
+(software)=(yazılım)
+Source file size: %s=Kaynak dosya boyutu: %s
+Render=İşle
+Open folder=Klasörü aç
+Failed to open the folder=Klasör açılamadı
+Render jobs=İşleme görevleri
+Cancel all=Tümünü iptal et
+No active render jobs=Etkin işleme görevi yok
+Source video: %s=Kaynak video: %s
+Duration: %s=Süre: %s
+Video: fast cutting=Video: hızlı kesim
+Video: precise cutting=Video: hassas kesim
+Video: re-encoding=Video: yeniden kodlama
+%sMiB=%sMiB
+Audio tracks: %d=Ses parçaları: %d
+Audio tracks: %d (merged)=Ses parçaları: %d (birleştirildi)
+File size: %s=Dosya boyutu: %s
+Delete video=Videoyu sil
+Delete=Sil
+Are you sure you want to delete this video? This can't be undone.=Bu videoyu silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.
+Failed to delete the video=Video silinemedi
+Re-encode=Yeniden kodla
+Enable re-encoding=Yeniden kodlamayı etkinleştir
+Source=Kaynak
+Tonemap to SDR=SDR'ye ton eşleme
+Compress colors (Y'UV 4:2:0)=Renkleri sıkıştır (Y'UV 4:2:0)
+Preset:=Ön ayar:
+Device to process the video with:=Videoyu işlemek için kullanılacak aygıt:
+Auto=Otomatik
+CPU=CPU
+4chan (no audio)=4chan (sessiz)
+Save in the same directory as the video=Videoyla aynı dizine kaydet
+Rendering the edited video, this might take some time=Düzenlenen video işleniyor, bu biraz zaman alabilir
+Finished rendering the edited video=Düzenlenen videonun işlenmesi tamamlandı
+Failed to render the edited video=Düzenlenen video işlenemedi
+All=Tümü
+Games=Oyunlar
+Other=Diğer
+%d video=%d video
+%d videos=%d video
+No videos of games have been recorded yet=Henüz hiç oyun videosu kaydedilmedi
+No videos outside of games have been recorded yet=Henüz oyun dışında hiç video kaydedilmedi
+See hotkeys:=Kısayolları gör:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=Boşluk: Videoyu duraklat veya devam ettir\nF: Tam ekranı aç/kapat\nEscape: Tam ekrandan çık\n.: Duraklat ve bir kare ileri git\n,: Duraklat ve bir kare geri git\nSağ ok: 5 saniye ileri sar\nSol ok: 5 saniye geri sar\nInsert: Geçerli konuma bir bölüm ekle, konumun içinde bulunduğu bölümü ikiye ayırarak\nHome: Bir bölümün başlangıcını geçerli konuma ayarla\nEnd: Bir bölümün sonunu geçerli konuma ayarla\nDelete: Geçerli konumdaki bölümü kaldır\nOynatma çubuğunda sağ tıklayıp sürükleme: Bölüm oluştur\nBir bölümün kenarını sol tıklayıp sürükleme: Kenarı taşı
+Estimated size of the sections: %s=Bölümlerin tahmini boyutu: %s
+Combined length of the sections: %s=Bölümlerin toplam uzunluğu: %s

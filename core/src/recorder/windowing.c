@@ -1,6 +1,5 @@
 #include "../../include/recorder/windowing.h"
 #include "../../include/recorder/error.h"
-#include "../../include/window/x11.h"
 #include "../../include/window/wayland.h"
 #if defined(_WIN32)
 #include "../../include/window/win32.h"
@@ -11,35 +10,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-
-static int x11_error_handler(Display *display, XErrorEvent *event) {
-    (void)display;
-    (void)event;
-    return 0;
-}
-
-static int x11_io_error_handler(Display *display) {
-    (void)display;
-    return 0;
-}
-
-static void xwayland_check_callback(const gsr_monitor *monitor, void *userdata) {
-    bool *xwayland_found = (bool*)userdata;
-    if(monitor->name_len >= 8 && strncmp(monitor->name, "XWAYLAND", 8) == 0)
-        *xwayland_found = true;
-    else if(strstr(monitor->name, "X11"))
-        *xwayland_found = true;
-}
-
-static bool is_xwayland(Display *display) {
-    int opcode, event, error;
-    if(XQueryExtension(display, "XWAYLAND", &opcode, &event, &error))
-        return true;
-
-    bool xwayland_found = false;
-    for_each_active_monitor_output_x11_not_cached(display, xwayland_check_callback, &xwayland_found);
-    return xwayland_found;
-}
 
 static bool is_using_prime_run(void) {
     const char *prime_render_offload = getenv("__NV_PRIME_RENDER_OFFLOAD");
@@ -58,13 +28,6 @@ static void disable_prime_run(void) {
     unsetenv("__GLX_VENDOR_LIBRARY_NAME");
     unsetenv("__VK_LAYER_NV_optimus");
     unsetenv("DRI_PRIME");
-}
-
-static gsr_window* window_create(Display *display, bool wayland) {
-    if(wayland)
-        return gsr_window_wayland_create();
-    else
-        return gsr_window_x11_create(display);
 }
 
 bool monitor_capture_use_drm(const gsr_window *window, gsr_gpu_vendor vendor) {
@@ -90,27 +53,12 @@ int gsr_windowing_init(gsr_windowing *self, const gsr_windowing_params *params) 
     }
     return GSR_ERROR_OK;
 #else
+    (void)params;
     disable_prime_run();
 
-    bool wayland = false;
-    self->display = XOpenDisplay(NULL);
-    if(self->display) {
-        if(params->listen_to_x11_events)
-            XSelectInput(self->display, DefaultRootWindow(self->display), PropertyChangeMask);
-    } else {
-        wayland = true;
-        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to connect to the X server. Assuming wayland is running without Xwayland");
-    }
-
-    XSetErrorHandler(x11_error_handler);
-    XSetIOErrorHandler(x11_io_error_handler);
-
-    if(!wayland)
-        wayland = is_xwayland(self->display);
-
-    self->window = window_create(self->display, wayland);
+    self->window = gsr_window_wayland_create();
     if(!self->window) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create window");
+        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create wayland window");
         return GSR_ERROR_GENERIC;
     }
 
@@ -203,12 +151,6 @@ void gsr_windowing_deinit(gsr_windowing *self) {
     if(self->window) {
         gsr_window_destroy(self->window);
         self->window = NULL;
-    }
-
-    if(self->display) {
-        /* TODO: XCloseDisplay causes a crash, why? maybe some other library dlclose xlib and that also happened to unload this??? */
-        //XCloseDisplay(self->display);
-        self->display = NULL;
     }
 }
 

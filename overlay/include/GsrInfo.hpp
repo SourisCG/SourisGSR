@@ -84,7 +84,6 @@ namespace gsr {
 
     enum class DisplayServer {
         UNKNOWN,
-        X11,
         WAYLAND
     };
 

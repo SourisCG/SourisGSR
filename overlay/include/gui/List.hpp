@@ -37,6 +37,7 @@ namespace gsr {
         size_t get_num_children() const;
 
         void set_spacing(float spacing);
+        float get_spacing() const;
 
         mgl::vec2f get_size() override;
     protected:

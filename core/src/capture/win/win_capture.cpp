@@ -1,7 +1,9 @@
 #ifdef _WIN32
 
 #include "../../../include/capture/win_capture.h"
+#include "../../../include/encoder/video/d3d11.h"
 #include "../../../include/log.h"
+#include "d3d11_scaler.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <stdlib.h>
@@ -12,6 +14,9 @@ extern "C" {
 struct souris_wgc_session;
 int souris_wgc_is_supported(void);
 souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monitor_index, int *out_width, int *out_height);
+void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled);
+void* souris_wgc_session_get_device(souris_wgc_session *s);
+void* souris_wgc_session_get_context(souris_wgc_session *s);
 void souris_wgc_session_start(souris_wgc_session *s);
 void* souris_wgc_session_acquire(souris_wgc_session *s);
 void souris_wgc_texture_release(void *texture);
@@ -19,6 +24,8 @@ void souris_wgc_session_destroy(souris_wgc_session *s);
 
 struct souris_dxgi_session;
 souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_width, int *out_height);
+void* souris_dxgi_session_get_device(souris_dxgi_session *s);
+void* souris_dxgi_session_get_context(souris_dxgi_session *s);
 void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms);
 void souris_dxgi_frame_release(void *texture);
 void souris_dxgi_session_destroy(souris_dxgi_session *s);
@@ -27,6 +34,16 @@ typedef struct {
     souris_win_capture_params params;
     souris_wgc_session *wgc;
     souris_dxgi_session *dxgi;
+    souris_d3d11_scaler *scaler;
+    ID3D11Device *d3d_device;
+    ID3D11DeviceContext *d3d_context;
+    ID3D11Texture2D *crop_tex;
+    DXGI_FORMAT crop_fmt;
+    int crop_x;
+    int crop_y;
+    int crop_w;
+    int crop_h;
+    bool has_region;
     int width;
     int height;
     bool using_wgc;
@@ -41,8 +58,11 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
     if (priv->params.backend == SOURIS_WIN_CAPTURE_WGC && souris_wgc_is_supported() == 0) {
         priv->wgc = souris_wgc_session_create(priv->params.hwnd, priv->params.monitor_index, &priv->width, &priv->height);
         if (priv->wgc) {
+            souris_wgc_session_set_cursor_enabled(priv->wgc, priv->params.record_cursor);
             souris_wgc_session_start(priv->wgc);
             priv->using_wgc = true;
+            priv->d3d_device = (ID3D11Device*)souris_wgc_session_get_device(priv->wgc);
+            priv->d3d_context = (ID3D11DeviceContext*)souris_wgc_session_get_context(priv->wgc);
             gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: started WGC capture (%dx%d, hwnd=%llu, monitor=%d)",
                     priv->width, priv->height, priv->params.hwnd, priv->params.monitor_index);
         }
@@ -60,38 +80,126 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
             return -1;
         }
         priv->using_wgc = false;
+        priv->d3d_device = (ID3D11Device*)souris_dxgi_session_get_device(priv->dxgi);
+        priv->d3d_context = (ID3D11DeviceContext*)souris_dxgi_session_get_context(priv->dxgi);
         gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: started DXGI desktop duplication (%dx%d, monitor=%d)",
                 priv->width, priv->height, priv->params.monitor_index);
     }
 
-    capture_metadata->video_size.x = priv->width;
-    capture_metadata->video_size.y = priv->height;
-    capture_metadata->recording_size = capture_metadata->video_size;
+    if (priv->d3d_device && priv->d3d_context) {
+        priv->scaler = souris_d3d11_scaler_create(priv->d3d_device, priv->d3d_context);
+    }
+
+    priv->has_region = false;
+    priv->crop_x = 0;
+    priv->crop_y = 0;
+    priv->crop_w = priv->width;
+    priv->crop_h = priv->height;
+    if (priv->params.region_size.x > 0 && priv->params.region_size.y > 0 && priv->width > 0 && priv->height > 0) {
+        int rx = priv->params.region_pos.x < 0 ? 0 : priv->params.region_pos.x;
+        int ry = priv->params.region_pos.y < 0 ? 0 : priv->params.region_pos.y;
+        if (rx >= priv->width) rx = 0;
+        if (ry >= priv->height) ry = 0;
+        int rw = priv->params.region_size.x;
+        int rh = priv->params.region_size.y;
+        if (rx + rw > priv->width) rw = priv->width - rx;
+        if (ry + rh > priv->height) rh = priv->height - ry;
+        if (rw > 0 && rh > 0) {
+            priv->has_region = true;
+            priv->crop_x = rx;
+            priv->crop_y = ry;
+            priv->crop_w = rw;
+            priv->crop_h = rh;
+            gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: region crop enabled (%dx%d+%d+%d)", rw, rh, rx, ry);
+        }
+    }
+
+    capture_metadata->video_size.x = priv->has_region ? priv->crop_w : priv->width;
+    capture_metadata->video_size.y = priv->has_region ? priv->crop_h : priv->height;
+    if (capture_metadata->recording_size.x <= 0 || capture_metadata->recording_size.y <= 0)
+        capture_metadata->recording_size = capture_metadata->video_size;
     cap->started = true;
     return 0;
 }
 
 static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
-    (void)capture_metadata;
     (void)color_conversion;
     gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
-    void *texture = NULL;
+    ID3D11Texture2D *raw_tex = NULL;
 
     if (priv->using_wgc && priv->wgc) {
-        texture = souris_wgc_session_acquire(priv->wgc);
-        if (!texture) {
+        raw_tex = (ID3D11Texture2D*)souris_wgc_session_acquire(priv->wgc);
+        if (!raw_tex) {
             return 1; /* No frame available yet */
         }
-        souris_wgc_texture_release(texture);
-        return 0;
     } else if (priv->dxgi) {
-        texture = souris_dxgi_session_acquire(priv->dxgi, 16);
-        if (!texture) {
+        raw_tex = (ID3D11Texture2D*)souris_dxgi_session_acquire(priv->dxgi, 16);
+        if (!raw_tex) {
             return 1; /* Timeout / no new frame */
         }
-        return 0;
+    } else {
+        return -1;
     }
-    return -1;
+
+    int base_w = priv->has_region ? priv->crop_w : priv->width;
+    int base_h = priv->has_region ? priv->crop_h : priv->height;
+    int dst_w = (capture_metadata && capture_metadata->recording_size.x > 0) ? capture_metadata->recording_size.x : base_w;
+    int dst_h = (capture_metadata && capture_metadata->recording_size.y > 0) ? capture_metadata->recording_size.y : base_h;
+
+    ID3D11Texture2D *src_for_scaler = raw_tex;
+    if (priv->has_region && priv->d3d_device && priv->d3d_context) {
+        D3D11_TEXTURE2D_DESC raw_desc;
+        raw_tex->GetDesc(&raw_desc);
+        if (!priv->crop_tex || priv->crop_fmt != raw_desc.Format) {
+            if (priv->crop_tex) {
+                priv->crop_tex->Release();
+                priv->crop_tex = NULL;
+            }
+            D3D11_TEXTURE2D_DESC cd = {};
+            cd.Width = (UINT)priv->crop_w;
+            cd.Height = (UINT)priv->crop_h;
+            cd.MipLevels = 1;
+            cd.ArraySize = 1;
+            cd.Format = raw_desc.Format;
+            cd.SampleDesc.Count = 1;
+            cd.SampleDesc.Quality = 0;
+            cd.Usage = D3D11_USAGE_DEFAULT;
+            cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(priv->d3d_device->CreateTexture2D(&cd, NULL, &priv->crop_tex))) {
+                priv->crop_fmt = raw_desc.Format;
+            }
+        }
+        if (priv->crop_tex) {
+            UINT rx = (UINT)(priv->crop_x < (int)raw_desc.Width ? priv->crop_x : 0);
+            UINT ry = (UINT)(priv->crop_y < (int)raw_desc.Height ? priv->crop_y : 0);
+            UINT rw = (UINT)priv->crop_w;
+            UINT rh = (UINT)priv->crop_h;
+            if (rx + rw > raw_desc.Width) rw = raw_desc.Width - rx;
+            if (ry + rh > raw_desc.Height) rh = raw_desc.Height - ry;
+            if (rw > 0 && rh > 0) {
+                D3D11_BOX src_box = { rx, ry, 0, rx + rw, ry + rh, 1 };
+                priv->d3d_context->CopySubresourceRegion(priv->crop_tex, 0, 0, 0, 0, raw_tex, 0, &src_box);
+                src_for_scaler = priv->crop_tex;
+            }
+        }
+    }
+
+    ID3D11Texture2D *out_tex = src_for_scaler;
+    if (priv->scaler) {
+        ID3D11Texture2D *scaled = souris_d3d11_scaler_process(
+            priv->scaler, src_for_scaler, dst_w, dst_h,
+            SOURIS_SCALER_AUTO, 0.0f, SOURIS_D3D11_OUTPUT_NV12);
+        if (scaled) {
+            out_tex = scaled;
+        }
+    }
+
+    gsr_video_encoder_d3d11_submit_texture(priv->d3d_device, priv->d3d_context, out_tex);
+
+    if (priv->using_wgc) {
+        souris_wgc_texture_release(raw_tex);
+    }
+    return 0;
 }
 
 static bool gsr_capture_win_should_stop(gsr_capture *cap, bool *err) {
@@ -108,8 +216,17 @@ static bool gsr_capture_win_should_stop(gsr_capture *cap, bool *err) {
 
 static void gsr_capture_win_destroy(gsr_capture *cap) {
     if (!cap) return;
+    gsr_video_encoder_d3d11_submit_texture(NULL, NULL, NULL);
     gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
     if (priv) {
+        if (priv->crop_tex) {
+            priv->crop_tex->Release();
+            priv->crop_tex = NULL;
+        }
+        if (priv->scaler) {
+            souris_d3d11_scaler_destroy(priv->scaler);
+            priv->scaler = NULL;
+        }
         if (priv->wgc) {
             souris_wgc_session_destroy(priv->wgc);
             priv->wgc = NULL;

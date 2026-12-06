@@ -21,7 +21,7 @@ namespace gsr {
     };
 
     struct Hotkey {
-        uint32_t key = 0;       // X11 keysym
+        uint32_t key = 0;       // Keysym
         uint32_t modifiers = 0; // HotkeyModifier
     };
 

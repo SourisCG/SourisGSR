@@ -12,11 +12,16 @@ export interface MonitorItem {
   id: string;
   title: string;
   kind: 'monitor' | 'window' | 'portal' | 'region' | 'focused';
+  width: number;
+  height: number;
+  x: number;
+  y: number;
 }
 
 export interface AudioDeviceItem {
   name: string;
   description: string;
+  isInput: boolean;
 }
 
 export interface ChannelVuLevels {
@@ -37,10 +42,17 @@ export interface AudioLevels {
 }
 
 export interface StartRecordingOptions {
-  sourceType: 'monitor' | 'window' | 'portal';
+  sourceType: 'monitor' | 'window' | 'portal' | 'region' | 'focused';
   sourceId?: string;
+  regionX?: number;
+  regionY?: number;
+  regionWidth?: number;
+  regionHeight?: number;
   outputPath: string;
   fps?: number;
+  codec?: 'auto' | 'h264' | 'hevc' | 'av1';
+  container?: 'mp4' | 'mkv' | 'mov' | string;
+  audioInputs?: string[];
   resolution?: '720p' | '900p' | '1080p' | '1440p' | 'native' | string;
   scaler?: 'auto' | 'lanczos' | 'bicubic' | 'area' | 'bilinear';
   casSharpness?: number; // 0..100
@@ -50,6 +62,17 @@ export interface StartRecordingOptions {
   separateAudioTracks?: boolean;
   audioLimiter?: boolean;
   micNoiseSuppression?: boolean;
+  replayStorage?: 'ram' | 'disk';
+  videoBitrate?: number;
+  videoQuality?: 'medium' | 'high' | 'very_high' | 'ultra';
+  audioCodec?: 'opus' | 'aac' | 'flac';
+  colorRange?: number;
+  bitrateMode?: 'auto' | 'cbr' | 'vbr' | 'qp';
+  framerateMode?: 'auto' | 'cfr' | 'vfr' | 'content';
+  tune?: 'auto' | 'quality' | 'performance';
+  pixelFormat?: 'auto' | 'yuv420' | 'yuv444';
+  portalTokenPath?: string;
+  restorePortal?: boolean;
   recordCursor?: boolean;
   replaySeconds?: number;
 }
@@ -72,6 +95,30 @@ export async function startRecording(opts: StartRecordingOptions): Promise<void>
 
 export async function stopRecording(): Promise<void> {
   return await invoke('plugin:souris-gsr|stop_recording');
+}
+
+export async function pauseRecording(): Promise<void> {
+  return await invoke('plugin:souris-gsr|pause_recording');
+}
+
+export async function resumeRecording(): Promise<void> {
+  return await invoke('plugin:souris-gsr|resume_recording');
+}
+
+export async function startReplayRecording(): Promise<void> {
+  return await invoke('plugin:souris-gsr|start_replay_recording');
+}
+
+export async function stopReplayRecording(): Promise<void> {
+  return await invoke('plugin:souris-gsr|stop_replay_recording');
+}
+
+export async function toggleReplayRecording(): Promise<void> {
+  return await invoke('plugin:souris-gsr|toggle_replay_recording');
+}
+
+export async function queryInfo(): Promise<string> {
+  return await invoke('plugin:souris-gsr|query_info');
 }
 
 export async function saveReplay(savePath?: string): Promise<string> {

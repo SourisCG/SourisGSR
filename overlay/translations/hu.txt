@@ -36,6 +36,7 @@ Started recording %s=Felvétel elindítva: %s
 Saved a %s recording of %s to "%s"=%s hosszú felvétel mentve erről: %s ide: "%s"
 Saved a %s recording of %s=%s hosszú felvétel mentve erről: %s
 Failed to start/save recording=Nem sikerült elindítani vagy menteni a felvételt
+Recording settings have been modified. You may need to restart recording to apply the changes.=A felvétel beállításai módosultak. Lehet, hogy újra kell indítanod a felvételt a változtatások alkalmazásához.
 
 # Notifications - Replay
 Replay stopped=A visszajátszás leállt
@@ -57,6 +58,9 @@ Streaming settings have been modified. You may need to restart streaming to appl
 Saved a screenshot of %s to "%s"=Képernyőkép mentve (%s) ide: "%s"
 Saved a screenshot of %s=Képernyőkép mentve (%s)
 Failed to take a screenshot=Nem sikerült a képernyőkép elkészítése
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=A portál kiválasztása visszaállítva. A portál a következő használatkor megkérdezi, mit szeretne rögzíteni.
 
 # Error messages
 Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=A GPU Screen Recorder UI már fut. Nyomd meg a(z) %s billentyűt a felület megnyitásához.
@@ -112,7 +116,7 @@ GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install 
 Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=A Wayland nem támogatja megfelelően a GPU Screen Recordert. Használj X11-et, ha problémát észlelsz.
 
 # CPU encoding warning
-Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers.=A rendszereden csak CPU-kódolás érhető el. Vagy a rendszered nem támogatja a GPU-kódolást, vagy nincsenek telepítve a megfelelő videokódoló illesztőprogramok.
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=A rendszereden csak CPU-kódolás érhető el. Vagy a rendszered nem támogatja a GPU-kódolást, vagy nincsenek telepítve a megfelelő videokódoló illesztőprogramok. Ha ennek a szoftvernek a flatpak verzióját használod NVIDIA-val, próbáld meg futtatni a „flatpak update” parancsot, majd indítsd újra a számítógépet.
 
 # Hotkey conflicts
 Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=Egyes billentyűzet-átkötő programok ütköznek a GPU Screen Recorderrel.\nA billentyűzet lefoglalása megszűnt, a gyorsbillentyűket mostantól az alkalmazások fogják megkapni.
@@ -137,6 +141,7 @@ portal=Asztali portál
 
 # Global Settings Page UI elements
 Accent color=Kiemelőszín
+Use rounded corners=Lekerekített sarkok használata
 Red=Piros
 Green=Zöld
 Blue=Kék
@@ -170,10 +175,13 @@ Clear hotkeys=Gyorsbillentyűk törlése
 Reset hotkeys to default=Gyorsbillentyűk visszaállítása alapértelmezettre
 
 Enable controller hotkeys?=Kontrolleres gyorsbillentyűk engedélyezése?
-Press=Nyomd meg
-and=és
+Controller button icons=Kontroller gombikonjai
+Generic=Általános
+Press=Megnyomás
+Hold=Nyomva tartás
 
 Notification speed:=Értesítések sebessége:
+Slow=Lassú
 Normal=Normál
 Fast=Gyors
 
@@ -203,7 +211,11 @@ GPU vendor: %s=GPU-gyártó: %s
 
 # Hotkey configuration dialog
 Press a key combination to use for the hotkey: "%s"=Nyomj meg egy billentyűkombinációt a következőhöz: „%s”
-Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc to cancel or Backspace to remove the hotkey.=Az alfanumerikus billentyűk önmagukban nem használhatók gyorsbillentyűként, csak az alábbiakkal együtt: Alt, Ctrl, Shift vagy Super.\nNyomd meg az Esc-et a megszakításhoz vagy a Backspace-t a törléshez.
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=Az alfanumerikus billentyűk önmagukban nem használhatók gyorsbillentyűként, csak az alábbiakkal együtt: Alt, Ctrl, Shift vagy Super.\nNyomd meg az Esc-et vagy kattints a megszakításhoz, vagy nyomd meg a Backspace-t a törléshez.
+Press a controller button combination to use for the hotkey: "%s"=Nyomj meg egy kontrolleres gombkombinációt a következőhöz: „%s”
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=Használj egy gombot vagy két egyszerre lenyomott gombot. Csak a home, select, share és view gombok használhatók önmagukban.\nNyomd meg az Esc-et vagy kattints a megszakításhoz, vagy nyomd meg a Backspace-t a gyorsbillentyű törléséhez.
+This button can't be used alone, press it together with another button.=Ez a gomb önmagában nem használható, nyomd meg egy másik gombbal együtt.
+Failed to read controller input=Nem sikerült beolvasni a kontroller bemenetét
 
 # Hotkey action names (without colons - these appear in the dialog)
 Show/hide UI=Felület megjelenítése/elrejtése
@@ -222,17 +234,9 @@ Take a screenshot of a region=Képernyőkép készítése kijelölt területről
 Take a screenshot of a window=Képernyőkép készítése ablakról
 Take a screenshot with desktop portal=Képernyőkép készítése asztali portállal
 
-# Controller hotkey descriptions
-to show/hide the UI=a felület megjelenítéséhez/elrejtéséhez
-to take a screenshot=képernyőkép készítéséhez
-to save a replay=visszajátszás mentéséhez
-to start/stop recording=felvétel indításához/leállításához
-to turn replay on/off=visszajátszás be-/kikapcsolásához
-to save a 1 minute replay=1 perces visszajátszás mentéséhez
-to save a 10 minute replay=10 perces visszajátszás mentéséhez
-
 # Error message for duplicate hotkey
 The hotkey %s is already used for something else=A(z) %s gyorsbillentyű már használatban van más művelethez
+The hotkey conflicts with the hotkey for "%s"=A gyorsbillentyű ütközik a(z) „%s” gyorsbillentyűjével
 
 
 # Screenshot settings page
@@ -242,7 +246,6 @@ Image=Kép
 File info=Fájlinformációk
 General=Általános
 Screenshot indicator=Képernyőkép-jelző
-Script=Parancsfájl
 File=Fájl
 
 Back=Vissza
@@ -258,7 +261,7 @@ Screen=Képernyő
 
 Image resolution limit:=Képfelbontás korlát:
 Change image resolution=Képfelbontás módosítása
-Restore portal session=Portál munkamenet visszaállítása
+Reset selection=Kiválasztás visszaállítása
 
 Image quality:=Képminőség:
 Medium=Közepes
@@ -326,6 +329,7 @@ Custom...=Egyéni...
 
 Organize videos into folders:=Videók rendezése mappákba:
 Name the video file after the captured application:=Videofájl elnevezése a rögzített alkalmazás neve szerint:
+Command to run on the saved video:=A mentett videón futtatandó parancs:
 Yes, but only for videos of games=Igen, de csak játékokról készült videóknál
 
 Add audio track=Hangsáv hozzáadása
@@ -368,6 +372,7 @@ Sync to content (Only X11 or desktop portal capture)=Tartalomhoz igazítás (csa
 
 # Color range
 Color range:=Színtartomány:
+Compress colors?=Színek tömörítése?
 Limited=Korlátozott
 Full=Teljes
 
@@ -395,7 +400,7 @@ Audio track #%d=Hangsáv #%d
 Track title:=Sáv címe:
 Output device=Kimeneti eszköz
 Input device:   =Bemeneti eszköz:   
-Estimated video file size per minute (excluding audio): %.2fMB=Várható videófájl-méret percenként (hang nélkül): %.2fMB
+Estimated video file size per minute (excluding audio): %s=Várható videófájl-méret percenként (hang nélkül): %s
 
 # Replay settings
 Directory to save replays:=Visszajátszások mentési mappája:
@@ -412,7 +417,7 @@ Turn on replay when this program starts=Visszajátszás bekapcsolása a program 
 Only turn on replay if a power supply is connected=Csak akkor kapcsolja be a visszajátszást, ha a tápegység csatlakoztatva van
 Don't turn on replay automatically=Ne kapcsolja be automatikusan a visszajátszást
 Restart replay on save=Visszajátszás újraindítása mentéskor
-Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size.=Becsült maximális videófájl-méret %s: %.2fMB.\nA fájlméret módosításához változtasd meg a bitrátát vagy a visszajátszás hosszát.
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=Becsült maximális videófájl-méret %s: %s.\nA fájlméret módosításához változtasd meg a bitrátát vagy a visszajátszás hosszát.
 
 # Streaming settings
 Stream service:=Közvetítési szolgáltatás:
@@ -427,3 +432,70 @@ Stream key:=Közvetítési kulcs:
 Bearer token (optional):=Bearer token (opcionális):
 Streaming info=Közvetítési információk
 Streaming indicator=Közvetítés-jelző
+
+# System tray
+Show the UI=Felület megjelenítése
+Quit=Kilépés
+Show system tray icon=Ikon megjelenítése a rendszertálcán
+
+# Video editor
+No videos have been recorded yet=Még nem készült videofelvétel
+Video editor=Videószerkesztő
+Failed to play the video=Nem sikerült lejátszani a videót
+Insert section=Szakasz beszúrása
+Set start=Kezdet beállítása
+Set end=Vég beállítása
+Remove section=Szakasz eltávolítása
+Remove all sections=Összes szakasz eltávolítása
+Only play sections=Csak a szakaszok lejátszása
+Audio tracks=Hangsávok
+Merge audio tracks=Hangsávok egyesítése
+Precise cutting (slightly slower)=Pontos vágás (kicsit lassabb)
+Target file size (MiB)=Célfájlméret (MiB)
+Resolution=Felbontás
+(software)=(szoftveres)
+Source file size: %s=Forrásfájl mérete: %s
+Render=Renderelés
+Open folder=Mappa megnyitása
+Failed to open the folder=Nem sikerült megnyitni a mappát
+Render jobs=Renderelési feladatok
+Cancel all=Összes megszakítása
+No active render jobs=Nincs aktív renderelési feladat
+Source video: %s=Forrásvideó: %s
+Duration: %s=Időtartam: %s
+Video: fast cutting=Videó: gyors vágás
+Video: precise cutting=Videó: pontos vágás
+Video: re-encoding=Videó: újrakódolás
+%sMiB=%sMiB
+Audio tracks: %d=Hangsávok: %d
+Audio tracks: %d (merged)=Hangsávok: %d (egyesítve)
+File size: %s=Fájlméret: %s
+Delete video=Videó törlése
+Delete=Törlés
+Are you sure you want to delete this video? This can't be undone.=Biztosan törölni szeretnéd ezt a videót? Ez nem vonható vissza.
+Failed to delete the video=Nem sikerült törölni a videót
+Re-encode=Újrakódolás
+Enable re-encoding=Újrakódolás engedélyezése
+Source=Forrás
+Tonemap to SDR=Tónusleképezés SDR-re
+Compress colors (Y'UV 4:2:0)=Színek tömörítése (Y'UV 4:2:0)
+Preset:=Előbeállítás:
+Device to process the video with:=A videó feldolgozására használt eszköz:
+Auto=Automatikus
+CPU=CPU
+4chan (no audio)=4chan (hang nélkül)
+Save in the same directory as the video=Mentés a videóval azonos mappába
+Rendering the edited video, this might take some time=A szerkesztett videó renderelése folyamatban, ez eltarthat egy ideig
+Finished rendering the edited video=A szerkesztett videó renderelése befejeződött
+Failed to render the edited video=Nem sikerült renderelni a szerkesztett videót
+All=Összes
+Games=Játékok
+Other=Egyéb
+%d video=%d videó
+%d videos=%d videó
+No videos of games have been recorded yet=Még nem készült videofelvétel játékokról
+No videos outside of games have been recorded yet=Még nem készült videofelvétel játékokon kívül
+See hotkeys:=Gyorsbillentyűk:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=Szóköz: A videó szüneteltetése vagy folytatása\nF: Teljes képernyő be/ki\nEscape: Kilépés a teljes képernyőből\n.: Szüneteltetés és egy képkocka előre\n,: Szüneteltetés és egy képkocka vissza\nJobb nyíl: Ugrás 5 másodperccel előre\nBal nyíl: Ugrás 5 másodperccel vissza\nInsert: Szakasz beszúrása a jelenlegi pozícióban, kettévágva azt a szakaszt, amelyben a pozíció van\nHome: Egy szakasz kezdetének beállítása a jelenlegi pozícióra\nEnd: Egy szakasz végének beállítása a jelenlegi pozícióra\nDelete: A jelenlegi pozícióban lévő szakasz eltávolítása\nJobb kattintás és húzás a lejátszási sávon: Szakasz létrehozása\nEgy szakasz szélének húzása bal kattintással: A szél áthelyezése
+Estimated size of the sections: %s=A szakaszok becsült mérete: %s
+Combined length of the sections: %s=A szakaszok együttes hossza: %s

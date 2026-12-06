@@ -3,12 +3,21 @@
 #include <mglpp/system/MemoryMappedFile.hpp>
 #include <mglpp/graphics/Color.hpp>
 #include <mglpp/graphics/Texture.hpp>
+#include <mglpp/graphics/Shader.hpp>
+#include "GlobalHotkeys/ControllerHotkeys.hpp"
 
+#include <memory>
 #include <string>
 
 namespace gsr {
     struct Config;
     struct GsrInfo;
+
+    struct RoundedCorners {
+        bool enabled = true;
+        float radius_scale = 0.014f;
+        std::unique_ptr<mgl::Shader> squircle_shader;
+    };
 
     struct Theme {
         Theme() = default;
@@ -27,6 +36,8 @@ namespace gsr {
         mgl::Texture settings_texture;
         mgl::Texture settings_small_texture;
         mgl::Texture settings_extra_small_texture;
+        mgl::Texture video_editor_texture;
+        mgl::Texture video_editor_small_texture;
         mgl::Texture folder_texture;
         mgl::Texture up_arrow_texture;
         mgl::Texture replay_button_texture;
@@ -39,6 +50,14 @@ namespace gsr {
         mgl::Texture play_texture;
         mgl::Texture stop_texture;
         mgl::Texture pause_texture;
+        mgl::Texture fullscreen_texture;
+        mgl::Texture fullscreen_exit_texture;
+        mgl::Texture volume_texture;
+        mgl::Texture volume_muted_texture;
+        mgl::Texture record_icon_texture;
+        mgl::Texture replay_icon_texture;
+        mgl::Texture stream_icon_texture;
+        mgl::Texture video_editor_icon_texture;
         mgl::Texture save_texture;
         mgl::Texture screenshot_texture;
         mgl::Texture trash_texture;
@@ -48,14 +67,12 @@ namespace gsr {
         mgl::Texture info_texture;
         mgl::Texture question_mark_texture;
 
-        mgl::Texture ps4_home_texture;
-        mgl::Texture ps4_options_texture;
-        mgl::Texture ps4_dpad_up_texture;
-        mgl::Texture ps4_dpad_down_texture;
-        mgl::Texture ps4_dpad_left_texture;
-        mgl::Texture ps4_dpad_right_texture;
-        mgl::Texture ps4_cross_texture;
-        mgl::Texture ps4_triangle_texture;
+        // Indexed by ControllerButton
+        mgl::Texture playstation_button_textures[(int)ControllerButton::COUNT];
+        mgl::Texture xbox_button_textures[(int)ControllerButton::COUNT];
+        mgl::Texture generic_button_textures[(int)ControllerButton::COUNT];
+
+        RoundedCorners rounded_corners;
 
         double double_click_timeout_seconds = 0.4;
 
@@ -63,9 +80,18 @@ namespace gsr {
         bool set_window_size(mgl::vec2i window_size);
     };
 
-    bool init_theme(const std::string &resources_path);
+    enum class ControllerButtonIcons {
+        XBOX,
+        PLAYSTATION,
+        GENERIC
+    };
+
+    ControllerButtonIcons controller_button_icons_from_string(const std::string &str);
+
+    bool init_theme(const Config &config, const std::string &resources_path);
     void deinit_theme();
     Theme& get_theme();
+    mgl::Texture* get_controller_button_texture(ControllerButton button, ControllerButtonIcons icons);
 
     struct ColorTheme {
         mgl::Color tint_color = mgl::Color(118, 185, 0);

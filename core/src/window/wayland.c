@@ -636,7 +636,6 @@ gsr_window* gsr_window_wayland_create(void) {
     *window = (gsr_window) {
         .destroy = gsr_window_wayland_destroy,
         .process_event = gsr_window_wayland_process_event,
-        .get_event_data = NULL,
         .get_display_server = gsr_wayland_get_display_server,
         .get_display = gsr_window_wayland_get_display,
         .get_window = gsr_window_wayland_get_window,

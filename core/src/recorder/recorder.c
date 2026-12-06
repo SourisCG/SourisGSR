@@ -12,8 +12,6 @@
 #include "../../include/encoder/video/video.h"
 #include "../../include/window/window.h"
 #include "../../include/color_conversion.h"
-#include "../../include/damage.h"
-#include "../../include/cursor.h"
 #include "../../include/plugins.h"
 #include "../../include/utils.h"
 #include "../../include/ffmpeg_utils.h"
@@ -32,8 +30,6 @@
 #include <libavutil/time.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavformat/avformat.h>
-
-#include <X11/Xlib.h>
 
 #define GSR_VIDEO_STREAM_INDEX 0
 
@@ -108,8 +104,6 @@ struct gsr_recorder {
     bool should_stop_error;
     bool force_iframe_frame;
     int audio_max_frame_size;
-    bool use_damage_tracking;
-    gsr_damage damage;
     const char **plugin_filepaths;
     int num_plugin_filepaths;
 #ifdef GSR_APP_AUDIO
@@ -233,7 +227,7 @@ static int recorder_setup_video_encoder(gsr_recorder *self) {
         return select_video_codec_result;
     }
 
-    const enum AVPixelFormat video_pix_fmt = get_pixel_format(self->settings.video_codec, self->egl->gpu_info.vendor, self->settings.video_encoder == GSR_VIDEO_ENCODER_HW_CPU);
+    const enum AVPixelFormat video_pix_fmt = get_pixel_format(self->settings.video_codec, self->egl->gpu_info.vendor, self->settings.pixel_format, self->settings.video_encoder == GSR_VIDEO_ENCODER_HW_CPU);
     self->video_codec_context = create_video_codec_context(video_pix_fmt, video_codec_f, self->egl, &self->settings, self->video_size.x, self->video_size.y);
     if(!self->settings.is_replaying)
         self->video_stream = create_stream(self->av_format_context, self->video_codec_context);
@@ -277,6 +271,7 @@ static int recorder_setup_video_encoder(gsr_recorder *self) {
     gsr_color_conversion_params color_conversion_params;
     memset(&color_conversion_params, 0, sizeof(color_conversion_params));
     color_conversion_params.color_range = self->settings.color_range;
+    color_conversion_params.yuv_matrix = self->video_codec_context->colorspace == AVCOL_SPC_BT2020_NCL ? GSR_YUV_MATRIX_BT2020 : GSR_YUV_MATRIX_BT709;
     color_conversion_params.egl = self->egl;
     color_conversion_params.load_external_image_shader = gsr_video_sources_uses_external_image(self->video_sources);
     color_conversion_params.scaler_mode = (int)self->settings.scaler_mode;
@@ -420,6 +415,7 @@ static int recorder_open_output(gsr_recorder *self) {
     }
 
     if(!self->settings.is_replaying) {
+        add_video_encoding_metadata(self->av_format_context, self->video_codec_context, &self->settings);
         if(!av_write_header(self->av_format_context, &self->settings))
             return GSR_ERROR_GENERIC;
     }
@@ -490,28 +486,16 @@ gsr_recorder* gsr_recorder_create(const gsr_recorder_params *params, const gsr_r
 
 static void recorder_process_events(gsr_recorder *self) {
     while(gsr_window_process_event(self->window)) {
-        if(self->capture_deps->x11_cursor_display && self->settings.record_cursor)
-            gsr_cursor_on_event(&self->capture_deps->x11_cursor, gsr_window_get_event_data(self->window));
-
-        gsr_damage_on_event(&self->damage, gsr_window_get_event_data(self->window));
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
             gsr_video_source *video_source = &self->video_sources->items[video_source_index];
             gsr_capture_on_event(video_source->capture, self->egl);
         }
     }
-
-    if(self->capture_deps->x11_cursor_display && self->settings.record_cursor)
-        gsr_cursor_tick(&self->capture_deps->x11_cursor, DefaultRootWindow(self->capture_deps->x11_cursor_display));
 }
 
 static bool recorder_tick_video_sources(gsr_recorder *self) {
-    gsr_damage_tick(&self->damage);
-
     self->should_stop_error = false;
     bool damaged = false;
-
-    if(self->use_damage_tracking)
-        damaged = gsr_damage_is_damaged(&self->damage);
 
     for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
         gsr_video_source *video_source = &self->video_sources->items[video_source_index];
@@ -522,22 +506,9 @@ static bool recorder_tick_video_sources(gsr_recorder *self) {
             break;
         }
 
-        if(video_source->capture_source->type == GSR_CAPTURE_SOURCE_TYPE_FOCUSED_WINDOW) {
-            assert(video_source->capture->get_window_id);
-            const Window damage_target_window = video_source->capture->get_window_id(video_source->capture);
-
-            if((int64_t)damage_target_window != video_source->capture_source->window_id) {
-                gsr_damage_stop_tracking_window(&self->damage, video_source->capture_source->window_id);
-                if(damage_target_window != 0)
-                    gsr_damage_start_tracking_window(&self->damage, damage_target_window);
-            }
-
-            video_source->capture_source->window_id = damage_target_window;
-        }
-
         if(video_source->capture->is_damaged)
             damaged |= video_source->capture->is_damaged(video_source->capture);
-        else if(!self->use_damage_tracking)
+        else
             damaged = true;
     }
 
@@ -614,10 +585,8 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
     const int64_t num_missed_frames = expected_frames - self->video_pts_counter;
 
     if(damaged && num_missed_frames >= 1 && !self->paused) {
-        // TODO: Dont do this if no damage?
-        self->egl->glClear(0);
+        gsr_video_encoder_prepare_frame(self->video_encoder, self->video_frame, &self->color_conversion);
 
-        gsr_damage_clear(&self->damage);
         gsr_plugins_clear_damage(&self->plugins);
         gsr_capture_deps_cleanup_kms_fds(self->capture_deps);
 
@@ -670,7 +639,7 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
         }
 
         gsr_egl_swap_buffers(self->egl);
-        gsr_video_encoder_copy_textures_to_frame(self->video_encoder, self->video_frame, self->output_color_conversion);
+        gsr_video_encoder_copy_textures_to_frame(self->video_encoder, self->video_frame, &self->color_conversion);
 
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
             gsr_video_source *video_source = &self->video_sources->items[video_source_index];
@@ -910,30 +879,8 @@ int gsr_recorder_run(gsr_recorder *self) {
     self->hdr_metadata_set = false;
     self->hdr = video_codec_is_hdr(self->settings.video_codec);
 
-    memset(&self->damage, 0, sizeof(self->damage));
-    if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONTENT && gsr_capture_sources_has_damage_tracked_target(self->capture_sources)) {
-        if(gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_X11) {
-            gsr_damage_init(&self->damage, self->egl, &self->capture_deps->x11_cursor, self->settings.record_cursor);
-            self->use_damage_tracking = true;
-
-            for(size_t i = 0; i < self->capture_sources->num_items; ++i) {
-                const gsr_capture_source *capture_source = &self->capture_sources->items[i];
-                switch(capture_source->type) {
-                    case GSR_CAPTURE_SOURCE_TYPE_WINDOW:
-                        gsr_damage_start_tracking_window(&self->damage, capture_source->window_id);
-                        break;
-                    case GSR_CAPTURE_SOURCE_TYPE_MONITOR:
-                    case GSR_CAPTURE_SOURCE_TYPE_REGION:
-                        // TODO: When capturing a region only track damage in that region
-                        gsr_damage_start_tracking_monitor(&self->damage, capture_source->name);
-                        break;
-                    default:
-                        break;
-                }
-            }
-        } else if(gsr_capture_sources_has_monitor_or_region(self->capture_sources)) {
-            gsr_log(GSR_LOG_LEVEL_WARNING, "\"-fm content\" has no effect on Wayland when recording a monitor. Either record a monitor on X11 or capture with desktop portal instead (-w portal)");
-        }
+    if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONTENT && gsr_capture_sources_has_monitor_or_region(self->capture_sources)) {
+        gsr_log(GSR_LOG_LEVEL_WARNING, "\"-fm content\" has no effect on Wayland when recording a monitor. Capture with desktop portal instead (-w portal)");
     }
 
     while(atomic_load(&self->running)) {
@@ -962,8 +909,8 @@ static void gsr_recorder_stop_recording(gsr_recorder *self) {
     bool final_replay_save_result = false;
     const char *final_replay_save_output_filepath = NULL;
     if(gsr_replay_save_join(&self->replay_save, &final_replay_save_result, &final_replay_save_output_filepath)) {
-        if(final_replay_save_output_filepath[0] != '\0' && self->callbacks.replay_saved)
-            self->callbacks.replay_saved(final_replay_save_output_filepath, self->callbacks.userdata);
+        if(self->callbacks.replay_saved)
+            self->callbacks.replay_saved(final_replay_save_output_filepath[0] == '\0' || !final_replay_save_result ? NULL : final_replay_save_output_filepath, self->callbacks.userdata);
     }
 
     gsr_plugins_deinit(&self->plugins);
@@ -1004,9 +951,6 @@ void gsr_recorder_destroy(gsr_recorder *self, bool exiting) {
 
     gsr_audio_capture_deinit(&self->audio_capture);
     gsr_plugins_deinit(&self->plugins);
-
-    if(self->use_damage_tracking)
-        gsr_damage_deinit(&self->damage);
 
     if(self->color_conversion_initialized)
         gsr_color_conversion_deinit(&self->color_conversion);

@@ -66,7 +66,7 @@ souris_scaler_mode_t souris_scaler_resolve_mode(souris_scaler_mode_t requested,
     const float ratio_y = (float)src_h / (float)dst_h;
     const float max_ratio = ratio_x > ratio_y ? ratio_x : ratio_y;
 
-    if(max_ratio > 2.05f)
+    if(max_ratio > 2.01f)
         return SOURIS_SCALER_AREA;
     return SOURIS_SCALER_LANCZOS;
 }
@@ -270,7 +270,7 @@ static inline uint8_t clamp_u8_float(float v) {
 }
 
 static void apply_cas_rgba_inplace(uint8_t *rgba, int w, int h, int stride, float sharpness) {
-    if(!rgba || w < 3 || h < 3 || sharpness <= 0.001f)
+    if(!rgba || w < 3 || h < 3 || sharpness <= 0.0f)
         return;
     if(sharpness > 1.0f)
         sharpness = 1.0f;
@@ -281,8 +281,8 @@ static void apply_cas_rgba_inplace(uint8_t *rgba, int w, int h, int stride, floa
     memcpy(copy, rgba, (size_t)stride * (size_t)h);
 
     /* AMD FidelityFX Contrast Adaptive Sharpening (CAS) lobe:
-       peak weight in [-0.125, -0.2] scaled by sharpness */
-    const float peak = -0.125f - 0.075f * sharpness;
+       smoothly ramps from 0.0 to -0.20 */
+    const float peak = -0.20f * sharpness;
 
     for(int y = 1; y < h - 1; ++y) {
         const uint8_t *row_p = copy + (size_t)(y - 1) * (size_t)stride;
@@ -337,8 +337,6 @@ void souris_scaler_scale_rgba_cpu(const uint8_t *src_rgba, int src_w, int src_h,
                    src_rgba + (size_t)y * (size_t)src_stride,
                    (size_t)dst_w * 4);
         }
-        if(cas_sharpness > 0.001f)
-            apply_cas_rgba_inplace(dst_rgba, dst_w, dst_h, dst_stride, cas_sharpness);
         return;
     }
 
@@ -554,7 +552,7 @@ static const char SOURIS_HLSL_SCALER_SOURCE[] =
 "    return sum / max(wsum, 1e-5);\n"
 "}\n"
 "float4 ApplyCAS(float2 uv, float3 center) {\n"
-"    if (cas_sharpness <= 0.001) return float4(center, 1.0);\n"
+"    if (cas_sharpness <= 0.0) return float4(center, 1.0);\n"
 "    float2 step_uv = 1.0 / dst_size;\n"
 "    float3 b = SrcTex.SampleLevel(LinearSampler, uv + float2(0, -step_uv.y), 0).rgb;\n"
 "    float3 d = SrcTex.SampleLevel(LinearSampler, uv + float2(-step_uv.x, 0), 0).rgb;\n"
@@ -563,7 +561,7 @@ static const char SOURIS_HLSL_SCALER_SOURCE[] =
 "    float3 mn = min(center, min(min(b, d), min(f, h)));\n"
 "    float3 mx = max(center, max(max(b, d), max(f, h)));\n"
 "    float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));\n"
-"    float3 w = amp * (-0.125 - 0.075 * saturate(cas_sharpness));\n"
+"    float3 w = amp * (-0.20 * saturate(cas_sharpness));\n"
 "    float3 res = saturate((w * (b + d + f + h) + center) / (4.0 * w + 1.0));\n"
 "    return float4(res, 1.0);\n"
 "}\n";

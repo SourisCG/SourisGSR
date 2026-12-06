@@ -3,7 +3,6 @@
 #include "../../include/Utils.hpp"
 #include "../../include/Theme.hpp"
 
-#include <mglpp/graphics/Rectangle.hpp>
 #include <mglpp/graphics/Sprite.hpp>
 #include <mglpp/window/Window.hpp>
 #include <mglpp/window/Event.hpp>
@@ -17,10 +16,6 @@
 #include <algorithm>
 
 namespace gsr {
-    static const float current_directory_padding_top_scale = 0.004629f;
-    static const float current_directory_padding_bottom_scale = 0.004629f;
-    static const float current_directory_padding_left_scale = 0.004629f;
-    static const float current_directory_padding_right_scale = 0.004629f;
     static const float spacing_between_current_directory_and_content = 0.015f;
     static const int num_columns = 5;
     static const float content_padding_top_scale = 0.03f;
@@ -30,7 +25,6 @@ namespace gsr {
     static const float content_margin_left_scale = 0.005f;
     static const float content_margin_right_scale = 0.005f;
     static const float folder_text_spacing_scale = 0.005f;
-    static const float up_button_spacing_scale = 0.01f;
 
     FileChooserBody::FileChooserBody(FileChooser *file_chooser, mgl::vec2f size) :
         file_chooser(file_chooser), size(size), inner_size(size) {}
@@ -91,10 +85,7 @@ namespace gsr {
             const mgl::vec2f item_pos = folder_pos - mgl::vec2f(content_padding_left, content_padding_top);
             const mgl::vec2f item_size = folder_sprite.get_size() + mgl::vec2f(content_padding_left + content_padding_right, content_padding_top + content_padding_bottom);
             if(i == selected_item) {
-                mgl::Rectangle selected_item_background(item_size.floor());
-                selected_item_background.set_position(item_pos.floor());
-                selected_item_background.set_color(get_color_theme().tint_color);
-                window.draw(selected_item_background);
+                draw_rectangle(window, item_pos, item_size, get_color_theme().tint_color);
             }
 
             if(!has_parent_with_selected_child_widget() && mouse_over_item == -1 &&
@@ -196,10 +187,14 @@ namespace gsr {
 
     FileChooser::FileChooser(std::string_view start_directory, mgl::vec2f size) :
         size(size),
-        current_directory_text(start_directory, get_theme().body_font_desc.c_str()),
-        up_arrow_sprite(&get_theme().up_arrow_texture),
+        navigation_bar(start_directory, size.x),
         scrollable_page(size)
     {
+        navigation_bar.parent_widget = this;
+        navigation_bar.on_navigate_up = [this]() {
+            open_parent_directory();
+        };
+
         auto file_chooser_body = std::make_unique<FileChooserBody>(this, size);
         file_chooser_body_ptr = file_chooser_body.get();
         scrollable_page.add_widget(std::move(file_chooser_body));
@@ -210,12 +205,8 @@ namespace gsr {
         if(!visible)
             return true;
 
-        if(event.type == mgl::Event::MouseButtonPressed && event.mouse_button.button == mgl::Mouse::Left) {
-            if(mgl::FloatRect(up_arrow_sprite.get_position(), up_arrow_sprite.get_size()).contains(mgl::vec2f(event.mouse_button.x, event.mouse_button.y))) {
-                open_parent_directory();
-                return false;
-            }
-        }
+        if(!navigation_bar.on_event(event, window, position + offset))
+            return false;
 
         return scrollable_page.on_event(event, window, offset);
     }
@@ -226,49 +217,17 @@ namespace gsr {
 
         const mgl::vec2f draw_pos_start = position + offset;
         mgl::vec2f draw_pos = draw_pos_start;
-        const mgl::vec2f current_directory_padding(
-            current_directory_padding_left_scale * get_theme().window_height + current_directory_padding_right_scale * get_theme().window_height,
-            current_directory_padding_top_scale * get_theme().window_height + current_directory_padding_bottom_scale * get_theme().window_height
-        );
-
-        const float current_directory_background_height = (int)(current_directory_text.get_bounds().size.y + current_directory_padding.y);
-
-        draw_pos += mgl::vec2f(0.0f, current_directory_background_height + spacing_between_current_directory_and_content * get_theme().window_height);
+        draw_pos += mgl::vec2f(0.0f, navigation_bar.get_size().y + spacing_between_current_directory_and_content * get_theme().window_height);
         const mgl::vec2f body_size = mgl::vec2f(size.x, size.y - (draw_pos.y - draw_pos_start.y)).floor();
         scrollable_page.set_size(body_size);
         file_chooser_body_ptr->set_size(scrollable_page.get_inner_size());
 
-        mgl::Rectangle content_background(scrollable_page.get_inner_size().floor());
-        content_background.set_position(draw_pos.floor());
-        content_background.set_color(mgl::Color(0, 0, 0, 120));
-        window.draw(content_background);
+        draw_rectangle(window, draw_pos, scrollable_page.get_inner_size(), mgl::Color(0, 0, 0, 120));
 
-        draw_navigation(window, draw_pos_start);
+        navigation_bar.set_width(file_chooser_body_ptr->get_size().x);
+        navigation_bar.draw(window, draw_pos_start);
 
         scrollable_page.draw(window, draw_pos.floor());
-    }
-
-    void FileChooser::draw_navigation(mgl::Window &window, mgl::vec2f draw_pos) {
-        const mgl::vec2f current_directory_padding(
-            current_directory_padding_left_scale * get_theme().window_height + current_directory_padding_right_scale * get_theme().window_height,
-            current_directory_padding_top_scale * get_theme().window_height + current_directory_padding_bottom_scale * get_theme().window_height
-        );
-        mgl::vec2f current_directory_background_size = mgl::vec2f(size.x, current_directory_text.get_bounds().size.y + current_directory_padding.y).floor();
-        up_arrow_sprite.set_height((int)(current_directory_background_size.y * 0.8f));
-        up_arrow_sprite.set_position((draw_pos + mgl::vec2f(file_chooser_body_ptr->get_size().x - up_arrow_sprite.get_size().x, current_directory_background_size.y * 0.5f - up_arrow_sprite.get_size().y * 0.5f)).floor());
-        const bool mouse_inside_up_arrow = mgl::FloatRect(up_arrow_sprite.get_position(), up_arrow_sprite.get_size()).contains(window.get_mouse_position().to_vec2f()) && !has_parent_with_selected_child_widget();
-        up_arrow_sprite.set_color(mouse_inside_up_arrow ? get_color_theme().tint_color : mgl::Color(255, 255, 255));
-        window.draw(up_arrow_sprite);
-
-        current_directory_background_size.x = file_chooser_body_ptr->get_size().x - up_arrow_sprite.get_size().x - up_button_spacing_scale * get_theme().window_height;
-        mgl::Rectangle current_directory_background(current_directory_background_size.floor());
-        current_directory_background.set_color(mgl::Color(0, 0, 0, 120));
-        current_directory_background.set_position(draw_pos.floor());
-        window.draw(current_directory_background);
-
-        current_directory_text.set_color(get_color_theme().text_color);
-        current_directory_text.set_position((draw_pos + mgl::vec2f(current_directory_padding.x, current_directory_background_size.y * 0.5f - current_directory_text.get_bounds().size.y * 0.5f)).floor());
-        window.draw(current_directory_text);
     }
 
     mgl::vec2f FileChooser::get_size() {
@@ -279,14 +238,14 @@ namespace gsr {
     }
 
     void FileChooser::set_current_directory(std::string_view directory) {
-        current_directory_text.set_string(directory);
+        navigation_bar.set_text(directory);
         file_chooser_body_ptr->set_current_directory(directory);
         scrollable_page.reset_scroll();
     }
 
     void FileChooser::open_subdirectory(std::string_view name) {
         char filepath[PATH_MAX];
-        const std::string_view current_dir = current_directory_text.get_string();
+        const std::string_view current_dir = navigation_bar.get_text();
         if(current_dir == "/") {
             snprintf(filepath, sizeof(filepath), "/%.*s", (int)name.size(), name.data());
         } else {
@@ -296,10 +255,10 @@ namespace gsr {
     }
 
     void FileChooser::open_parent_directory() {
-        set_current_directory(get_parent_directory(current_directory_text.get_string()).c_str());
+        set_current_directory(get_parent_directory(navigation_bar.get_text()).c_str());
     }
 
     std::string_view FileChooser::get_current_directory() const {
-        return current_directory_text.get_string();
+        return navigation_bar.get_text();
     }
 }

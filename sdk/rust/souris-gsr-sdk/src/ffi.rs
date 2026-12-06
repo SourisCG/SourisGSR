@@ -142,7 +142,6 @@ pub struct RawRecorder {
     _opaque: [u8; 0],
 }
 
-#[link(name = "souris_gsr")]
 unsafe extern "C" {
     pub fn sgsr_version() -> *const c_char;
     pub fn sgsr_api_version() -> c_int;
@@ -207,8 +206,20 @@ pub fn list_audio_devices() -> Result<Vec<(String, String, bool)>, RawError> {
     Ok(out)
 }
 
-/// (id, title, kind) for the generic video sources.
-pub fn list_video_sources() -> Result<Vec<(String, String, RawSourceKind)>, RawError> {
+/// Full raw video source metadata returned by `list_video_sources_detailed()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoSourceInfo {
+    pub id: String,
+    pub title: String,
+    pub kind: RawSourceKind,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Full metadata for generic video sources (including title and geometry).
+pub fn list_video_sources_detailed() -> Result<Vec<VideoSourceInfo>, RawError> {
     let mut ptr: *mut RawSource = std::ptr::null_mut();
     let mut n: usize = 0;
     let rc = unsafe { sgsr_enumerate_video_sources(&mut ptr, &mut n) };
@@ -218,10 +229,26 @@ pub fn list_video_sources() -> Result<Vec<(String, String, RawSourceKind)>, RawE
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let s = unsafe { &*ptr.add(i) };
-        out.push((fixed_to_string(&s.id), fixed_to_string(&s.title), s.kind));
+        out.push(VideoSourceInfo {
+            id: fixed_to_string(&s.id),
+            title: fixed_to_string(&s.title),
+            kind: s.kind,
+            width: s.width as i32,
+            height: s.height as i32,
+            x: s.x as i32,
+            y: s.y as i32,
+        });
     }
     unsafe { sgsr_free_video_sources(ptr) };
     Ok(out)
+}
+
+/// (id, title, kind) for the generic video sources.
+pub fn list_video_sources() -> Result<Vec<(String, String, RawSourceKind)>, RawError> {
+    Ok(list_video_sources_detailed()?
+        .into_iter()
+        .map(|s| (s.id, s.title, s.kind))
+        .collect())
 }
 
 /// (id, title, width, height) for individual windows.

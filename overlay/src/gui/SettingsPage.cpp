@@ -4,6 +4,8 @@
 #include "../../include/gui/PageStack.hpp"
 #include "../../include/gui/FileChooser.hpp"
 #include "../../include/gui/Slider.hpp"
+#include "../../include/gui/DirectoryButton.hpp"
+#include "../../include/gui/ScrollablePage.hpp"
 #include "../../include/gui/Subsection.hpp"
 #include "../../include/gui/LineSeparator.hpp"
 #include "../../include/gui/CustomRendererWidget.hpp"
@@ -399,19 +401,18 @@ namespace gsr {
         return video_resolution_list;
     }
 
-    std::unique_ptr<CheckBox> SettingsPage::create_restore_portal_session_checkbox() {
-        auto restore_portal_session_checkbox = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Restore portal session"));
-        restore_portal_session_checkbox->set_checked(true);
-        restore_portal_session_checkbox_ptr = restore_portal_session_checkbox.get();
-        return restore_portal_session_checkbox;
-    }
+    std::unique_ptr<List> SettingsPage::create_reset_portal_selection_section() {
+        auto reset_selection_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Reset selection"), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        reset_selection_button->on_click = [this] {
+            if(on_reset_portal_selection)
+                on_reset_portal_selection();
+        };
 
-    std::unique_ptr<List> SettingsPage::create_restore_portal_session_section() {
-        auto restore_portal_session_list = std::make_unique<List>(List::Orientation::VERTICAL);
-        restore_portal_session_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), " ", get_color_theme().text_color));
-        restore_portal_session_list->add_widget(create_restore_portal_session_checkbox());
-        restore_portal_session_list_ptr = restore_portal_session_list.get();
-        return restore_portal_session_list;
+        auto reset_portal_selection_list = std::make_unique<List>(List::Orientation::VERTICAL);
+        reset_portal_selection_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), " ", get_color_theme().text_color));
+        reset_portal_selection_list->add_widget(std::move(reset_selection_button));
+        reset_portal_selection_list_ptr = reset_portal_selection_list.get();
+        return reset_portal_selection_list;
     }
 
     std::unique_ptr<Widget> SettingsPage::create_change_video_resolution_section() {
@@ -1211,11 +1212,28 @@ namespace gsr {
         return color_range_list;
     }
 
+    std::unique_ptr<ComboBox> SettingsPage::create_color_compression_box() {
+        auto color_compression_box = std::make_unique<ComboBox>(get_theme().body_font_desc.c_str());
+        color_compression_box->add_item(std::string(TR("Yes")) + " (Y'UV 4:2:0)", "yuv420");
+        color_compression_box->add_item(std::string(TR("No")) + " (Y'UV 4:4:4)", "yuv444");
+        color_compression_box_ptr = color_compression_box.get();
+        return color_compression_box;
+    }
+
+    std::unique_ptr<List> SettingsPage::create_color_compression() {
+        auto color_compression_list = std::make_unique<List>(List::Orientation::VERTICAL);
+        color_compression_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Compress colors?"), get_color_theme().text_color));
+        color_compression_list->add_widget(create_color_compression_box());
+        color_compression_list_ptr = color_compression_list.get();
+        return color_compression_list;
+    }
+
     std::unique_ptr<List> SettingsPage::create_video_quality_section() {
         auto quality_list = std::make_unique<List>(List::Orientation::HORIZONTAL);
         quality_list->add_widget(create_video_quality_box());
         quality_list->add_widget(create_video_bitrate());
         quality_list->add_widget(create_color_range());
+        quality_list->add_widget(create_color_compression());
         return quality_list;
     }
 
@@ -1292,10 +1310,7 @@ namespace gsr {
         framerate_mode_box->add_item(TR("Auto (Recommended)"), "auto");
         framerate_mode_box->add_item(TR("Constant"), "cfr");
         framerate_mode_box->add_item(TR("Variable"), "vfr");
-        if(gsr_info->system_info.display_server == DisplayServer::X11)
-            framerate_mode_box->add_item(TR("Sync to content"), "content");
-        else
-            framerate_mode_box->add_item(TR("Sync to content (Only X11 or desktop portal capture)"), "content");
+        framerate_mode_box->add_item(TR("Sync to content (Desktop portal capture)"), "content");
         framerate_mode_box_ptr = framerate_mode_box.get();
         return framerate_mode_box;
     }
@@ -1394,6 +1409,8 @@ namespace gsr {
                 restore_portal_session_list_ptr->set_visible(portal_selected);
             if(portal_controls_row_ptr)
                 portal_controls_row_ptr->set_visible(portal_selected);
+            if(reset_portal_selection_list_ptr)
+                reset_portal_selection_list_ptr->set_visible(portal_selected);
             return true;
         };
 
@@ -1440,28 +1457,8 @@ namespace gsr {
     std::unique_ptr<List> SettingsPage::create_save_directory(const char *label) {
         auto save_directory_list = std::make_unique<List>(List::Orientation::VERTICAL);
         save_directory_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), label, get_color_theme().text_color));
-        auto save_directory_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), get_videos_dir().c_str(), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        auto save_directory_button = create_directory_button(page_stack, get_videos_dir(), TR("Settings"));
         save_directory_button_ptr = save_directory_button.get();
-        save_directory_button->on_click = [this]() {
-            auto select_directory_page = std::make_unique<GsrPage>(TR("File"), TR("Settings"));
-            select_directory_page->add_button(TR("Save"), "save", get_color_theme().tint_color);
-            select_directory_page->add_button(TR("Cancel"), "cancel", get_color_theme().page_bg_color);
-
-            auto file_chooser = std::make_unique<FileChooser>(save_directory_button_ptr->get_text(), select_directory_page->get_inner_size());
-            FileChooser *file_chooser_ptr = file_chooser.get();
-            select_directory_page->add_widget(std::move(file_chooser));
-
-            select_directory_page->on_click = [this, file_chooser_ptr](const std::string &id) {
-                if(id == "save") {
-                    save_directory_button_ptr->set_text(file_chooser_ptr->get_current_directory());
-                    page_stack->pop();
-                } else if(id == "cancel") {
-                    page_stack->pop();
-                }
-            };
-
-            page_stack->push(std::move(select_directory_page));
-        };
         save_directory_list->add_widget(std::move(save_directory_button));
         return save_directory_list;
     }
@@ -1595,7 +1592,7 @@ namespace gsr {
     }
 
     std::unique_ptr<Label> SettingsPage::create_estimated_replay_file_size() {
-        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video max file size in RAM: 57.60MB", get_color_theme().text_color);
+        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video max file size in RAM: 56.25MiB", get_color_theme().text_color);
         estimated_file_size_ptr = label.get();
         return label;
     }
@@ -1603,10 +1600,10 @@ namespace gsr {
     void SettingsPage::update_estimated_replay_file_size(std::string_view replay_storage_type) {
         const int64_t replay_time_seconds = sv_to_int<int64_t>(replay_time_entry_ptr->get_text());
         const int64_t video_bitrate_kbps = sv_to_int<int64_t>(video_bitrate_entry_ptr->get_text());
-        const double video_filesize_mb = ((double)replay_time_seconds * (double)video_bitrate_kbps) / 8192.0;
+        const double video_filesize_mib = bytes_to_mebibytes((double)replay_time_seconds * (double)video_bitrate_kbps * 1000.0 / 8.0);
 
         char buffer[256];
-        snprintf(buffer, sizeof(buffer), TR("Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size."), replay_storage_type == "ram" ? TR("in RAM") : TR("on disk"), video_filesize_mb);
+        snprintf(buffer, sizeof(buffer), TR("Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size."), replay_storage_type == "ram" ? TR("in RAM") : TR("on disk"), format_mebibytes(video_filesize_mib, 2).c_str());
         estimated_file_size_ptr->set_text(buffer);
     }
 
@@ -1626,10 +1623,12 @@ namespace gsr {
 
     void SettingsPage::view_changed(bool advanced_view) {
         color_range_list_ptr->set_visible(advanced_view);
+        color_compression_list_ptr->set_visible(advanced_view);
         audio_codec_ptr->set_visible(advanced_view);
         video_codec_ptr->set_visible(advanced_view);
         framerate_mode_list_ptr->set_visible(advanced_view);
         //vulkan_video_list_ptr->set_visible(advanced_view && supports_vulkan_video_encoding(gsr_info->supported_video_codecs));
+        general_subsection_ptr->set_visible(advanced_view);
         vulkan_video_list_ptr->set_visible(false);
         set_application_audio_options_visible(audio_track_section_list_ptr, advanced_view, *gsr_info);
         settings_scrollable_page_ptr->reset_scroll();
@@ -1734,6 +1733,7 @@ namespace gsr {
         auto general_list = std::make_unique<List>(List::Orientation::VERTICAL);
         List *general_list_ptr = general_list.get();
         auto general_subsection = std::make_unique<Subsection>(TR("General"), std::move(general_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
+        general_subsection_ptr = general_subsection.get();
 
         general_list_ptr->add_widget(create_replay_storage());
         general_list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, general_subsection->get_inner_size().x));
@@ -1743,6 +1743,7 @@ namespace gsr {
         general_list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, general_subsection->get_inner_size().x));
         general_list_ptr->add_widget(create_restart_replay_on_save());
         general_list_ptr->add_widget(create_low_power_mode());
+        general_list_ptr->add_widget(create_custom_script());
 
         settings_list_ptr->add_widget(std::move(general_subsection));
         settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("Replay indicator"), create_indicator(), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
@@ -1794,18 +1795,29 @@ namespace gsr {
         return list;
     }
 
+    std::unique_ptr<Widget> SettingsPage::create_custom_script() {
+        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
+        list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Command to run on the saved video:"), get_color_theme().text_color));
+
+        auto custom_script_entry = std::make_unique<Entry>(get_theme().body_font_desc.c_str(), "", (int)(2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str()) * 20));
+        custom_script_entry_ptr = custom_script_entry.get();
+        list->add_widget(std::move(custom_script_entry));
+
+        return list;
+    }
+
     std::unique_ptr<Label> SettingsPage::create_estimated_record_file_size() {
-        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video file size per minute (excluding audio): 345.60MB", get_color_theme().text_color);
+        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video file size per minute (excluding audio): 321.87MiB", get_color_theme().text_color);
         estimated_file_size_ptr = label.get();
         return label;
     }
 
     void SettingsPage::update_estimated_record_file_size() {
-        const int64_t video_bitrate_bps = sv_to_int<int64_t>(video_bitrate_entry_ptr->get_text()) * 1000LL / 8LL;
-        const double video_filesize_mb_per_minute = (60.0 * (double)video_bitrate_bps) / 1000.0 / 1000.0 * 1.024;
+        const int64_t video_bytes_per_second = sv_to_int<int64_t>(video_bitrate_entry_ptr->get_text()) * 1000LL / 8LL;
+        const double video_filesize_mib_per_minute = bytes_to_mebibytes(60.0 * (double)video_bytes_per_second);
 
         char buffer[512];
-        snprintf(buffer, sizeof(buffer), TR("Estimated video file size per minute (excluding audio): %.2fMB"), video_filesize_mb_per_minute);
+        snprintf(buffer, sizeof(buffer), TR("Estimated video file size per minute (excluding audio): %s"), format_mebibytes(video_filesize_mib_per_minute, 2).c_str());
         estimated_file_size_ptr->set_text(buffer);
     }
 
@@ -1822,12 +1834,14 @@ namespace gsr {
         auto general_list = std::make_unique<List>(List::Orientation::VERTICAL);
         List *general_list_ptr = general_list.get();
         auto general_subsection = std::make_unique<Subsection>(TR("General"), std::move(general_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
+        general_subsection_ptr = general_subsection.get();
 
         general_list_ptr->add_widget(create_organize_into_folders());
         general_list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, general_subsection->get_inner_size().x));
         general_list_ptr->add_widget(create_organize_into_filename());
         general_list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, general_subsection->get_inner_size().x));
         general_list_ptr->add_widget(create_low_power_mode());
+        general_list_ptr->add_widget(create_custom_script());
 
         settings_list_ptr->add_widget(std::move(general_subsection));
         settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("Recording indicator"), create_indicator(), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
@@ -2032,7 +2046,9 @@ namespace gsr {
         auto general_list = std::make_unique<List>(List::Orientation::VERTICAL);
         general_list->add_widget(create_low_power_mode());
 
-        settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("General"), std::move(general_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
+        auto general_subsection = std::make_unique<Subsection>(TR("General"), std::move(general_list), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
+        general_subsection_ptr = general_subsection.get();
+        settings_list_ptr->add_widget(std::move(general_subsection));
         settings_list_ptr->add_widget(std::make_unique<Subsection>(TR("Streaming indicator"), create_indicator(), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f)));
 
         streaming_service_box_ptr->on_selection_changed = [this](std::string_view, std::string_view id) {
@@ -2200,6 +2216,7 @@ namespace gsr {
             fprintf(stderr, "Warning: global mic/system/app volumes are deprecated and ignored; set a 0-100 volume on each audio input instead\n");
         }
         color_range_box_ptr->set_selected_item(record_options.color_range);
+        color_compression_box_ptr->set_selected_item(record_options.pixel_format);
         video_quality_box_ptr->set_selected_item(record_options.video_quality);
         video_codec_box_ptr->set_selected_item(record_options.video_codec);
         audio_codec_box_ptr->set_selected_item(record_options.audio_codec);
@@ -2304,6 +2321,7 @@ namespace gsr {
         turn_on_replay_automatically_mode_ptr->set_selected_item(config.replay_config.turn_on_replay_automatically_mode);
         organize_folders_radio_button_ptr->set_selected_item(config.replay_config.organize_into_folders);
         organize_filename_radio_button_ptr->set_selected_item(config.replay_config.name_after_captured_application);
+        custom_script_entry_ptr->set_text(config.replay_config.custom_script);
         replay_power_supply_checkbox_ptr->set_checked(config.replay_config.only_start_replay_if_power_supply_connected);
         if(restart_replay_on_save)
             restart_replay_on_save->set_checked(config.replay_config.restart_replay_on_save);
@@ -2331,6 +2349,7 @@ namespace gsr {
         load_common(config.record_config.record_options);
         organize_folders_radio_button_ptr->set_selected_item(config.record_config.organize_into_folders);
         organize_filename_radio_button_ptr->set_selected_item(config.record_config.name_after_captured_application);
+        custom_script_entry_ptr->set_text(config.record_config.custom_script);
         save_directory_button_ptr->set_text(config.record_config.save_directory);
         container_box_ptr->set_selected_item(config.record_config.container);
     }
@@ -2415,6 +2434,7 @@ namespace gsr {
         record_options.system_volume = 100;
         record_options.app_volume = 100;
         record_options.color_range = color_range_box_ptr->get_selected_id();
+        record_options.pixel_format = color_compression_box_ptr->get_selected_id();
         record_options.video_quality = video_quality_box_ptr->get_selected_id();
         record_options.video_codec = video_codec_box_ptr->get_selected_id();
         record_options.audio_codec = audio_codec_box_ptr->get_selected_id();
@@ -2506,6 +2526,7 @@ namespace gsr {
         config.replay_config.turn_on_replay_automatically_mode = turn_on_replay_automatically_mode_ptr->get_selected_id();
         config.replay_config.organize_into_folders = organize_folders_radio_button_ptr->get_selected_id();
         config.replay_config.name_after_captured_application = organize_filename_radio_button_ptr->get_selected_id();
+        config.replay_config.custom_script = custom_script_entry_ptr->get_text();
         config.replay_config.only_start_replay_if_power_supply_connected = replay_power_supply_checkbox_ptr->is_checked();
         if(restart_replay_on_save)
             config.replay_config.restart_replay_on_save = restart_replay_on_save->is_checked();
@@ -2524,6 +2545,7 @@ namespace gsr {
         save_common(config.record_config.record_options);
         config.record_config.organize_into_folders = organize_folders_radio_button_ptr->get_selected_id();
         config.record_config.name_after_captured_application = organize_filename_radio_button_ptr->get_selected_id();
+        config.record_config.custom_script = custom_script_entry_ptr->get_text();
         config.record_config.save_directory = save_directory_button_ptr->get_text();
         config.record_config.container = container_box_ptr->get_selected_id();
     }

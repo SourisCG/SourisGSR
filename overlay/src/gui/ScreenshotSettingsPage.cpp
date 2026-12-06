@@ -9,7 +9,7 @@
 #include "../../include/gui/ScrollablePage.hpp"
 #include "../../include/gui/Label.hpp"
 #include "../../include/gui/Subsection.hpp"
-#include "../../include/gui/FileChooser.hpp"
+#include "../../include/gui/DirectoryButton.hpp"
 #include "../../include/gui/RadioButton.hpp"
 #include "../../include/gui/LineSeparator.hpp"
 
@@ -103,19 +103,18 @@ namespace gsr {
         return image_resolution_list;
     }
 
-    std::unique_ptr<CheckBox> ScreenshotSettingsPage::create_restore_portal_session_checkbox() {
-        auto restore_portal_session_checkbox = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Restore portal session"));
-        restore_portal_session_checkbox->set_checked(true);
-        restore_portal_session_checkbox_ptr = restore_portal_session_checkbox.get();
-        return restore_portal_session_checkbox;
-    }
+    std::unique_ptr<List> ScreenshotSettingsPage::create_reset_portal_selection_section() {
+        auto reset_selection_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Reset selection"), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        reset_selection_button->on_click = [this] {
+            if(on_reset_portal_selection)
+                on_reset_portal_selection();
+        };
 
-    std::unique_ptr<List> ScreenshotSettingsPage::create_restore_portal_session_section() {
-        auto restore_portal_session_list = std::make_unique<List>(List::Orientation::VERTICAL);
-        restore_portal_session_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), " ", get_color_theme().text_color));
-        restore_portal_session_list->add_widget(create_restore_portal_session_checkbox());
-        restore_portal_session_list_ptr = restore_portal_session_list.get();
-        return restore_portal_session_list;
+        auto reset_portal_selection_list = std::make_unique<List>(List::Orientation::VERTICAL);
+        reset_portal_selection_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), " ", get_color_theme().text_color));
+        reset_portal_selection_list->add_widget(std::move(reset_selection_button));
+        reset_portal_selection_list_ptr = reset_portal_selection_list.get();
+        return reset_portal_selection_list;
     }
 
     std::unique_ptr<Widget> ScreenshotSettingsPage::create_change_image_resolution_section() {
@@ -130,7 +129,7 @@ namespace gsr {
         auto capture_target_list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         capture_target_list->add_widget(create_record_area());
         capture_target_list->add_widget(create_image_resolution_section());
-        capture_target_list->add_widget(create_restore_portal_session_section());
+        capture_target_list->add_widget(create_reset_portal_selection_section());
 
         ll->add_widget(std::move(capture_target_list));
         ll->add_widget(create_change_image_resolution_section());
@@ -172,28 +171,8 @@ namespace gsr {
     std::unique_ptr<List> ScreenshotSettingsPage::create_save_directory(const char *label) {
         auto save_directory_list = std::make_unique<List>(List::Orientation::VERTICAL);
         save_directory_list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), label, get_color_theme().text_color));
-        auto save_directory_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), get_pictures_dir().c_str(), mgl::vec2f(0.0f, 0.0f), mgl::Color(0, 0, 0, 120));
+        auto save_directory_button = create_directory_button(page_stack, get_pictures_dir(), TR("Settings"));
         save_directory_button_ptr = save_directory_button.get();
-        save_directory_button->on_click = [this]() {
-            auto select_directory_page = std::make_unique<GsrPage>(TR("File"), TR("Settings"));
-            select_directory_page->add_button(TR("Save"), "save", get_color_theme().tint_color);
-            select_directory_page->add_button(TR("Cancel"), "cancel", get_color_theme().page_bg_color);
-
-            auto file_chooser = std::make_unique<FileChooser>(save_directory_button_ptr->get_text(), select_directory_page->get_inner_size());
-            FileChooser *file_chooser_ptr = file_chooser.get();
-            select_directory_page->add_widget(std::move(file_chooser));
-
-            select_directory_page->on_click = [this, file_chooser_ptr](const std::string &id) {
-                if(id == "save") {
-                    save_directory_button_ptr->set_text(file_chooser_ptr->get_current_directory());
-                    page_stack->pop();
-                } else if(id == "cancel") {
-                    page_stack->pop();
-                }
-            };
-
-            page_stack->push(std::move(select_directory_page));
-        };
         save_directory_list->add_widget(std::move(save_directory_button));
         return save_directory_list;
     }
@@ -290,6 +269,7 @@ namespace gsr {
         list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, subsection->get_inner_size().x));
         list_ptr->add_widget(create_save_screenshot_to_disk());
         list_ptr->add_widget(create_save_screenshot_to_clipboard());
+        list_ptr->add_widget(create_custom_script_screenshot());
 
         return subsection;
     }
@@ -318,10 +298,6 @@ namespace gsr {
         return custom_script_screenshot_list;
     }
 
-    std::unique_ptr<Widget> ScreenshotSettingsPage::create_custom_script_screenshot_section() {
-        return std::make_unique<Subsection>(TR("Script"), create_custom_script_screenshot(), mgl::vec2f(settings_scrollable_page_ptr->get_inner_size().x, 0.0f));
-    }
-
     std::unique_ptr<Widget> ScreenshotSettingsPage::create_settings() {
         auto page_list = std::make_unique<List>(List::Orientation::VERTICAL);
         page_list->set_spacing(0.018f);
@@ -336,7 +312,6 @@ namespace gsr {
         settings_list->add_widget(create_file_info_section());
         settings_list->add_widget(create_general_section());
         settings_list->add_widget(create_screenshot_indicator_section());
-        settings_list->add_widget(create_custom_script_screenshot_section());
         settings_scrollable_page_ptr->add_widget(std::move(settings_list));
         return page_list;
     }
@@ -347,7 +322,7 @@ namespace gsr {
         record_area_box_ptr->on_selection_changed = [this](std::string_view, std::string_view id) {
             const bool portal_selected = id == "portal";
             image_resolution_list_ptr->set_visible(change_image_resolution_checkbox_ptr->is_checked());
-            restore_portal_session_list_ptr->set_visible(portal_selected);
+            reset_portal_selection_list_ptr->set_visible(portal_selected);
             return true;
         };
 
@@ -375,7 +350,6 @@ namespace gsr {
         image_quality_box_ptr->set_selected_item(config.screenshot_config.image_quality);
         image_format_box_ptr->set_selected_item(config.screenshot_config.image_format);
         record_cursor_checkbox_ptr->set_checked(config.screenshot_config.record_cursor);
-        restore_portal_session_checkbox_ptr->set_checked(config.screenshot_config.restore_portal_session);
         save_directory_button_ptr->set_text(config.screenshot_config.save_directory);
         organize_folders_radio_button_ptr->set_selected_item(config.screenshot_config.organize_into_folders);
         organize_filename_radio_button_ptr->set_selected_item(config.screenshot_config.name_after_captured_application);
@@ -411,7 +385,6 @@ namespace gsr {
         config.screenshot_config.image_quality = image_quality_box_ptr->get_selected_id();
         config.screenshot_config.image_format = image_format_box_ptr->get_selected_id();
         config.screenshot_config.record_cursor = record_cursor_checkbox_ptr->is_checked();
-        config.screenshot_config.restore_portal_session = restore_portal_session_checkbox_ptr->is_checked();
         config.screenshot_config.save_directory = save_directory_button_ptr->get_text();
         config.screenshot_config.organize_into_folders = organize_folders_radio_button_ptr->get_selected_id();
         config.screenshot_config.name_after_captured_application = organize_filename_radio_button_ptr->get_selected_id();

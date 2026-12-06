@@ -43,8 +43,7 @@ namespace gsr {
         "vgem",
         "simpledrm",
         "ofdrm",
-        "udl",
-        "evdi"
+        "udl"
     };
 
     static bool drm_driver_is_unsupported(const char *driver_name) {
@@ -190,10 +189,10 @@ namespace gsr {
         return result;
     }
 
-    // Name is the crtc name. TODO: verify if this works on all wayland compositors
+    // Name is the crtc name
     static const Monitor* get_wayland_monitor_by_name(const std::vector<Monitor> &monitors, const std::string &name) {
         for(const Monitor &monitor : monitors) {
-            if(monitor.name == name)
+            if(monitor_names_equal(monitor.name, name))
                 return &monitor;
         }
         return nullptr;

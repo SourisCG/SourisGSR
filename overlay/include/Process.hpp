@@ -19,6 +19,7 @@ namespace gsr {
     bool exec_program_on_host_daemonized(const char **args, bool debug = true);
     // Arguments ending with NULL. |read_fd| can be NULL
     pid_t exec_program(const char **args, int *read_fd, bool debug = true);
+    pid_t exec_program_with_inherited_fd(const char **args, int inherited_fd, bool debug = true);
     // Arguments ending with NULL. Returns the exit status of the program or -1 on error
     int exec_program_get_stdout(const char **args, std::string &result, bool debug = true);
     // Arguments ending with NULL. Returns the exit status of the program or -1 on error.
@@ -26,4 +27,6 @@ namespace gsr {
     // host machine with flatpak-spawn --host.
     int exec_program_on_host_get_stdout(const char **args, std::string &result, bool debug = true);
     pid_t pidof(const char *process_name, pid_t ignore_pid);
+    bool wait_for_process_exit(pid_t pid, int timeout_ms);
+    void kill_process_after_timeout(pid_t pid, int timeout_ms);
 }

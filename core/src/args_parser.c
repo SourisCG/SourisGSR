@@ -239,7 +239,7 @@ static void usage_header(void) {
     printf("usage: %s [-w <window_id|monitor|focused|portal|region|v4l2_device_path>] [-c <container_format>] [-s WxH|preset] [-region WxH+X+Y] [-f <fps>] [-a <audio_input>] "
            "[-q <quality>] [-r <replay_buffer_size_sec>] [-replay-storage ram|disk] [-restart-replay-on-save yes|no] "
            "[-k h264|hevc|av1|vp8|vp9|hevc_hdr|av1_hdr|hevc_10bit|av1_10bit] [-ac aac|opus|flac|mp3] [-ab <bitrate>] [-fm cfr|vfr|content] "
-           "[-bm auto|qp|vbr|cbr] [-cr limited|full] [-tune performance|quality] [-df yes|no] [-sc <script_path>] [-p <plugin_path>] "
+           "[-bm auto|qp|vbr|cbr] [-cr limited|full] [-pixfmt yuv420|yuv444] [-tune performance|quality] [-df yes|no] [-sc <script_path>] [-p <plugin_path>] "
            "[-cursor yes|no] [-keyint <value>] [-restore-portal-session yes|no] [-portal-session-token-filepath filepath] [-encoder gpu|cpu] "
            "[-fallback-cpu-encoding yes|no] [-o <output_file>] [-ro <output_directory>] [-ffmpeg-opts <options>] [-ffmpeg-video-opts <options>] [-ffmpeg-audio-opts <options>] "
            " [-auth <token>] [--list-capture-options [card_path]] "
@@ -442,12 +442,19 @@ static bool args_parser_set_values(args_parser *self) {
 
     const char *output_resolution_str = args_get_value_by_key(self->args, NUM_ARGS, "-s");
     if(output_resolution_str) {
+        souris_res_preset_t res_preset = SOURIS_RES_PRESET_CUSTOM;
         if(!souris_scaler_parse_resolution(output_resolution_str, 0, 0,
                                            &self->settings.output_resolution.x,
-                                           &self->settings.output_resolution.y, NULL)) {
+                                           &self->settings.output_resolution.y, &res_preset)) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "invalid value for option -s '%s', expected a preset ('720p', '900p', '1080p', '1440p', '2160p', 'native') or format WxH", output_resolution_str);
             usage();
             return false;
+        }
+        /* For height-based presets (e.g. "1080p", "720p"), allow ultrawide/non-16:9
+           monitors to preserve their full aspect ratio when capture_setup/backends
+           invoke scale_keep_aspect_ratio(). */
+        if(res_preset != SOURIS_RES_PRESET_CUSTOM && res_preset != SOURIS_RES_PRESET_NATIVE && self->settings.output_resolution.y > 0) {
+            self->settings.output_resolution.x = 16384;
         }
     }
 

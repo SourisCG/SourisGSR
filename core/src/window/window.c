@@ -10,12 +10,6 @@ bool gsr_window_process_event(gsr_window *self) {
     return self->process_event(self);
 }
 
-XEvent* gsr_window_get_event_data(gsr_window *self) {
-    if(self->get_event_data)
-        return self->get_event_data(self);
-    return NULL;
-}
-
 gsr_display_server gsr_window_get_display_server(const gsr_window *self) {
     return self->get_display_server();
 }

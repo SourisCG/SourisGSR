@@ -36,6 +36,7 @@ Started recording %s=Начата запись %s
 Saved a %s recording of %s to "%s"=Сохранено %s записи %s в "%s"
 Saved a %s recording of %s=Сохранено %s записи %s
 Failed to start/save recording=Не удалось начать/сохранить запись
+Recording settings have been modified. You may need to restart recording to apply the changes.=Настройки записи изменены. Возможно, потребуется перезапустить запись, чтобы применить изменения.
 
 # Notifications - Replay
 Replay stopped=Повтор остановлен
@@ -57,6 +58,9 @@ Streaming settings have been modified. You may need to restart streaming to appl
 Saved a screenshot of %s to "%s"=Сохранён снимок %s в "%s"
 Saved a screenshot of %s=Сохранён снимок %s
 Failed to take a screenshot=Не удалось сделать снимок экрана
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=Выбор портала сброшен. При следующем использовании портал спросит, что вы хотите записать.
 
 # Error messages
 Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=Один экземпляр GPU Screen Recorder UI уже запущен. Нажмите %s, чтобы открыть интерфейс.
@@ -112,7 +116,7 @@ GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install 
 Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=Wayland не поддерживает интерфейс GPU Screen Recorder должным образом, некоторые функции могут не работать. Используйте X11, если возникнут проблемы.
 
 # CPU encoding warning
-Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers.=На вашей системе доступно только кодирование с помощью процессора. Либо ваша система не поддерживает кодирование с помощью видеокарты, либо не установлены нужные драйверы для кодирования видео.
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=На вашей системе доступно только кодирование с помощью процессора. Либо ваша система не поддерживает кодирование с помощью видеокарты, либо не установлены нужные драйверы для кодирования видео. Если вы используете flatpak-версию этой программы с NVIDIA, попробуйте выполнить "flatpak update" и затем перезагрузите компьютер.
 
 # Hotkey conflicts
 Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=Некоторое программное обеспечение переназначения клавиатуры конфликтует с GPU Screen Recorder в вашей системе.\nЗахват клавиатуры отключён, приложения теперь будут получать нажатия горячих клавиш.
@@ -140,6 +144,7 @@ portal=портала
 
 # Global Settings Page UI elements
 Accent color=Акцентный цвет
+Use rounded corners=Использовать скруглённые углы
 Red=Красный
 Green=Зелёный
 Blue=Синий
@@ -173,10 +178,13 @@ Clear hotkeys=Очистить горячие клавиши
 Reset hotkeys to default=Сбросить горячие клавиши по умолчанию
 
 Enable controller hotkeys?=Включить горячие клавиши геймпада?
-Press=Нажмите
-and=и
+Controller button icons=Значки кнопок геймпада
+Generic=Универсальные
+Press=Нажатие
+Hold=Удержание
 
 Notification speed:=Скорость уведомлений:
+Slow=Медленная
 Normal=Обычная
 Fast=Быстрая
 
@@ -206,7 +214,11 @@ GPU vendor: %s=Производитель GPU: %s
 
 # Hotkey configuration dialog
 Press a key combination to use for the hotkey: "%s"=Нажмите комбинацию клавиш для использования в качестве горячей клавиши: "%s"
-Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc to cancel or Backspace to remove the hotkey.=Буквенно-цифровые клавиши нельзя использовать отдельно, их нужно комбинировать с Alt, Ctrl, Shift или Super.\nНажмите Esc для отмены или Backspace для удаления горячей клавиши.
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=Буквенно-цифровые клавиши нельзя использовать отдельно, их нужно комбинировать с Alt, Ctrl, Shift или Super.\nНажмите Esc или кликните для отмены, или нажмите Backspace для удаления горячей клавиши.
+Press a controller button combination to use for the hotkey: "%s"=Нажмите комбинацию кнопок геймпада для использования в качестве горячей клавиши: "%s"
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=Используйте одну кнопку или две кнопки, нажатые одновременно. Отдельно можно использовать только кнопки home, select, share и view.\nНажмите Esc или кликните для отмены, или нажмите Backspace для удаления горячей клавиши.
+This button can't be used alone, press it together with another button.=Эту кнопку нельзя использовать отдельно, нажмите её вместе с другой кнопкой.
+Failed to read controller input=Не удалось прочитать ввод с геймпада
 
 # Hotkey action names (without colons - these appear in the dialog)
 Show/hide UI=Показать/скрыть интерфейс
@@ -225,17 +237,9 @@ Take a screenshot of a region=Сделать снимок региона
 Take a screenshot of a window=Сделать снимок окна
 Take a screenshot with desktop portal=Сделать снимок через портал рабочего стола
 
-# Controller hotkey descriptions
-to show/hide the UI=для показа/скрытия интерфейса
-to take a screenshot=для снимка экрана
-to save a replay=для сохранения повтора
-to start/stop recording=для начала/остановки записи
-to turn replay on/off=для включения/выключения повтора
-to save a 1 minute replay=для сохранения 1 минуты повтора
-to save a 10 minute replay=для сохранения 10 минут повтора
-
 # Error message for duplicate hotkey
 The hotkey %s is already used for something else=Горячая клавиша %s уже используется для другого действия
+The hotkey conflicts with the hotkey for "%s"=Горячая клавиша конфликтует с горячей клавишей для "%s"
 
 
 # Screenshot settings page
@@ -245,7 +249,6 @@ Image=Изображение
 File info=Информация о файле
 General=Общие
 Screenshot indicator=Индикатор снимка
-Script=Скрипт
 File=Файл
 
 Back=Назад
@@ -261,7 +264,7 @@ Screen=Экран
 
 Image resolution limit:=Ограничение разрешения изображения:
 Change image resolution=Изменять разрешение изображения
-Restore portal session=Восстановить сессию портала
+Reset selection=Сбросить выбор
 
 Image quality:=Качество изображения:
 Medium=Среднее
@@ -328,6 +331,7 @@ Custom...=Другое...
 
 Organize videos into folders:=Распределять видео по папкам:
 Name the video file after the captured application:=Называть файл видео по названию захваченного приложения:
+Command to run on the saved video:=Команда для запуска с сохранённым видео:
 Yes, but only for videos of games=Да, но только для видео из игр
 
 Add audio track=Добавить аудиодорожку
@@ -370,6 +374,7 @@ Sync to content (Only X11 or desktop portal capture)=Синхр. с контен
 
 # Color range
 Color range:=Цветовой диапазон:
+Compress colors?=Сжимать цвета?
 Limited=Ограниченный
 Full=Полный
 
@@ -397,7 +402,7 @@ Audio track #%d=Аудиодорожка #%d
 Track title:=Название дорожки:
 Output device=Выходное устройство
 Input device:   =Входное устройство:   
-Estimated video file size per minute (excluding audio): %.2fMB=Примерный размер видео файла в минуту (без учёта аудио): %.2fMB
+Estimated video file size per minute (excluding audio): %s=Примерный размер видео файла в минуту (без учёта аудио): %s
 
 # Replay settings
 Directory to save replays:=Каталог для сохранения повторов:
@@ -414,7 +419,7 @@ Turn on replay when this program starts=Включать повтор при з�
 Only turn on replay if a power supply is connected=Включайте воспроизведение только при подключенном источнике питания
 Don't turn on replay automatically=Не включать повтор автоматически
 Restart replay on save=Перезапускать повтор при сохранении
-Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size.=Примерный максимальный размер видео файла %s: %.2fMB.\nИзмените битрейт видео или длительность повтора, чтобы изменить размер файла.
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=Примерный максимальный размер видео файла %s: %s.\nИзмените битрейт видео или длительность повтора, чтобы изменить размер файла.
 
 # Streaming settings
 Stream service:=Сервис трансляции:
@@ -429,3 +434,70 @@ Stream key:=Ключ трансляции:
 Bearer token (optional):=Bearer-токен (необязательно):
 Streaming info=Информация о трансляции
 Streaming indicator=Индикатор трансляции
+
+# System tray
+Show the UI=Показать интерфейс
+Quit=Выйти
+Show system tray icon=Показывать значок в системном трее
+
+# Video editor
+No videos have been recorded yet=Ещё не записано ни одного видео
+Video editor=Видеоредактор
+Failed to play the video=Не удалось воспроизвести видео
+Insert section=Вставить фрагмент
+Set start=Задать начало
+Set end=Задать конец
+Remove section=Удалить фрагмент
+Remove all sections=Удалить все фрагменты
+Only play sections=Воспроизводить только фрагменты
+Audio tracks=Звуковые дорожки
+Merge audio tracks=Объединить звуковые дорожки
+Precise cutting (slightly slower)=Точная обрезка (немного медленнее)
+Target file size (MiB)=Целевой размер файла (МиБ)
+Resolution=Разрешение
+(software)=(программно)
+Source file size: %s=Размер исходного файла: %s
+Render=Рендер
+Open folder=Открыть папку
+Failed to open the folder=Не удалось открыть папку
+Render jobs=Задачи рендеринга
+Cancel all=Отменить все
+No active render jobs=Нет активных задач рендеринга
+Source video: %s=Исходное видео: %s
+Duration: %s=Длительность: %s
+Video: fast cutting=Видео: быстрая обрезка
+Video: precise cutting=Видео: точная обрезка
+Video: re-encoding=Видео: перекодирование
+%sMiB=%sМиБ
+Audio tracks: %d=Звуковые дорожки: %d
+Audio tracks: %d (merged)=Звуковые дорожки: %d (объединены)
+File size: %s=Размер файла: %s
+Delete video=Удалить видео
+Delete=Удалить
+Are you sure you want to delete this video? This can't be undone.=Вы уверены, что хотите удалить это видео? Это действие нельзя отменить.
+Failed to delete the video=Не удалось удалить видео
+Re-encode=Перекодировать
+Enable re-encoding=Включить перекодирование
+Source=Исходный
+Tonemap to SDR=Тональная компрессия в SDR
+Compress colors (Y'UV 4:2:0)=Сжимать цвета (Y'UV 4:2:0)
+Preset:=Пресет:
+Device to process the video with:=Устройство для обработки видео:
+Auto=Авто
+CPU=Процессор
+4chan (no audio)=4chan (без звука)
+Save in the same directory as the video=Сохранять в тот же каталог, что и видео
+Rendering the edited video, this might take some time=Рендеринг отредактированного видео, это может занять некоторое время
+Finished rendering the edited video=Рендеринг отредактированного видео завершён
+Failed to render the edited video=Не удалось выполнить рендеринг отредактированного видео
+All=Все
+Games=Игры
+Other=Другое
+%d video=%d видео
+%d videos=%d видео
+No videos of games have been recorded yet=Ещё не записано ни одного видео из игр
+No videos outside of games have been recorded yet=Ещё не записано ни одного видео вне игр
+See hotkeys:=Горячие клавиши:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=Пробел: Пауза или продолжение воспроизведения\nF: Переключить полноэкранный режим\nEscape: Выйти из полноэкранного режима\n.: Пауза и шаг на один кадр вперёд\n,: Пауза и шаг на один кадр назад\nСтрелка вправо: Перемотать на 5 секунд вперёд\nСтрелка влево: Перемотать на 5 секунд назад\nInsert: Вставить фрагмент в текущей позиции, разделив фрагмент, в котором находится позиция\nHome: Задать начало фрагмента в текущей позиции\nEnd: Задать конец фрагмента в текущей позиции\nDelete: Удалить фрагмент в текущей позиции\nПравый клик и перетаскивание на панели воспроизведения: Создать фрагмент\nЛевый клик и перетаскивание края фрагмента: Переместить его
+Estimated size of the sections: %s=Примерный размер фрагментов: %s
+Combined length of the sections: %s=Общая длительность фрагментов: %s

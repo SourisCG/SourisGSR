@@ -14,6 +14,8 @@ namespace gsr {
 
         virtual void on_navigate_to_page() {}
         virtual void on_navigate_away_from_page() {}
+        virtual void update() {}
+        virtual bool is_fullscreen() const { return false; }
 
         virtual void add_widget(std::unique_ptr<Widget> widget);
     protected:

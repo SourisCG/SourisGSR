@@ -99,11 +99,58 @@ void run_selftest(sgsr_diag_result *res) {
         printf("[2/5] Direct3D 11: ERROR (Código 0x%lX)\n", (unsigned long)hr);
     }
 
-    /* 3. Windows.Graphics.Capture API presence */
-    HMODULE hCoreWinRT = LoadLibraryA("api-ms-win-core-winrt-l1-1-0.dll");
-    if(hCoreWinRT || LoadLibraryA("combase.dll")) {
-        res->wgc_supported = true;
-        printf("[3/5] Windows.Graphics.Capture (WGC): DISPONIBLE\n");
+    /* 3. Windows.Graphics.Capture API real WinRT activation & IsSupported() */
+    HMODULE hCombase = LoadLibraryA("combase.dll");
+    if(hCombase) {
+        typedef HRESULT (WINAPI *pfn_RoInitialize)(int initType);
+        typedef void (WINAPI *pfn_RoUninitialize)(void);
+        typedef HRESULT (WINAPI *pfn_WindowsCreateString)(LPCWSTR sourceString, UINT32 length, void **string);
+        typedef HRESULT (WINAPI *pfn_WindowsDeleteString)(void *string);
+        typedef HRESULT (WINAPI *pfn_RoGetActivationFactory)(void *activatableClassId, REFIID iid, void **factory);
+
+        pfn_RoInitialize pRoInitialize = (pfn_RoInitialize)GetProcAddress(hCombase, "RoInitialize");
+        pfn_RoUninitialize pRoUninitialize = (pfn_RoUninitialize)GetProcAddress(hCombase, "RoUninitialize");
+        pfn_WindowsCreateString pWinCreateStr = (pfn_WindowsCreateString)GetProcAddress(hCombase, "WindowsCreateString");
+        pfn_WindowsDeleteString pWinDeleteStr = (pfn_WindowsDeleteString)GetProcAddress(hCombase, "WindowsDeleteString");
+        pfn_RoGetActivationFactory pRoGetActFactory = (pfn_RoGetActivationFactory)GetProcAddress(hCombase, "RoGetActivationFactory");
+
+        if(pRoInitialize && pRoGetActFactory && pWinCreateStr && pWinDeleteStr) {
+            HRESULT ro_hr = pRoInitialize(1 /* RO_INIT_MULTITHREADED */);
+            const wchar_t *class_name = L"Windows.Graphics.Capture.GraphicsCaptureSession";
+            void *hstr = NULL;
+            if(SUCCEEDED(pWinCreateStr(class_name, (UINT32)wcslen(class_name), &hstr))) {
+                /* IID_IGraphicsCaptureSessionStatics: {2224A540-5974-49AA-B232-0882536F4CB5} */
+                static const GUID iid_statics = {0x2224a540, 0x5974, 0x49aa, {0xb2, 0x32, 0x08, 0x82, 0x53, 0x6f, 0x4c, 0xb5}};
+                typedef struct {
+                    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+                    ULONG (STDMETHODCALLTYPE *AddRef)(void *This);
+                    ULONG (STDMETHODCALLTYPE *Release)(void *This);
+                    HRESULT (STDMETHODCALLTYPE *GetIids)(void *This, ULONG *iidCount, IID **iids);
+                    HRESULT (STDMETHODCALLTYPE *GetRuntimeClassName)(void *This, void **className);
+                    HRESULT (STDMETHODCALLTYPE *GetTrustLevel)(void *This, int *trustLevel);
+                    HRESULT (STDMETHODCALLTYPE *IsSupported)(void *This, unsigned char *result);
+                } sgsr_IGraphicsCaptureSessionStaticsVtbl;
+                typedef struct {
+                    const sgsr_IGraphicsCaptureSessionStaticsVtbl *lpVtbl;
+                } sgsr_IGraphicsCaptureSessionStatics;
+
+                sgsr_IGraphicsCaptureSessionStatics *statics = NULL;
+                if(SUCCEEDED(pRoGetActFactory(hstr, &iid_statics, (void**)&statics)) && statics) {
+                    unsigned char supported = 0;
+                    if(SUCCEEDED(statics->lpVtbl->IsSupported(statics, &supported)) && supported) {
+                        res->wgc_supported = true;
+                    }
+                    statics->lpVtbl->Release(statics);
+                }
+                pWinDeleteStr(hstr);
+            }
+            if(SUCCEEDED(ro_hr) && pRoUninitialize)
+                pRoUninitialize();
+        }
+        FreeLibrary(hCombase);
+    }
+    if(res->wgc_supported) {
+        printf("[3/5] Windows.Graphics.Capture (WGC): DISPONIBLE (GraphicsCaptureSession::IsSupported() == true)\n");
     } else {
         printf("[3/5] Windows.Graphics.Capture: NO DISPONIBLE (Usará DXGI Desktop Duplication)\n");
     }

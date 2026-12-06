@@ -24,6 +24,8 @@ constexpr const char *sni_xml = R"xml(
   </interface>
   <interface name="com.canonical.dbusmenu">
     <method name="GetLayout"><arg type="i" direction="in"/><arg type="u" direction="in"/><arg type="as" direction="in"/><arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
+    <method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/><arg type="a(ia{sv})" direction="out"/></method>
+    <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
     <method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/><arg type="u" direction="in"/></method>
   </interface>
 </node>
@@ -82,6 +84,19 @@ void add_menu_item(GVariantBuilder *children, int id, const char *label) {
     g_variant_builder_add(children, "v", item);
 }
 
+void add_menu_separator(GVariantBuilder *children, int id) {
+    GVariantBuilder properties;
+    g_variant_builder_init(&properties, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&properties, "{sv}", "type", g_variant_new_string("separator"));
+    g_variant_builder_add(&properties, "{sv}", "visible", g_variant_new_boolean(true));
+
+    GVariantBuilder submenu;
+    g_variant_builder_init(&submenu, G_VARIANT_TYPE("av"));
+    GVariant *item = g_variant_new("(i@a{sv}@av)", id,
+        g_variant_builder_end(&properties), g_variant_builder_end(&submenu));
+    g_variant_builder_add(children, "v", item);
+}
+
 GVariant *menu_layout() {
     GVariantBuilder properties;
     g_variant_builder_init(&properties, G_VARIANT_TYPE("a{sv}"));
@@ -92,11 +107,44 @@ GVariant *menu_layout() {
     add_menu_item(&children, 2, "Grabar");
     add_menu_item(&children, 3, "Replay");
     add_menu_item(&children, 4, "Guardar replay");
+    add_menu_separator(&children, 10);
     add_menu_item(&children, 5, "Salir");
 
     GVariant *root = g_variant_new("(i@a{sv}@av)", 0,
         g_variant_builder_end(&properties), g_variant_builder_end(&children));
     return g_variant_new("(u@(ia{sv}av))", 1, root);
+}
+
+GVariant *menu_group_properties(GVariant *ids_variant) {
+    GVariantBuilder out;
+    g_variant_builder_init(&out, G_VARIANT_TYPE("a(ia{sv})"));
+    GVariantIter iter;
+    g_variant_iter_init(&iter, ids_variant);
+    gint32 id = 0;
+    while(g_variant_iter_next(&iter, "i", &id)) {
+        GVariantBuilder props;
+        g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+        if(id == 10) {
+            g_variant_builder_add(&props, "{sv}", "type", g_variant_new_string("separator"));
+            g_variant_builder_add(&props, "{sv}", "visible", g_variant_new_boolean(true));
+        } else {
+            const char *label = nullptr;
+            if(id == 1) label = "Mostrar";
+            else if(id == 2) label = "Grabar";
+            else if(id == 3) label = "Replay";
+            else if(id == 4) label = "Guardar replay";
+            else if(id == 5) label = "Salir";
+            if(!label) {
+                g_variant_builder_clear(&props);
+                continue;
+            }
+            g_variant_builder_add(&props, "{sv}", "label", g_variant_new_string(label));
+            g_variant_builder_add(&props, "{sv}", "enabled", g_variant_new_boolean(true));
+            g_variant_builder_add(&props, "{sv}", "visible", g_variant_new_boolean(true));
+        }
+        g_variant_builder_add(&out, "(i@a{sv})", id, g_variant_builder_end(&props));
+    }
+    return g_variant_new("(@a(ia{sv}))", g_variant_builder_end(&out));
 }
 
 void method_call(GDBusConnection *, const gchar *, const gchar *,
@@ -139,6 +187,16 @@ void method_call(GDBusConnection *, const gchar *, const gchar *,
     if(strcmp(interface_name, "com.canonical.dbusmenu") == 0) {
         if(strcmp(method_name, "GetLayout") == 0) {
             g_dbus_method_invocation_return_value(invocation, menu_layout());
+            return;
+        }
+        if(strcmp(method_name, "GetGroupProperties") == 0) {
+            GVariant *ids = g_variant_get_child_value(parameters, 0);
+            g_dbus_method_invocation_return_value(invocation, menu_group_properties(ids));
+            g_variant_unref(ids);
+            return;
+        }
+        if(strcmp(method_name, "AboutToShow") == 0) {
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
             return;
         }
         if(strcmp(method_name, "Event") == 0) {
@@ -231,6 +289,33 @@ void TrayIcon::stop() {
 }
 
 bool TrayIcon::is_running() const { return running.load(); }
+
+void TrayIcon::set_command_callback(std::function<void(const std::string &)> cb) {
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    on_command = std::move(cb);
+}
+
+void TrayIcon::poll_commands() {
+    std::queue<std::string> local;
+    std::function<void(const std::string &)> cb;
+    {
+        std::lock_guard<std::mutex> lock(cmd_mutex);
+        std::swap(local, pending_commands);
+        cb = on_command;
+    }
+    while(!local.empty()) {
+        if(cb)
+            cb(local.front());
+        local.pop();
+    }
+}
+
+void TrayIcon::enqueue_command(const char *cmd) {
+    if(!cmd)
+        return;
+    std::lock_guard<std::mutex> lock(cmd_mutex);
+    pending_commands.emplace(cmd);
+}
 
 void TrayIcon::thread_main() {
     GError *error = nullptr;

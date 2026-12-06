@@ -2,6 +2,7 @@
 
 #include "Widget.hpp"
 #include "ScrollablePage.hpp"
+#include "NavigationBar.hpp"
 #include <functional>
 #include <vector>
 #include <time.h> // time_t
@@ -55,7 +56,6 @@ namespace gsr {
 
         bool on_event(mgl::Event &event, mgl::Window &window, mgl::vec2f offset) override;
         void draw(mgl::Window &window, mgl::vec2f offset) override;
-        void draw_navigation(mgl::Window &window, mgl::vec2f draw_pos);
 
         mgl::vec2f get_size() override;
 
@@ -70,8 +70,7 @@ namespace gsr {
         };
 
         mgl::vec2f size;
-        mgl::Text current_directory_text;
-        mgl::Sprite up_arrow_sprite;
+        NavigationBar navigation_bar;
         ScrollablePage scrollable_page;
         FileChooserBody *file_chooser_body_ptr = nullptr;
     };

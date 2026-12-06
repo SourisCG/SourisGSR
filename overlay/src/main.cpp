@@ -1,11 +1,13 @@
 #include "../include/GsrInfo.hpp"
 #include "../include/Overlay.hpp"
+#include "../include/NotificationPopup.hpp"
 #include "../include/TrayIcon.hpp"
 #include "../include/Utils.hpp"
 #include "../include/gui/Utils.hpp"
 #include "../include/Process.hpp"
 #include "../include/Rpc.hpp"
 #include "../include/Theme.hpp"
+#include "../include/Tray/Tray.hpp"
 #include "../include/Translation.hpp"
 #include "../include/WaylandHostBridge.hpp"
 
@@ -22,7 +24,6 @@
 #include <mglpp/system/Clock.hpp>
 
 // TODO: Make keyboard/controller controllable for steam deck (and other controllers).
-// TODO: Add systray by using org.kde.StatusNotifierWatcher/etc dbus directly.
 // TODO: Make sure the overlay always stays on top. Test with starting the overlay and then opening youtube in fullscreen.
 //       This is done in Overlay::force_window_on_top, but it's not called right now. It cant be used because the overlay will be on top of
 //       notifications.
@@ -43,12 +44,62 @@ static void signal_ignore(int) {
 
 }
 
-static void disable_prime_run() {
-    unsetenv("__NV_PRIME_RENDER_OFFLOAD");
-    unsetenv("__NV_PRIME_RENDER_OFFLOAD_PROVIDER");
-    unsetenv("__GLX_VENDOR_LIBRARY_NAME");
-    unsetenv("__VK_LAYER_NV_optimus");
-    unsetenv("DRI_PRIME");
+static void set_display_server_environment_variables() {
+    // Some users dont have properly setup environments (no display manager that does systemctl --user import-environment WAYLAND_DISPLAY)
+    const char *wayland_display = getenv("WAYLAND_DISPLAY");
+    if(!wayland_display) {
+        wayland_display = "wayland-0";
+        setenv("WAYLAND_DISPLAY", wayland_display, true);
+    }
+}
+
+static void show_standalone_wayland_notification(const std::string &icon_path, const char *text, bool rounded_corners) {
+    struct wl_display *dpy = gsr::wayland_connect_to_host();
+    if(!dpy) {
+        fprintf(stderr, "Notification: %s\n", text);
+        return;
+    }
+
+    gsr::NotificationPopup popup(dpy);
+    gsr::NotificationPopupOptions opts;
+    opts.title = "SourisGSR";
+    opts.message = text;
+    opts.icon_path = icon_path;
+    opts.accent_color = mgl::Color(255, 0, 0);
+    opts.timeout_seconds = 5.0;
+    opts.rounded_corners = rounded_corners;
+    opts.tint_icon = false;
+    if(popup.show(opts)) {
+        while(popup.is_visible()) {
+            wl_display_dispatch_pending(dpy);
+            popup.update();
+            usleep(16 * 1000);
+        }
+    }
+    wl_display_disconnect(dpy);
+}
+
+static std::string get_recording_status_text(const gsr::Overlay *overlay) {
+    std::string result;
+    const auto append_status = [&result](const char *status) {
+        if(!result.empty())
+            result += ' ';
+        result += status;
+    };
+
+    const gsr::RecordingStatus recording_status = overlay->get_recording_status();
+    if(recording_status == gsr::RecordingStatus::REPLAY)
+        append_status("replay");
+    if(overlay->is_recording())
+        append_status("record");
+    if(recording_status == gsr::RecordingStatus::STREAM)
+        append_status("stream");
+
+    if(result.empty())
+        result = "idle";
+
+    result += '\n';
+    return result;
 }
 
 static void rpc_add_commands(gsr::Rpc *rpc, gsr::Overlay *overlay) {
@@ -74,31 +125,35 @@ static void rpc_add_commands(gsr::Rpc *rpc, gsr::Overlay *overlay) {
         { "take-screenshot-region", [overlay]() { overlay->take_screenshot_region(); } },
         { "take-screenshot-window", [overlay]() { overlay->take_screenshot_window(); } },
         { "reload-config",            [overlay]() { overlay->reload_config(); } },
-        { "quit",                     [overlay]() { overlay->exit(); } },
+        { "quit",                     [overlay]() {
+            overlay->stop_record();
+            overlay->stop_replay();
+            overlay->stop_stream();
+            overlay->exit("exit");
+        } },
     };
 
     for(const auto &[command_name, command] : commands) {
         rpc->add_handler(command_name, [command](const std::string &name) {
             fprintf(stderr, "rpc command executed: %s\n", name.c_str());
             command();
+            return std::string();
         });
     }
+
+    rpc->add_handler("recording-status", [overlay](const std::string&) {
+        return get_recording_status_text(overlay);
+    });
 }
 
 
-static void set_display_server_environment_variables() {
-    // Some users dont have properly setup environments (no display manager that does systemctl --user import-environment DISPLAY WAYLAND_DISPLAY)
-    const char *display = getenv("DISPLAY");
-    if(!display) {
-        display = ":0";
-        setenv("DISPLAY", display, true);
-    }
-
-    const char *wayland_display = getenv("WAYLAND_DISPLAY");
-    if(!wayland_display) {
-        wayland_display = "wayland-0";
-        setenv("WAYLAND_DISPLAY", wayland_display, true);
-    }
+static gsr::TrayState get_tray_icon(const gsr::Overlay *overlay) {
+    if(overlay->is_recording_paused())
+        return gsr::TrayState::PAUSED;
+    else if(overlay->get_recording_status() != gsr::RecordingStatus::NONE)
+        return gsr::TrayState::RECORDING;
+    else
+        return gsr::TrayState::IDLE;
 }
 
 static void usage() {
@@ -174,6 +229,7 @@ int main(int argc, char **argv) {
     set_display_server_environment_variables();
 
     const std::string gsr_icon_path = resources_path + "images/sourisgsr_logo.png";
+    const bool rounded_corners = !config.has_value() || config.value().main_config.rounded_corners;
     std::string show_hide_hotkey_str = "Alt+Z";
     if(config.has_value())
         show_hide_hotkey_str = config.value().main_config.show_hide_hotkey.to_string(true, true);
@@ -183,49 +239,44 @@ int main(int argc, char **argv) {
 
     if(rpc_open_result == gsr::RpcOpenResult::OK) {
         if(launch_action == LaunchAction::LAUNCH_DAEMON)
-            return 1;
+            return 0;
 
         if(rpc->write("show_ui\n", 8)) {
             fprintf(stderr, "Error: another instance of sgsr-ui is already running, opening that one instead\n");
         } else {
             fprintf(stderr, "Error: failed to send command to running sgsr-ui instance, user will have to open the UI manually with %s\n", show_hide_hotkey_str.c_str());
             const std::string msg = TRF("Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.", show_hide_hotkey_str.c_str());
-            const char *args[] = {
-                "gsr-notify", "--text", msg.c_str(), "--timeout", "5.0",
-                "--icon-color", "ffffff", "--icon", gsr_icon_path.c_str(), "--bg-color", "ff0000", nullptr
-            };
-            gsr::exec_program_daemonized(args);
+            show_standalone_wayland_notification(gsr_icon_path, msg.c_str(), rounded_corners);
         }
+        return 1;
+    } else if(rpc_open_result == gsr::RpcOpenResult::NOT_RESPONDING) {
+        fprintf(stderr, "Error: another instance of gsr-ui is already running but it's not responding\n");
         return 1;
     }
 
     if(!rpc->create("sgsr-ui"))
         fprintf(stderr, "Error: Failed to create rpc\n");
 
+    // Registered as early as possible, KDE Plasma shows its own tray item for flatpak applications without windows or a tray item
+    auto tray = std::make_unique<gsr::Tray>();
+    tray->init(resources_path, !config.has_value() || config.value().main_config.show_tray_icon);
+
     if(gsr::pidof("sgsr", -1) != -1) {
-        const char *args[] = {
-            "gsr-notify", "--text", TR("GPU Screen Recorder is already running in another process. Please close it before using GPU Screen Recorder UI."),
-            "--timeout", "5.0", "--icon-color", "ffffff", "--icon", gsr_icon_path.c_str(), "--bg-color", "ff0000", nullptr
-        };
-        gsr::exec_program_daemonized(args);
+        show_standalone_wayland_notification(
+            gsr_icon_path,
+            TR("GPU Screen Recorder is already running in another process. Please close it before using GPU Screen Recorder UI."),
+            rounded_corners);
     }
 
     // Open the Wayland display ourselves (so we can route through the flatpak
     // host bridge) and lend it to mgl. Owned and disconnected by main(), see
     // the bottom of this function.
-    struct wl_display *wayland_dpy = nullptr;
-    if(getenv("WAYLAND_DISPLAY"))
-        wayland_dpy = gsr::wayland_connect_to_host();
-
-    const mgl_window_system mgl_backend = gsr::is_wayland_layer_shell_overlay_session()
-        ? MGL_WINDOW_SYSTEM_WAYLAND
-        : MGL_WINDOW_SYSTEM_X11;
-    const int mgl_init_result = (mgl_backend == MGL_WINDOW_SYSTEM_WAYLAND && wayland_dpy)
+    struct wl_display *wayland_dpy = gsr::wayland_connect_to_host();
+    const int mgl_init_result = wayland_dpy
         ? mgl_init_with_wayland_display(wayland_dpy)
-        : mgl_init(mgl_backend);
+        : mgl_init(MGL_WINDOW_SYSTEM_WAYLAND);
     if(mgl_init_result != 0) {
-        fprintf(stderr, "Error: failed to initialize mgl. Failed to connect to the %s server or set up opengl\n",
-            mgl_backend == MGL_WINDOW_SYSTEM_WAYLAND ? "Wayland" : "X11");
+        fprintf(stderr, "Error: failed to initialize mgl. Failed to connect to the Wayland server or set up opengl\n");
         if(wayland_dpy)
             wl_display_disconnect(wayland_dpy);
         return 1;
@@ -261,23 +312,17 @@ int main(int argc, char **argv) {
         exit(1);
     }
 
-    const gsr::DisplayServer display_server = gsr_info.system_info.display_server;
-    if(display_server == gsr::DisplayServer::WAYLAND) {
-        fprintf(stderr, "Warning: Wayland doesn't support this program properly and XWayland is required. Things may not work as expected. Use X11 if you experience issues.\n");
-    } else {
-        // Cant get window texture when prime-run is used
-        disable_prime_run();
-    }
-
     gsr::SupportedCaptureOptions capture_options = gsr::get_supported_capture_options(gsr_info);
 
     mgl_context *context = mgl_get_context();
 
-    egl_functions egl_funcs;
+    gsr::egl_functions egl_funcs;
     egl_funcs.eglGetError = (decltype(egl_funcs.eglGetError))context->gl.eglGetProcAddress("eglGetError");
     egl_funcs.eglCreateImage = (decltype(egl_funcs.eglCreateImage))context->gl.eglGetProcAddress("eglCreateImage");
     egl_funcs.eglDestroyImage = (decltype(egl_funcs.eglDestroyImage))context->gl.eglGetProcAddress("eglDestroyImage");
     egl_funcs.glEGLImageTargetTexture2DOES = (decltype(egl_funcs.glEGLImageTargetTexture2DOES))context->gl.eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    egl_funcs.eglQueryDisplayAttribEXT = (decltype(egl_funcs.eglQueryDisplayAttribEXT))context->gl.eglGetProcAddress("eglQueryDisplayAttribEXT");
+    egl_funcs.eglQueryDeviceStringEXT = (decltype(egl_funcs.eglQueryDeviceStringEXT))context->gl.eglGetProcAddress("eglQueryDeviceStringEXT");
 
     if(!egl_funcs.eglGetError || !egl_funcs.eglCreateImage || !egl_funcs.eglDestroyImage || !egl_funcs.glEGLImageTargetTexture2DOES) {
         fprintf(stderr, "Error: required opengl functions not available on your system\n");
@@ -296,14 +341,16 @@ int main(int argc, char **argv) {
 
     rpc_add_commands(rpc.get(), overlay.get());
 
-    // SourisGSR system tray (sgsr-ui only, never in the SDK). Silent when no
-    // StatusNotifierWatcher is available (e.g. headless, flatpak filtering).
-    auto tray = std::make_unique<gsr::TrayIcon>();
-    const bool want_tray = !config.has_value() || config.value().main_config.show_tray_icon;
-    if(want_tray && !tray->start()) {
-        fprintf(stderr, "Info: system tray unavailable, continuing without tray icon\n");
-        tray->stop();
-    }
+    tray->on_toggle_show = [&overlay]() { overlay->toggle_show(); };
+    tray->on_toggle_record = [&overlay]() { overlay->toggle_record(gsr::RecordForceType::NONE); };
+    tray->on_toggle_replay = [&overlay]() { overlay->toggle_replay(); };
+    tray->on_save_replay = [&overlay]() { overlay->save_replay(); };
+    tray->on_quit = [&overlay]() {
+        overlay->stop_record();
+        overlay->stop_replay();
+        overlay->stop_stream();
+        overlay->exit("exit");
+    };
 
     // Evacuating from lennart's botnet to XDG (a.k.a. 'the spec that nobody actually follows').
     // TODO: Remove all this garbage related to systemd in 1-2 months and remove the systemd service file as well.
@@ -321,6 +368,7 @@ int main(int argc, char **argv) {
                 gsr::NotificationType::NOTICE, nullptr, gsr::NotificationLevel::ERROR);
         } else {
             gsr::disable_systemd_service(deprecated_systemd_service_name);
+            gsr::remove_flatpak_systemd_service_file(deprecated_systemd_service_name);
             overlay->show_notification(
                 TR("GPU Screen Recorder UI startup has been switched from systemd service to XDG autostart."),
                 8.0, mgl::Color(255, 255, 255), gsr::get_color_theme().tint_color,
@@ -333,16 +381,23 @@ int main(int argc, char **argv) {
     // TODO: Add hotkeys in Overlay when using x11 global hotkeys. The hotkeys in Overlay should duplicate each key that is used for x11 global hotkeys.
 
     std::string exit_reason;
-    mgl::Clock frame_delta_clock;
+    mgl::Clock timer;
+    double frame_prev_time = 0.0;
 
     while(running && mgl_is_connected_to_display_server() && !overlay->should_exit(exit_reason)) {
-        const double frame_delta_seconds = frame_delta_clock.restart();
+        const double frame_start_time_seconds = timer.get_elapsed_time_seconds();
+        const double frame_delta_seconds = frame_start_time_seconds - frame_prev_time;
+        frame_prev_time = frame_start_time_seconds;
         gsr::set_frame_delta_seconds(frame_delta_seconds);
+        gsr::set_frame_start_time_seconds(frame_start_time_seconds);
 
         rpc->poll();
+        tray->set_icon(get_tray_icon(overlay.get()));
+        tray->set_enabled(overlay->get_config().main_config.show_tray_icon);
+        tray->poll();
         overlay->handle_events();
         if(!overlay->draw()) {
-            usleep(100 * 1000); // 100ms
+            usleep(overlay->is_notification_visible() ? (16 * 1000) : (100 * 1000));
             mgl_ping_display_server();
         }
     }
@@ -350,8 +405,8 @@ int main(int argc, char **argv) {
     const bool connected_to_display_server = mgl_is_connected_to_display_server();
 
     fprintf(stderr, "Info: shutting down!\n");
-    tray->stop();
     rpc.reset();
+    tray.reset();
     overlay.reset();
     mgl_deinit();
     /* Disconnect the borrowed Wayland display only after mgl_deinit and the

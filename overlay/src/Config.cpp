@@ -103,6 +103,14 @@ namespace gsr {
         return result;
     }
 
+    bool JoystickHotkey::operator==(const JoystickHotkey &other) const {
+        return buttons == other.buttons && hold == other.hold;
+    }
+
+    bool JoystickHotkey::operator!=(const JoystickHotkey &other) const {
+        return !operator==(other);
+    }
+
     bool AudioTrack::operator==(const AudioTrack &other) const {
         return audio_inputs == other.audio_inputs && application_audio_invert == other.application_audio_invert;
     }
@@ -116,6 +124,7 @@ namespace gsr {
         const std::string default_pictures_save_directory = get_pictures_dir();
 
         set_hotkeys_to_default();
+        set_joystick_hotkeys_to_default();
 
         streaming_config.record_options.video_quality = "custom";
         streaming_config.record_options.audio_tracks_list.push_back({"",std::vector<std::string>{"default_output"}, false});
@@ -131,6 +140,8 @@ namespace gsr {
         replay_config.record_options.video_bitrate = 40000;
 
         screenshot_config.save_directory = default_pictures_save_directory;
+
+        video_editor_config.save_directory = default_videos_save_directory;
 
         if(!capture_options.monitors.empty()) {
             streaming_config.record_options.record_area_option = "focused_monitor";
@@ -165,6 +176,18 @@ namespace gsr {
         // The user can either set the hotkeys or click the button to set the hotkeys to default to automatically set them.
     }
 
+    void Config::set_joystick_hotkeys_to_default() {
+        main_config.joystick_toggle_show_hotkey = {"guide+menu", false};
+        main_config.joystick_toggle_replay_hotkey = {"guide+dpad_right", false};
+        main_config.joystick_save_replay_hotkey = {"guide+dpad_down", false};
+        main_config.joystick_save_1_min_replay_hotkey = {"guide+a", false};
+        main_config.joystick_save_10_min_replay_hotkey = {"guide+y", false};
+        main_config.joystick_toggle_record_hotkey = {"guide+dpad_left", false};
+        main_config.joystick_record_pause_unpause_hotkey = {"", false};
+        main_config.joystick_stream_start_stop_hotkey = {"", false};
+        main_config.joystick_take_screenshot_hotkey = {"guide+dpad_up", false};
+    }
+
     static std::optional<KeyValue> parse_key_value(std::string_view line) {
         const size_t space_index = line.find(' ');
         if(space_index == std::string_view::npos)
@@ -172,7 +195,7 @@ namespace gsr {
         return KeyValue{line.substr(0, space_index), line.substr(space_index + 1)};
     }
 
-    using ConfigValue = std::variant<bool*, std::string*, int32_t*, ConfigHotkey*, std::vector<std::string>*, std::vector<AudioTrack>*>;
+    using ConfigValue = std::variant<bool*, std::string*, int32_t*, ConfigHotkey*, JoystickHotkey*, std::vector<std::string>*, std::vector<AudioTrack>*>;
 
     static std::map<std::string_view, ConfigValue> get_config_options(Config &config) {
         return {
@@ -180,9 +203,20 @@ namespace gsr {
             {"main.software_encoding_warning_shown", &config.main_config.software_encoding_warning_shown},
             {"main.wayland_warning_shown", &config.main_config.wayland_warning_shown},
             {"main.exclude_metadata", &config.main_config.exclude_metadata},
+            {"main.rounded_corners", &config.main_config.rounded_corners},
             {"main.show_tray_icon", &config.main_config.show_tray_icon},
             {"main.hotkeys_enable_option", &config.main_config.hotkeys_enable_option},
             {"main.joystick_hotkeys_enable_option", &config.main_config.joystick_hotkeys_enable_option},
+            {"main.joystick_button_icons", &config.main_config.joystick_button_icons},
+            {"main.joystick_toggle_show_hotkey", &config.main_config.joystick_toggle_show_hotkey},
+            {"main.joystick_toggle_replay_hotkey", &config.main_config.joystick_toggle_replay_hotkey},
+            {"main.joystick_save_replay_hotkey", &config.main_config.joystick_save_replay_hotkey},
+            {"main.joystick_save_1_min_replay_hotkey", &config.main_config.joystick_save_1_min_replay_hotkey},
+            {"main.joystick_save_10_min_replay_hotkey", &config.main_config.joystick_save_10_min_replay_hotkey},
+            {"main.joystick_toggle_record_hotkey", &config.main_config.joystick_toggle_record_hotkey},
+            {"main.joystick_record_pause_unpause_hotkey", &config.main_config.joystick_record_pause_unpause_hotkey},
+            {"main.joystick_stream_start_stop_hotkey", &config.main_config.joystick_stream_start_stop_hotkey},
+            {"main.joystick_take_screenshot_hotkey", &config.main_config.joystick_take_screenshot_hotkey},
             {"main.tint_color", &config.main_config.tint_color},
             {"main.notification_speed", &config.main_config.notification_speed},
             {"main.language", &config.main_config.language},
@@ -201,6 +235,7 @@ namespace gsr {
             {"streaming.record_options.system_volume", &config.streaming_config.record_options.system_volume},
             {"streaming.record_options.app_volume", &config.streaming_config.record_options.app_volume},
             {"streaming.record_options.color_range", &config.streaming_config.record_options.color_range},
+            {"streaming.record_options.pixel_format", &config.streaming_config.record_options.pixel_format},
             {"streaming.record_options.video_quality", &config.streaming_config.record_options.video_quality},
             {"streaming.record_options.codec", &config.streaming_config.record_options.video_codec},
             {"streaming.record_options.audio_codec", &config.streaming_config.record_options.audio_codec},
@@ -254,6 +289,7 @@ namespace gsr {
             {"record.record_options.system_volume", &config.record_config.record_options.system_volume},
             {"record.record_options.app_volume", &config.record_config.record_options.app_volume},
             {"record.record_options.color_range", &config.record_config.record_options.color_range},
+            {"record.record_options.pixel_format", &config.record_config.record_options.pixel_format},
             {"record.record_options.video_quality", &config.record_config.record_options.video_quality},
             {"record.record_options.codec", &config.record_config.record_options.video_codec},
             {"record.record_options.audio_codec", &config.record_config.record_options.audio_codec},
@@ -285,6 +321,7 @@ namespace gsr {
             {"record.name_video_file_after_game", &config.record_config.name_video_file_after_game},
             {"record.organize_into_folders", &config.record_config.organize_into_folders},
             {"record.name_after_captured_application", &config.record_config.name_after_captured_application},
+            {"record.custom_script", &config.record_config.custom_script},
             {"record.save_directory", &config.record_config.save_directory},
             {"record.container", &config.record_config.container},
             {"record.start_stop_hotkey", &config.record_config.start_stop_hotkey},
@@ -305,6 +342,7 @@ namespace gsr {
             {"replay.record_options.system_volume", &config.replay_config.record_options.system_volume},
             {"replay.record_options.app_volume", &config.replay_config.record_options.app_volume},
             {"replay.record_options.color_range", &config.replay_config.record_options.color_range},
+            {"replay.record_options.pixel_format", &config.replay_config.record_options.pixel_format},
             {"replay.record_options.video_quality", &config.replay_config.record_options.video_quality},
             {"replay.record_options.codec", &config.replay_config.record_options.video_codec},
             {"replay.record_options.audio_codec", &config.replay_config.record_options.audio_codec},
@@ -337,6 +375,7 @@ namespace gsr {
             {"replay.name_video_file_after_game", &config.replay_config.name_video_file_after_game},
             {"replay.organize_into_folders", &config.replay_config.organize_into_folders},
             {"replay.name_after_captured_application", &config.replay_config.name_after_captured_application},
+            {"replay.custom_script", &config.replay_config.custom_script},
             {"replay.restart_replay_on_save", &config.replay_config.restart_replay_on_save},
             {"replay.only_start_replay_if_power_supply_connected", &config.replay_config.only_start_replay_if_power_supply_connected},
             {"replay.save_directory", &config.replay_config.save_directory},
@@ -356,7 +395,6 @@ namespace gsr {
             {"screenshot.image_quality", &config.screenshot_config.image_quality},
             {"screenshot.image_format", &config.screenshot_config.image_format},
             {"screenshot.record_cursor", &config.screenshot_config.record_cursor},
-            {"screenshot.restore_portal_session", &config.screenshot_config.restore_portal_session},
             {"screenshot.save_screenshot_in_game_folder", &config.screenshot_config.save_screenshot_in_game_folder},
             {"screenshot.name_screenshot_file_after_game", &config.screenshot_config.name_screenshot_file_after_game},
             {"screenshot.organize_into_folders", &config.screenshot_config.organize_into_folders},
@@ -370,6 +408,15 @@ namespace gsr {
             {"screenshot.take_screenshot_region_hotkey", &config.screenshot_config.take_screenshot_region_hotkey},
             {"screenshot.take_screenshot_window_hotkey", &config.screenshot_config.take_screenshot_window_hotkey},
             {"screenshot.custom_script", &config.screenshot_config.custom_script},
+
+            {"video_editor.only_play_sections", &config.video_editor_config.only_play_sections},
+            {"video_editor.volume", &config.video_editor_config.volume},
+            {"video_editor.precise_cutting", &config.video_editor_config.precise_cutting},
+            {"video_editor.device", &config.video_editor_config.device},
+            {"video_editor.gpu", &config.video_editor_config.gpu},
+            {"video_editor.save_in_same_directory_as_video", &config.video_editor_config.save_in_same_directory_as_video},
+            {"video_editor.save_directory", &config.video_editor_config.save_directory},
+            {"video_editor.recorded_videos_tab", &config.video_editor_config.recorded_videos_tab},
         };
     }
 
@@ -398,6 +445,11 @@ namespace gsr {
         if(config.replay_config.turn_on_replay_automatically_mode == "turn_on_at_fullscreen") {
             config.replay_config.turn_on_replay_automatically_mode = "turn_on_at_game_launch";
             modified = true;
+        }
+
+        if(config.video_editor_config.device.empty()) {
+            config.video_editor_config.device = config.video_editor_config.gpu;
+            config.video_editor_config.gpu.clear();
         }
 
         if(config.main_config.config_file_version <= 2) {
@@ -460,6 +512,13 @@ namespace gsr {
         return picojson::value(std::move(result));
     }
 
+    static picojson::value to_json(const JoystickHotkey &hotkey) {
+        picojson::object result;
+        result["buttons"] = to_json(hotkey.buttons);
+        result["hold"] = to_json(hotkey.hold);
+        return picojson::value(std::move(result));
+    }
+
     template <typename T>
     static picojson::value to_json(const std::vector<T> &items) {
         picojson::array result;
@@ -499,6 +558,12 @@ namespace gsr {
         return json.is<picojson::object>()
             && json_to_integer(json.get("key"), hotkey.key)
             && json_to_integer(json.get("modifiers"), hotkey.modifiers);
+    }
+
+    static bool from_json(const picojson::value &json, JoystickHotkey &hotkey) {
+        return json.is<picojson::object>()
+            && from_json(json.get("buttons"), hotkey.buttons)
+            && from_json(json.get("hold"), hotkey.hold);
     }
 
     template <typename T>
@@ -585,7 +650,7 @@ namespace gsr {
                 return true;
 
             auto it = config_options.find(key_value->key);
-            if(it == config_options.end())
+            if(it == config_options.end() || std::holds_alternative<JoystickHotkey*>(it->second))
                 return true;
 
             if(std::holds_alternative<bool*>(it->second)) {

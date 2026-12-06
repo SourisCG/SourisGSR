@@ -36,6 +36,7 @@ Started recording %s=Aufnahme %s gestartet
 Saved a %s recording of %s to "%s"=%s-Aufnahme von %s nach „%s“ gespeichert
 Saved a %s recording of %s=%s-Aufnahme von %s gespeichert
 Failed to start/save recording=Konnte Aufnahme nicht starten/speichern
+Recording settings have been modified. You may need to restart recording to apply the changes.=Die Aufnahmeeinstellungen wurden geändert. Möglicherweise musst du die Aufnahme neu starten, damit die Änderungen übernommen werden.
 
 # Notifications - Replay
 Replay stopped=Replay gestoppt
@@ -57,6 +58,9 @@ Streaming settings have been modified. You may need to restart streaming to appl
 Saved a screenshot of %s to "%s"=Bildschirmfoto von %s nach „%s“ gespeichert
 Saved a screenshot of %s=Bildschirmfoto von %s gespeichert
 Failed to take a screenshot=Konnte Bildschirmfoto nicht aufnehmen
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=Portalauswahl zurückgesetzt. Das Portal fragt dich bei der nächsten Verwendung, was du aufnehmen möchtest.
 
 # Error messages
 Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=Eine andere Instanz von GPU Screen Recorder UI läuft bereits. Drücke %s, um das UI zu öffnen.
@@ -112,7 +116,7 @@ GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install 
 Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=Wayland unterstützt GPU Screen Recorder UI nicht richtig, weshalb Dinge möglicherweise nicht wie erwartet funktionieren. Verwende X11, wenn du Fehler bemerkst.
 
 # CPU encoding warning
-Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers.=Auf deinem System ist nur CPU-Kodierung verfügbar. Entweder unterstützt dein System keine GPU-Kodierung oder du hast nicht die passenden Video-Kodierungstreiber installiert.
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=Auf deinem System ist nur CPU-Kodierung verfügbar. Entweder unterstützt dein System keine GPU-Kodierung oder du hast nicht die passenden Video-Kodierungstreiber installiert. Wenn du die Flatpak-Version dieser Software mit NVIDIA verwendest, führe „flatpak update“ aus und starte danach deinen Computer neu.
 
 # Hotkey conflicts
 Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=Einige Input Remapper auf dem System stehen in Konflikt mit GPU Screen Recorder.\nTastaturen werden nicht mehr erfasst, sodass Anwendungen jetzt die gedrückten Tastenkürzel empfangen können.
@@ -148,6 +152,7 @@ portal=Portal
 
 # Global Settings Page UI elements
 Accent color=Akzentfarbe
+Use rounded corners=Abgerundete Ecken verwenden
 Red=Rot
 Green=Grün
 Blue=Blau
@@ -181,10 +186,13 @@ Clear hotkeys=Tastenkürzel leeren
 Reset hotkeys to default=Tastenkürzel auf Standard zurücksetzen
 
 Enable controller hotkeys?=Controllerkürzel aktivieren?
-Press=Drücke
-and=und
+Controller button icons=Controller-Tastensymbole
+Generic=Generisch
+Press=Drücken
+Hold=Halten
 
 Notification speed:=Benachrichtungsgeschwindigkeit:
+Slow=Langsam
 Normal=Normal
 Fast=Schnell
 
@@ -214,7 +222,11 @@ GPU vendor: %s=GPU-Hersteller: %s
 
 # Hotkey configuration dialog
 Press a key combination to use for the hotkey: "%s"=Drücke eine Tastenkombination, die für das Tastaturkürzel verwendet werden soll: „%s“
-Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc to cancel or Backspace to remove the hotkey.=Alphanumerische Tasten können nicht alleine als Tastaturkürzel verwendet werden, sie müssen mit einem oder mehreren dieser Tasten kombiniert werden: alt, strg, umsch oder super.\nDrücke zum abbrechen ESC oder die Rücktaste, um das Tastaturkürzel zu entfernen
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=Alphanumerische Tasten können nicht alleine als Tastaturkürzel verwendet werden, sie müssen mit einem oder mehreren dieser Tasten kombiniert werden: alt, strg, umsch oder super.\nDrücke ESC oder klicke zum Abbrechen oder drücke die Rücktaste, um das Tastaturkürzel zu entfernen
+Press a controller button combination to use for the hotkey: "%s"=Drücke eine Tastenkombination auf dem Controller, die für das Kürzel verwendet werden soll: „%s“
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=Verwende eine Taste oder zwei gleichzeitig gedrückte Tasten. Nur die Home-, Select-, Share- und View-Taste können alleine verwendet werden.\nDrücke ESC oder klicke zum Abbrechen oder drücke die Rücktaste, um das Kürzel zu entfernen.
+This button can't be used alone, press it together with another button.=Diese Taste kann nicht alleine verwendet werden, drücke sie zusammen mit einer anderen Taste.
+Failed to read controller input=Controller-Eingabe konnte nicht gelesen werden
 
 # Hotkey action names (without colons - these appear in the dialog)
 Show/hide UI=Zeige/verstecke UI
@@ -233,17 +245,9 @@ Take a screenshot of a region=Bildschirmfoto eines Bereichs aufnehmen
 Take a screenshot of a window=Bildschirmfoto eines Fensters aufnehmen
 Take a screenshot with desktop portal=Bildschirmfoto mit Desktop-Portal aufnehmen
 
-# Controller hotkey descriptions
-to show/hide the UI=um das UI zu zeigen/verstecken
-to take a screenshot=um ein Bildschirmfoto aufzunehmende
-to save a replay=um ein Replay zu speichern
-to start/stop recording=um die Aufnahme zu starten/stoppen
-to turn replay on/off=um Replay an-/auszuschalten
-to save a 1 minute replay=um 1 Minute Replay zu speichern
-to save a 10 minute replay=um 10 Minuten Replay zu speichern
-
 # Error message for duplicate hotkey
 The hotkey %s is already used for something else=Das Tastenkürzel %s wird bereits für etwas anderes verwendet
+The hotkey conflicts with the hotkey for "%s"=Das Kürzel kollidiert mit dem Kürzel für „%s“
 
 
 # Screenshot settings page
@@ -253,7 +257,6 @@ Image=Bild
 File info=Dateiinformationen
 General=Allgemein
 Screenshot indicator=Bildschirmfoto-Anzeige
-Script=Skript
 File=Datei
 
 Back=Zurück
@@ -269,7 +272,7 @@ Screen=Bildschirm
 
 Image resolution limit:=Begrenzung der Bildauflösung:
 Change image resolution=Bildauflösung ändern
-Restore portal session=Portalsitzung wiederherstellen
+Reset selection=Auswahl zurücksetzen
 
 Image quality:=Bildqualität:
 Medium=Mittel
@@ -337,6 +340,7 @@ Custom...=Benutzerdefiniert…
 
 Organize videos into folders:=Videos in Ordnern organisieren:
 Name the video file after the captured application:=Videodatei nach der aufgenommenen Anwendung benennen:
+Command to run on the saved video:=Befehl, der für das gespeicherte Video ausgeführt werden soll:
 Yes, but only for videos of games=Ja, aber nur für Videos von Spielen
 
 Add audio track=Audiospur hinzufügen
@@ -379,6 +383,7 @@ Sync to content (Only X11 or desktop portal capture)=Synchronisiere mit Inhalt (
 
 # Color range
 Color range:=Farbbereich:
+Compress colors?=Farben komprimieren?
 Limited=Begrenzt
 Full=Voll
 
@@ -406,7 +411,7 @@ Audio track #%d=Audiospur #%d
 Track title:=Spurtitel:
 Output device=Ausgabegerät
 Input device:   =Eingabegerät:
-Estimated video file size per minute (excluding audio): %.2fMB=Geschätzte größe der Videodatei pro Minute (ohne Ton): %.2f MB
+Estimated video file size per minute (excluding audio): %s=Geschätzte größe der Videodatei pro Minute (ohne Ton): %s
 
 # Replay settings
 Directory to save replays:=Verzeichnis zum Speichern von Replays:
@@ -423,7 +428,7 @@ Turn on replay when this program starts=Schalte Replay an, wenn dieses Programm 
 Only turn on replay if a power supply is connected=Schalte Replay nur an, wenn eine Stromquelle angeschlossen ist
 Don't turn on replay automatically=Schalte Replay nicht automatisch an
 Restart replay on save=Starte Replay nach dem Speichern neu
-Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size.=Geschätzte maximale Videodateigröße %s: %.f MB.\nÄndere die Video-Bitrate oder die Replay-Dauer, um die Dateigröße zu ändern.
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=Geschätzte maximale Videodateigröße %s: %s.\nÄndere die Video-Bitrate oder die Replay-Dauer, um die Dateigröße zu ändern.
 
 # Streaming settings
 Stream service:=Streaming-Dienst:
@@ -438,3 +443,70 @@ Stream key:=Stream-Schlüssel:
 Bearer token (optional):=Bearer-Token (optional):
 Streaming info=Streaming-Informationen
 Streaming indicator=Streaming-Anzeige
+
+# System tray
+Show the UI=UI anzeigen
+Quit=Beenden
+Show system tray icon=Symbol im Infobereich anzeigen
+
+# Video editor
+No videos have been recorded yet=Es wurden noch keine Videos aufgenommen
+Video editor=Videoeditor
+Failed to play the video=Konnte Video nicht abspielen
+Insert section=Abschnitt einfügen
+Set start=Start setzen
+Set end=Ende setzen
+Remove section=Abschnitt entfernen
+Remove all sections=Alle Abschnitte entfernen
+Only play sections=Nur Abschnitte abspielen
+Audio tracks=Audiospuren
+Merge audio tracks=Audiospuren zusammenführen
+Precise cutting (slightly slower)=Präzises Schneiden (etwas langsamer)
+Target file size (MiB)=Zieldateigröße (MiB)
+Resolution=Auflösung
+(software)=(Software)
+Source file size: %s=Größe der Quelldatei: %s
+Render=Rendern
+Open folder=Ordner öffnen
+Failed to open the folder=Der Ordner konnte nicht geöffnet werden
+Render jobs=Render-Aufträge
+Cancel all=Alle abbrechen
+No active render jobs=Keine aktiven Render-Aufträge
+Source video: %s=Quellvideo: %s
+Duration: %s=Dauer: %s
+Video: fast cutting=Video: schnelles Schneiden
+Video: precise cutting=Video: präzises Schneiden
+Video: re-encoding=Video: neu kodieren
+%sMiB=%sMiB
+Audio tracks: %d=Audiospuren: %d
+Audio tracks: %d (merged)=Audiospuren: %d (zusammengeführt)
+File size: %s=Dateigröße: %s
+Delete video=Video löschen
+Delete=Löschen
+Are you sure you want to delete this video? This can't be undone.=Möchtest du dieses Video wirklich löschen? Das kann nicht rückgängig gemacht werden.
+Failed to delete the video=Das Video konnte nicht gelöscht werden
+Re-encode=Neu kodieren
+Enable re-encoding=Neukodierung aktivieren
+Source=Quelle
+Tonemap to SDR=Tonemapping zu SDR
+Compress colors (Y'UV 4:2:0)=Farben komprimieren (Y'UV 4:2:0)
+Preset:=Voreinstellung:
+Device to process the video with:=Gerät zur Verarbeitung des Videos:
+Auto=Automatisch
+CPU=CPU
+4chan (no audio)=4chan (ohne Ton)
+Save in the same directory as the video=Im selben Verzeichnis wie das Video speichern
+Rendering the edited video, this might take some time=Bearbeitetes Video wird gerendert, das kann eine Weile dauern
+Finished rendering the edited video=Rendern des bearbeiteten Videos abgeschlossen
+Failed to render the edited video=Das bearbeitete Video konnte nicht gerendert werden
+All=Alle
+Games=Spiele
+Other=Andere
+%d video=%d Video
+%d videos=%d Videos
+No videos of games have been recorded yet=Es wurden noch keine Videos von Spielen aufgenommen
+No videos outside of games have been recorded yet=Es wurden noch keine Videos außerhalb von Spielen aufgenommen
+See hotkeys:=Tastenkürzel anzeigen:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=Leertaste: Video pausieren oder fortsetzen\nF: Vollbild umschalten\nEscape: Vollbild verlassen\n.: Pausieren und ein Bild vorspringen\n,: Pausieren und ein Bild zurückspringen\nPfeil rechts: 5 Sekunden vorspulen\nPfeil links: 5 Sekunden zurückspulen\nEinfg: Einen Abschnitt an der aktuellen Position einfügen und den Abschnitt teilen, in dem die Position liegt\nPos1: Den Start eines Abschnitts auf die aktuelle Position setzen\nEnde: Das Ende eines Abschnitts auf die aktuelle Position setzen\nEntf: Den Abschnitt an der aktuellen Position entfernen\nRechtsklick und Ziehen in der Wiedergabeleiste: Einen Abschnitt erstellen\nLinksklick und Ziehen am Rand eines Abschnitts: Ihn verschieben
+Estimated size of the sections: %s=Geschätzte Größe der Abschnitte: %s
+Combined length of the sections: %s=Gesamtlänge der Abschnitte: %s

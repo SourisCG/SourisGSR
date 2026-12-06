@@ -106,9 +106,7 @@ namespace gsr {
             return;
 
         if(key_value->key == "display_server") {
-            if(key_value->value == "x11")
-                gsr_info->system_info.display_server = DisplayServer::X11;
-            else if(key_value->value == "wayland")
+            if(key_value->value == "wayland")
                 gsr_info->system_info.display_server = DisplayServer::WAYLAND;
         } else if(key_value->key == "supports_app_audio") {
             gsr_info->system_info.supports_app_audio = key_value->value == "yes";
@@ -133,6 +131,8 @@ namespace gsr {
                 gsr_info->gpu_info.vendor = GpuVendor::BROADCOM;
             else if(key_value->value == "apple")
                 gsr_info->gpu_info.vendor = GpuVendor::APPLE;
+            else if(key_value->value == "unknown")
+                gsr_info->gpu_info.vendor = GpuVendor::UNKNOWN;
         } else if(key_value->key == "card_path") {
             gsr_info->gpu_info.card_path = key_value->value;
         }
@@ -440,7 +440,7 @@ namespace gsr {
             case GpuVendor::INTEL:    return "intel";
             case GpuVendor::NVIDIA:   return "nvidia";
             case GpuVendor::BROADCOM: return "broadcom";
-            case GpuVendor::APPLE: return "apple";
+            case GpuVendor::APPLE:    return "apple";
         }
         return "unknown";
     }

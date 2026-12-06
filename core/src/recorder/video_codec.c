@@ -33,10 +33,21 @@ static int video_quality_to_codec_quality_value(enum AVCodecID codec_id, gsr_vid
     }
 }
 
-static int vbr_get_quality_parameter(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr) {
+static float get_hdr_qp_multiplier(enum AVCodecID codec_id) {
     // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    return video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply;
+    const float multiplier = 8.0f/10.0f;
+    switch(codec_id) {
+        case AV_CODEC_ID_H264:
+        case AV_CODEC_ID_HEVC:
+            return multiplier;
+        default:
+            return multiplier * 0.7f;
+    }
+}
+
+int video_codec_get_qp(enum AVCodecID codec_id, gsr_video_quality video_quality, bool hdr) {
+    const float qp_multiply = hdr ? get_hdr_qp_multiplier(codec_id) : 1.0f;
+    return video_quality_to_codec_quality_value(codec_id, video_quality) * qp_multiply;
 }
 
 AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVCodec *codec, const gsr_egl *egl, const gsr_recorder_settings *settings, int width, int height) {
@@ -94,7 +105,7 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
         codec_context->rc_buffer_size = codec_context->bit_rate;//codec_context->bit_rate / 10;
         codec_context->rc_initial_buffer_occupancy = 0;//codec_context->bit_rate;//codec_context->bit_rate * 1000;
     } else if(settings->bitrate_mode == GSR_BITRATE_MODE_VBR) {
-        const int quality = vbr_get_quality_parameter(codec_context, settings->video_quality, hdr);
+        const int quality = video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr);
         switch(settings->video_quality) {
             case GSR_VIDEO_QUALITY_MEDIUM:
                 codec_context->qmin = quality;
@@ -130,11 +141,8 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
         codec_context->mb_decision = 2;
 
     const bool uses_vaapi_encoder = !use_software_video_encoder && egl->gpu_info.vendor != GSR_GPU_VENDOR_NVIDIA && !video_codec_is_vulkan(settings->video_codec);
-    if(uses_vaapi_encoder && settings->bitrate_mode != GSR_BITRATE_MODE_CBR) {
-        // 8 bit / 10 bit = 80%, and increase it even more
-        const float quality_multiply = hdr ? (8.0f/10.0f * 0.7f) : 1.0f;
-        codec_context->global_quality = video_quality_to_codec_quality_value(codec_context->codec_id, settings->video_quality) * quality_multiply;
-    }
+    if(uses_vaapi_encoder && settings->bitrate_mode != GSR_BITRATE_MODE_CBR)
+        codec_context->global_quality = video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr);
 
     av_opt_set_int(codec_context->priv_data, "b_ref_mode", 0, 0);
     //av_opt_set_int(codec_context->priv_data, "cbr", true, 0);
@@ -190,7 +198,7 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
     return codec_context;
 }
 
-static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendor, gsr_color_depth color_depth, gsr_video_codec video_codec, AVDictionary **options) {
+static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendor, gsr_color_depth color_depth, gsr_video_codec video_codec, bool yuv444, AVDictionary **options) {
     #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(61, 17, 100)
     if(codec_context->codec_id == AV_CODEC_ID_H264) {
         // TODO: Only for vaapi
@@ -206,7 +214,9 @@ static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendo
             av_dict_set(options, "profile", "main", 0); // TODO: use professional instead?
         }
     } else if(codec_context->codec_id == AV_CODEC_ID_HEVC) {
-        if(color_depth == GSR_COLOR_DEPTH_10_BITS)
+        if(yuv444)
+            av_dict_set(options, "profile", "rext", 0);
+        else if(color_depth == GSR_COLOR_DEPTH_10_BITS)
             av_dict_set(options, "profile", "main10", 0);
         else
             av_dict_set(options, "profile", "main", 0);
@@ -224,10 +234,12 @@ static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendo
             if(color_depth == GSR_COLOR_DEPTH_10_BITS)
                 av_dict_set_int(options, "highbitdepth", 1, 0);
         } else {
-            av_dict_set_int(options, "profile", AV_PROFILE_AV1_MAIN, 0); // TODO: use professional instead?
+            av_dict_set_int(options, "profile", yuv444 ? AV_PROFILE_AV1_HIGH : AV_PROFILE_AV1_MAIN, 0); // TODO: use professional instead?
         }
     } else if(codec_context->codec_id == AV_CODEC_ID_HEVC) {
-        if(color_depth == GSR_COLOR_DEPTH_10_BITS)
+        if(yuv444)
+            av_dict_set_int(options, "profile", use_nvidia_values ? 2 : AV_PROFILE_HEVC_REXT, 0);
+        else if(color_depth == GSR_COLOR_DEPTH_10_BITS)
             av_dict_set_int(options, "profile", use_nvidia_values ? 1 : AV_PROFILE_HEVC_MAIN_10, 0);
         else
             av_dict_set_int(options, "profile", use_nvidia_values ? 0 : AV_PROFILE_HEVC_MAIN, 0);
@@ -235,21 +247,15 @@ static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendo
     #endif
 }
 
-static void video_software_set_qp(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr, AVDictionary **options) {
-    // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    av_dict_set_int(options, "qp", video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply, 0);
-}
-
 bool open_video_software(AVCodecContext *codec_context, const gsr_recorder_settings *settings) {
     const bool hdr = video_codec_is_hdr(settings->video_codec);
     AVDictionary *options = NULL;
 
     if(settings->bitrate_mode == GSR_BITRATE_MODE_QP)
-        video_software_set_qp(codec_context, settings->video_quality, hdr, &options);
+        av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
     av_dict_set(&options, "preset", "veryfast", 0);
-    av_dict_set(&options, "tune", "film", 0);
+    av_dict_set(&options, "tune", "zerolatency", 0);
     av_dict_set_int(&options, "forced-idr", 1, 0);
 
     if(codec_context->codec_id == AV_CODEC_ID_H264) {
@@ -302,25 +308,20 @@ static void video_set_rc(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr
     }
 }
 
-static void video_hardware_set_qp(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr, AVDictionary **options) {
-    // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    av_dict_set_int(options, "qp", video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply, 0);
-}
-
 bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gsr_egl *egl, const gsr_recorder_settings *settings) {
     const gsr_color_depth color_depth = video_codec_to_bit_depth(settings->video_codec);
     const bool hdr = video_codec_is_hdr(settings->video_codec);
     AVDictionary *options = NULL;
 
     if(settings->bitrate_mode == GSR_BITRATE_MODE_QP)
-        video_hardware_set_qp(codec_context, settings->video_quality, hdr, &options);
+        av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
     video_set_rc(settings->video_codec, egl->gpu_info.vendor, settings->bitrate_mode, &options);
 
     // TODO: Enable multipass
 
-    dict_set_profile(codec_context, egl->gpu_info.vendor, color_depth, settings->video_codec, &options);
+    const bool yuv444 = settings->pixel_format == GSR_PIXEL_FORMAT_YUV444;
+    dict_set_profile(codec_context, egl->gpu_info.vendor, color_depth, settings->video_codec, yuv444, &options);
 
     if(video_codec_is_vulkan(settings->video_codec)) {
         av_dict_set_int(&options, "async_depth", 3, 0);
@@ -348,6 +349,7 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         //     av_dict_set(&options, "tune", "ll", 0);
         // }
         av_dict_set(&options, "tune", "ll", 0);
+        av_dict_set(&options, "delay", "0", 0);
         av_dict_set_int(&options, "forced-idr", 1, 0);
 
         switch(settings->tune) {
@@ -372,15 +374,6 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
             //         av_dict_set_int(&options, "profile", AV_PROFILE_H264_HIGH_444, 0);
             //         break;
             // }
-        } else if(codec_context->codec_id == AV_CODEC_ID_AV1) {
-            switch(settings->pixel_format) {
-                case GSR_PIXEL_FORMAT_YUV420:
-                    av_dict_set(&options, "rgb_mode", "yuv420", 0);
-                    break;
-                case GSR_PIXEL_FORMAT_YUV444:
-                    av_dict_set(&options, "rgb_mode", "yuv444", 0);
-                    break;
-            }
         } else if(codec_context->codec_id == AV_CODEC_ID_HEVC) {
             //av_dict_set(&options, "pix_fmt", "yuv420p16le", 0);
         }
@@ -423,9 +416,9 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
     return true;
 }
 
-enum AVPixelFormat get_pixel_format(gsr_video_codec video_codec, gsr_gpu_vendor vendor, bool use_software_video_encoder) {
+enum AVPixelFormat get_pixel_format(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr_pixel_format pixel_format, bool use_software_video_encoder) {
     if(use_software_video_encoder) {
-        return AV_PIX_FMT_NV12;
+        return pixel_format == GSR_PIXEL_FORMAT_YUV444 ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_NV12;
     } else {
         if(video_codec_is_vulkan(video_codec))
             return AV_PIX_FMT_VULKAN;

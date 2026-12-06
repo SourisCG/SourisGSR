@@ -21,10 +21,10 @@ namespace gsr {
             return false;
         }
 
-        const char *args[] = { "sgsr-kwin-helper", NULL };
+        const char *args[] = { helper_program_path.c_str(), NULL };
         process_id = exec_program(args, &read_fd, false);
         if(process_id == -1) {
-            fprintf(stderr, "Error: DesktopEnvironmentKde: failed to execute sgsr-kwin-helper\n");
+            fprintf(stderr, "Error: DesktopEnvironmentKde: failed to execute %s\n", helper_program_path.c_str());
             return false;
         }
 

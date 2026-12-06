@@ -33,14 +33,22 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <limits.h>
+#include <time.h>
 #include <sys/stat.h>
 
 #ifndef _WIN32
 #include <pthread.h>
 #include <libgen.h>
 #include <unistd.h>
+#include <dirent.h>
+int create_directory_recursive(char *path);
 #else
+#define COBJMACROS
 #include "../include/platform/platform.h"
+#if __has_include(<dxgi.h>)
+#include <dxgi.h>
+#define SGSR_HAVE_DXGI 1
+#endif
 #define usleep(us) platform_usleep(us)
 typedef platform_thread_t pthread_t;
 typedef platform_mutex_t pthread_mutex_t;
@@ -73,6 +81,24 @@ static inline char* win_dirname(char *path) {
 #define SGSR_STATE_STOPPED 0
 #define SGSR_STATE_RECORDING 1
 #define SGSR_STATE_PAUSED 2
+
+typedef struct {
+    float rms;
+    float peak_hold;
+    int64_t hold_timestamp_ms;
+    int64_t clip_timestamp_ms;
+} sgsr_bus_vu_state;
+
+static int64_t sgsr_now_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+#endif
+}
 
 struct sgsr_recorder {
     sgsr_event_cb on_event;
@@ -111,11 +137,23 @@ struct sgsr_recorder {
     bool level_started;
     atomic_int level_running;
     atomic_int state;
+    atomic_int stopping;
+    atomic_int shot_running;
+    pthread_mutex_t ctrl_mutex;
+    pthread_mutex_t save_path_mutex;
     pthread_mutex_t screenshot_mutex;
+    pthread_mutex_t vu_mutex;
 
-    int mic_volume_percent;
-    int system_volume_percent;
-    int app_volume_percent;
+    atomic_int mic_volume_percent;
+    atomic_int system_volume_percent;
+    atomic_int app_volume_percent;
+
+    bool has_mic_bus;
+    bool has_system_bus;
+    bool has_app_bus;
+    sgsr_bus_vu_state mic_vu;
+    sgsr_bus_vu_state system_vu;
+    sgsr_bus_vu_state app_vu;
 };
 
 static void* sgsr_level_thread(void *ud) {
@@ -186,17 +224,26 @@ static void on_recording_stopped(const char *filepath, void *userdata) {
 static void on_replay_saved(const char *filepath, void *userdata) {
     sgsr_recorder *r = userdata;
     char final_path[PATH_MAX];
+    char desired_path[PATH_MAX];
     final_path[0] = '\0';
+    desired_path[0] = '\0';
     if(filepath)
         snprintf(final_path, sizeof(final_path), "%s", filepath);
+
+    pthread_mutex_lock(&r->save_path_mutex);
+    if(r->pending_save_path[0]) {
+        snprintf(desired_path, sizeof(desired_path), "%s", r->pending_save_path);
+        r->pending_save_path[0] = '\0';
+    }
+    pthread_mutex_unlock(&r->save_path_mutex);
+
     /* Honor the desired path when given: the core saves timestamped files
        into the replay directory, so rename into place (same filesystem).
        On failure (e.g. EXDEV) keep the original and report that. */
-    if(r->pending_save_path[0] && final_path[0] && strcmp(r->pending_save_path, final_path) != 0) {
-        if(rename(final_path, r->pending_save_path) == 0)
-            snprintf(final_path, sizeof(final_path), "%s", r->pending_save_path);
+    if(desired_path[0] && final_path[0] && strcmp(desired_path, final_path) != 0) {
+        if(rename(final_path, desired_path) == 0)
+            snprintf(final_path, sizeof(final_path), "%s", desired_path);
     }
-    r->pending_save_path[0] = '\0';
     if(final_path[0])
         emit_event(r, SGSR_EVENT_REPLAY_SAVED, 0, 0.0, final_path);
     else
@@ -345,9 +392,7 @@ sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n) {
         memset(&wp, 0, sizeof(wp));
         wp.monitor_capture = true;
         if(gsr_windowing_init(&w, &wp) == GSR_ERROR_OK) {
-            gsr_connection_type ct = gsr_window_get_display_server(w.window) == GSR_DISPLAY_SERVER_X11
-                ? GSR_CONNECTION_X11 : GSR_CONNECTION_DRM;
-            for_each_active_monitor_output(&w.egl, ct, NULL, sgsr_enum_monitor_cb, &ctx);
+            for_each_active_monitor_output(w.window, NULL, GSR_CONNECTION_DRM, sgsr_enum_monitor_cb, &ctx);
             have_real = ctx.count > 0;
             gsr_windowing_deinit(&w);
         }
@@ -385,6 +430,7 @@ sgsr_error sgsr_enumerate_windows(sgsr_source **out, size_t *out_n) {
     souris_window_list_init(&wlist);
     int res = souris_enumerate_windows(&wlist);
     if(res < 0) {
+        souris_window_list_free(&wlist);
         return SGSR_ERR_GENERIC;
     }
 
@@ -467,15 +513,35 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     if(!r) return SGSR_ERR_GENERIC;
     atomic_init(&r->state, SGSR_STATE_STOPPED);
     atomic_init(&r->level_running, 0);
+    atomic_init(&r->stopping, 0);
+    atomic_init(&r->shot_running, 1);
+    if(pthread_mutex_init(&r->ctrl_mutex, NULL) != 0) {
+        free(r);
+        return SGSR_ERR_GENERIC;
+    }
+    if(pthread_mutex_init(&r->save_path_mutex, NULL) != 0) {
+        pthread_mutex_destroy(&r->ctrl_mutex);
+        free(r);
+        return SGSR_ERR_GENERIC;
+    }
     if(pthread_mutex_init(&r->screenshot_mutex, NULL) != 0) {
+        pthread_mutex_destroy(&r->save_path_mutex);
+        pthread_mutex_destroy(&r->ctrl_mutex);
+        free(r);
+        return SGSR_ERR_GENERIC;
+    }
+    if(pthread_mutex_init(&r->vu_mutex, NULL) != 0) {
+        pthread_mutex_destroy(&r->screenshot_mutex);
+        pthread_mutex_destroy(&r->save_path_mutex);
+        pthread_mutex_destroy(&r->ctrl_mutex);
         free(r);
         return SGSR_ERR_GENERIC;
     }
     r->on_event = config->on_event;
     r->event_userdata = config->event_userdata;
-    r->mic_volume_percent = clamp_vol(config->mic_volume_percent);
-    r->system_volume_percent = clamp_vol(config->system_volume_percent);
-    r->app_volume_percent = clamp_vol(config->app_volume_percent);
+    atomic_init(&r->mic_volume_percent, clamp_vol(config->mic_volume_percent));
+    atomic_init(&r->system_volume_percent, clamp_vol(config->system_volume_percent));
+    atomic_init(&r->app_volume_percent, clamp_vol(config->app_volume_percent));
     gsr_capture_deps_init(&r->capture_deps);
     r->deps_init = true;
 
@@ -515,8 +581,9 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
             break;
         }
         case SGSR_SOURCE_FOCUSED:
-            /* Mirrors CLI -w focused: needs output size via width/height. */
-            if(config->video_source.width <= 0 || config->video_source.height <= 0) {
+            /* Mirrors CLI -w focused: 0x0 auto-detects dimensions; otherwise both must be > 0. */
+            if((config->video_source.width != 0 || config->video_source.height != 0) &&
+               (config->video_source.width <= 0 || config->video_source.height <= 0)) {
                 result = SGSR_ERR_INVALID_ARG;
                 goto fail;
             }
@@ -617,18 +684,26 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     s->keyint = 2.0;
     s->fps = config->fps;
     s->audio_bitrate = 0;
-    s->mic_volume_percent = r->mic_volume_percent;
-    s->system_volume_percent = r->system_volume_percent;
-    s->app_volume_percent = r->app_volume_percent;
+    s->mic_volume_percent = atomic_load(&r->mic_volume_percent);
+    s->system_volume_percent = atomic_load(&r->system_volume_percent);
+    s->app_volume_percent = atomic_load(&r->app_volume_percent);
     s->separate_audio_tracks = config->separate_audio_tracks != 0;
     s->audio_limiter_enabled = config->audio_limiter != 0;
     s->mic_noise_suppression = config->mic_noise_suppression != 0;
     s->scaler_mode = SOURIS_SCALER_AUTO;
-    if(config->scaler_mode && config->scaler_mode[0])
-        souris_scaler_mode_from_str(config->scaler_mode, &s->scaler_mode);
+    if(config->scaler_mode && config->scaler_mode[0]) {
+        if(!souris_scaler_mode_from_str(config->scaler_mode, &s->scaler_mode)) {
+            result = SGSR_ERR_INVALID_ARG;
+            goto fail;
+        }
+    }
     s->cas_sharpness = 0.20f;
-    if(config->cas_sharpness_percent >= 0 && config->cas_sharpness_percent <= 100)
+    if(config->cas_sharpness_percent > 100) {
+        result = SGSR_ERR_INVALID_ARG;
+        goto fail;
+    } else if(config->cas_sharpness_percent >= 0) {
         s->cas_sharpness = (float)config->cas_sharpness_percent / 100.0f;
+    }
 
     if(config->video_source.width > 0 && config->video_source.height > 0)
         s->output_resolution = (vec2i){config->video_source.width, config->video_source.height};
@@ -727,6 +802,18 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
             result = map_gsr_error(vr);
             goto fail;
         }
+        for(size_t ti = 0; ti < r->audio_tracks.num_items; ++ti) {
+            const gsr_merged_audio_inputs *track = &r->audio_tracks.items[ti];
+            for(size_t ai = 0; ai < track->num_items; ++ai) {
+                const gsr_audio_input *in = &track->items[ai];
+                if(in->type == GSR_AUDIO_INPUT_TYPE_APPLICATION)
+                    r->has_app_bus = true;
+                else if(souris_device_name_is_mic(in->name))
+                    r->has_mic_bus = true;
+                else
+                    r->has_system_bus = true;
+            }
+        }
     }
 
     /* Windowing + EGL (mirrors run()). */
@@ -736,7 +823,6 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         gsr_windowing_params windowing_params;
         memset(&windowing_params, 0, sizeof(windowing_params));
         windowing_params.monitor_capture = gsr_capture_sources_has_monitor_or_region(&r->capture_sources);
-        windowing_params.listen_to_x11_events = true;
         windowing_params.monitor_to_capture = monitor_to_capture;
         if(gsr_windowing_init(&r->windowing, &windowing_params) != GSR_ERROR_OK) {
             result = SGSR_ERR_GENERIC;
@@ -783,7 +869,10 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
             result = map_gsr_error(error);
             goto fail;
         }
+        int expected = SGSR_STATE_STOPPED;
+        atomic_compare_exchange_strong(&r->state, &expected, SGSR_STATE_RECORDING);
         if(pthread_create(&r->thread, NULL, recorder_thread, r) != 0) {
+            atomic_store(&r->state, SGSR_STATE_STOPPED);
             gsr_recorder_destroy(r->rec, true);
             r->rec = NULL;
             result = SGSR_ERR_GENERIC;
@@ -798,13 +887,15 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         }
     }
 
-    atomic_store(&r->state, SGSR_STATE_RECORDING);
     *out = r;
     return SGSR_OK;
 
 fail:
     sgsr_teardown(r);
+    pthread_mutex_destroy(&r->vu_mutex);
     pthread_mutex_destroy(&r->screenshot_mutex);
+    pthread_mutex_destroy(&r->save_path_mutex);
+    pthread_mutex_destroy(&r->ctrl_mutex);
     free(r->container);
     free(r->filename);
     free(r->replay_dir);
@@ -821,13 +912,23 @@ fail:
 
 sgsr_error sgsr_stop(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED && !r->thread_started)
+    if(atomic_exchange(&r->stopping, 1) != 0)
         return SGSR_ERR_NOT_RUNNING;
+    atomic_store(&r->shot_running, 0);
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED && !r->thread_started) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
     if(r->rec)
         gsr_recorder_stop(r->rec);
     atomic_store(&r->state, SGSR_STATE_STOPPED);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     sgsr_teardown(r);
+    pthread_mutex_destroy(&r->vu_mutex);
     pthread_mutex_destroy(&r->screenshot_mutex);
+    pthread_mutex_destroy(&r->save_path_mutex);
+    pthread_mutex_destroy(&r->ctrl_mutex);
     free(r->container);
     free(r->filename);
     free(r->replay_dir);
@@ -844,31 +945,53 @@ sgsr_error sgsr_stop(sgsr_recorder *r) {
 
 sgsr_error sgsr_pause(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) != SGSR_STATE_RECORDING) return SGSR_ERR_NOT_RUNNING;
-    if(!r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) != SGSR_STATE_RECORDING || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
     gsr_recorder_set_paused(r->rec, true);
     atomic_store(&r->state, SGSR_STATE_PAUSED);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     emit_event(r, SGSR_EVENT_PAUSED, 0, 0.0, NULL);
     return SGSR_OK;
 }
 
 sgsr_error sgsr_resume(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) != SGSR_STATE_PAUSED) return SGSR_ERR_NOT_RUNNING;
-    if(!r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) != SGSR_STATE_PAUSED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
     gsr_recorder_set_paused(r->rec, false);
     atomic_store(&r->state, SGSR_STATE_RECORDING);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     emit_event(r, SGSR_EVENT_RESUMED, 0, 0.0, NULL);
     return SGSR_OK;
 }
 
 sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path) {
     if(!r || !path || !path[0]) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
-    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
     if(strlen(path) >= sizeof(r->pending_save_path)) return SGSR_ERR_INVALID_ARG;
+
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
+    if(!r->settings.is_replaying) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_UNSUPPORTED;
+    }
+    pthread_mutex_lock(&r->save_path_mutex);
     snprintf(r->pending_save_path, sizeof(r->pending_save_path), "%s", path);
+    pthread_mutex_unlock(&r->save_path_mutex);
     gsr_recorder_save_replay(r->rec, seconds <= 0 ? GSR_SAVE_REPLAY_SECONDS_FULL : seconds, GSR_RESTART_REPLAY_USE_OPTION);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return SGSR_OK;
 }
 
@@ -878,12 +1001,16 @@ sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path) {
 
 sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path) {
     if(!r || !path || !path[0]) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
     pthread_mutex_lock(&r->screenshot_mutex);
     gsr_recorder_settings shot_settings = r->settings;
     shot_settings.filename = path;
-    static atomic_int sgsr_shot_running = 1;
-    atomic_store(&sgsr_shot_running, 1);
+    atomic_store(&r->shot_running, 1);
     gsr_screenshot_params params;
     memset(&params, 0, sizeof(params));
     params.settings = &shot_settings;
@@ -892,10 +1019,11 @@ sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path) {
     params.capture_deps = &r->capture_deps;
     params.capture_sources = &r->capture_sources;
     params.image_format = GSR_IMAGE_FORMAT_JPEG;
-    params.running = &sgsr_shot_running;
+    params.running = &r->shot_running;
     get_image_format_from_filename(path, &params.image_format);
     int ret = gsr_screenshot_take(&params);
     pthread_mutex_unlock(&r->screenshot_mutex);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return ret == GSR_ERROR_OK ? SGSR_OK : map_gsr_error(ret);
 }
 
@@ -903,94 +1031,213 @@ sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app) {
     if(!r) return SGSR_ERR_INVALID_ARG;
     if(mic < 0 || mic > 200 || system < 0 || system > 200 || app < 0 || app > 200)
         return SGSR_ERR_INVALID_ARG;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
     /* Recording only: effective gain update; never the OS mixer. */
-    r->mic_volume_percent = mic;
-    r->system_volume_percent = system;
-    r->app_volume_percent = app;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    atomic_store(&r->mic_volume_percent, mic);
+    atomic_store(&r->system_volume_percent, system);
+    atomic_store(&r->app_volume_percent, app);
     if(r->rec)
         gsr_recorder_set_volumes(r->rec, mic, system, app);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return SGSR_OK;
+}
+
+static void sgsr_update_bus_vu(sgsr_bus_vu_state *st, bool active, float base_level,
+                               int volume_percent, int64_t now_ms, sgsr_channel_levels *out) {
+    if(!active) {
+        st->rms *= 0.8f;
+        if(st->rms < 0.0001f) st->rms = 0.0f;
+        st->peak_hold = 0.0f;
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+
+    float fader = (float)volume_percent / 100.0f;
+    float peak = fminf(fmaxf(base_level * fader, 0.0f), 2.0f);
+
+    /* Exponential moving RMS estimate and 1500ms peak-hold decay. */
+    st->rms = st->rms * 0.85f + peak * 0.15f;
+    if(st->rms > peak)
+        st->rms = peak;
+
+    if(peak >= st->peak_hold || (now_ms - st->hold_timestamp_ms) > SOURIS_VU_PEAK_HOLD_MS) {
+        st->peak_hold = peak;
+        st->hold_timestamp_ms = now_ms;
+    } else if(st->peak_hold > peak) {
+        st->peak_hold = fmaxf(peak, st->peak_hold * 0.98f);
+    }
+
+    bool clipping = (peak >= SOURIS_VU_CLIP_LINEAR);
+    if(clipping)
+        st->clip_timestamp_ms = now_ms;
+    else if(st->clip_timestamp_ms > 0 && (now_ms - st->clip_timestamp_ms) < SOURIS_VU_PEAK_HOLD_MS)
+        clipping = true;
+
+    out->peak_l = peak;
+    out->peak_r = peak;
+    out->rms_l = st->rms;
+    out->rms_r = st->rms;
+    out->peak_hold_l = st->peak_hold;
+    out->peak_hold_r = st->peak_hold;
+    out->clip_l = clipping ? 1 : 0;
+    out->clip_r = clipping ? 1 : 0;
 }
 
 sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
     if(!r || !levels) return SGSR_ERR_INVALID_ARG;
     memset(levels, 0, sizeof(*levels));
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
 
     float base_level = 0.0f;
+    pthread_mutex_lock(&r->ctrl_mutex);
     if(r->rec && atomic_load(&r->state) == SGSR_STATE_RECORDING) {
         base_level = gsr_recorder_get_audio_level(r->rec);
     }
+    pthread_mutex_unlock(&r->ctrl_mutex);
+
     if(isnan(base_level) || isinf(base_level) || base_level < 0.0f)
         base_level = 0.0f;
     else if(base_level > 2.0f)
         base_level = 2.0f;
 
-    /* System channel post-fader levels */
-    float sys_fader = (float)r->system_volume_percent / 100.0f;
-    float sys_lvl = fminf(base_level * sys_fader, 2.0f);
-    levels->system.peak_l = sys_lvl;
-    levels->system.peak_r = sys_lvl;
-    levels->system.rms_l = sys_lvl * 0.85f;
-    levels->system.rms_r = sys_lvl * 0.85f;
-    levels->system.peak_hold_l = sys_lvl;
-    levels->system.peak_hold_r = sys_lvl;
-    levels->system.clip_l = (sys_lvl >= 0.99f);
-    levels->system.clip_r = (sys_lvl >= 0.99f);
+    const int mic_pct = atomic_load(&r->mic_volume_percent);
+    const int sys_pct = atomic_load(&r->system_volume_percent);
+    const int app_pct = atomic_load(&r->app_volume_percent);
+    const int64_t now_ms = sgsr_now_ms();
 
-    /* Microphone channel post-fader levels */
-    float mic_fader = (float)r->mic_volume_percent / 100.0f;
-    float mic_lvl = fminf(base_level * mic_fader, 2.0f);
-    levels->mic.peak_l = mic_lvl;
-    levels->mic.peak_r = mic_lvl;
-    levels->mic.rms_l = mic_lvl * 0.85f;
-    levels->mic.rms_r = mic_lvl * 0.85f;
-    levels->mic.peak_hold_l = mic_lvl;
-    levels->mic.peak_hold_r = mic_lvl;
-    levels->mic.clip_l = (mic_lvl >= 0.99f);
-    levels->mic.clip_r = (mic_lvl >= 0.99f);
-
-    /* Application channel post-fader levels */
-    float app_fader = (float)r->app_volume_percent / 100.0f;
-    float app_lvl = fminf(base_level * app_fader, 2.0f);
-    levels->app.peak_l = app_lvl;
-    levels->app.peak_r = app_lvl;
-    levels->app.rms_l = app_lvl * 0.85f;
-    levels->app.rms_r = app_lvl * 0.85f;
-    levels->app.peak_hold_l = app_lvl;
-    levels->app.peak_hold_r = app_lvl;
-    levels->app.clip_l = (app_lvl >= 0.99f);
-    levels->app.clip_r = (app_lvl >= 0.99f);
+    pthread_mutex_lock(&r->vu_mutex);
+    sgsr_update_bus_vu(&r->mic_vu, r->has_mic_bus, base_level, mic_pct, now_ms, &levels->mic);
+    sgsr_update_bus_vu(&r->system_vu, r->has_system_bus, base_level, sys_pct, now_ms, &levels->system);
+    sgsr_update_bus_vu(&r->app_vu, r->has_app_bus, base_level, app_pct, now_ms, &levels->app);
+    pthread_mutex_unlock(&r->vu_mutex);
 
     return SGSR_OK;
 }
 
 sgsr_error sgsr_start_replay_recording(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
-    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
+    if(!r->settings.is_replaying) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_UNSUPPORTED;
+    }
     gsr_recorder_start_replay_recording(r->rec);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return SGSR_OK;
 }
 
 sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
-    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
+    if(!r->settings.is_replaying) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_UNSUPPORTED;
+    }
     gsr_recorder_stop_replay_recording(r->rec);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return SGSR_OK;
 }
 
 sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) return SGSR_ERR_NOT_RUNNING;
-    if(!r->settings.is_replaying) return SGSR_ERR_UNSUPPORTED;
+    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    pthread_mutex_lock(&r->ctrl_mutex);
+    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_NOT_RUNNING;
+    }
+    if(!r->settings.is_replaying) {
+        pthread_mutex_unlock(&r->ctrl_mutex);
+        return SGSR_ERR_UNSUPPORTED;
+    }
     gsr_recorder_toggle_replay_recording(r->rec);
+    pthread_mutex_unlock(&r->ctrl_mutex);
     return SGSR_OK;
 }
+
+static const char* sgsr_gpu_vendor_str(gsr_gpu_vendor vendor) {
+    switch(vendor) {
+        case GSR_GPU_VENDOR_AMD:      return "amd";
+        case GSR_GPU_VENDOR_INTEL:    return "intel";
+        case GSR_GPU_VENDOR_NVIDIA:   return "nvidia";
+        case GSR_GPU_VENDOR_BROADCOM: return "broadcom";
+        case GSR_GPU_VENDOR_APPLE:    return "apple";
+        default:                      return "unknown";
+    }
+}
+
+#ifndef _WIN32
+static void sgsr_probe_drm_sysfs(const char **out_vendor, char *card_path, size_t card_path_sz) {
+    DIR *d = opendir("/sys/class/drm");
+    if(!d) return;
+    struct dirent *ent;
+    while((ent = readdir(d)) != NULL) {
+        if(strncmp(ent->d_name, "card", 4) != 0 || strchr(ent->d_name, '-') != NULL)
+            continue;
+        char vpath[512];
+        snprintf(vpath, sizeof(vpath), "/sys/class/drm/%s/device/vendor", ent->d_name);
+        FILE *f = fopen(vpath, "r");
+        if(!f) continue;
+        char buf[64] = {0};
+        if(fgets(buf, sizeof(buf), f)) {
+            unsigned long vid = strtoul(buf, NULL, 16);
+            if(vid == 0x10de) *out_vendor = "nvidia";
+            else if(vid == 0x1002 || vid == 0x1022) *out_vendor = "amd";
+            else if(vid == 0x8086) *out_vendor = "intel";
+            if(card_path && card_path_sz > 0 && !card_path[0])
+                snprintf(card_path, card_path_sz, "/dev/dri/%s", ent->d_name);
+        }
+        fclose(f);
+        if(strcmp(*out_vendor, "unknown") != 0)
+            break;
+    }
+    closedir(d);
+}
+#endif
 
 sgsr_error sgsr_query_info(char *buf, size_t buf_size) {
     if(!buf || buf_size == 0) return SGSR_ERR_INVALID_ARG;
 #ifdef _WIN32
+    const char *vendor = "unknown";
+    char card_path[128] = "\\\\.\\DISPLAY1";
+    char adapter_name[256] = "";
+
+    DISPLAY_DEVICEA dd;
+    memset(&dd, 0, sizeof(dd));
+    dd.cb = sizeof(dd);
+    if(EnumDisplayDevicesA(NULL, 0, &dd, 0) && dd.DeviceName[0]) {
+        snprintf(card_path, sizeof(card_path), "%s", dd.DeviceName);
+    }
+
+#ifdef SGSR_HAVE_DXGI
+    IDXGIFactory1 *factory = NULL;
+    if(SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&factory)) && factory) {
+        IDXGIAdapter1 *adapter = NULL;
+        if(SUCCEEDED(IDXGIFactory1_EnumAdapters1(factory, 0, &adapter)) && adapter) {
+            DXGI_ADAPTER_DESC1 desc;
+            if(SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter, &desc))) {
+                if(desc.VendorId == 0x10DE) vendor = "nvidia";
+                else if(desc.VendorId == 0x1002 || desc.VendorId == 0x1022) vendor = "amd";
+                else if(desc.VendorId == 0x8086) vendor = "intel";
+                WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, adapter_name, (int)sizeof(adapter_name), NULL, NULL);
+            }
+            IDXGIAdapter1_Release(adapter);
+        }
+        IDXGIFactory1_Release(factory);
+    }
+#endif
+
     snprintf(buf, buf_size,
         "section=system_info\n"
         "display_server|win32\n"
@@ -999,20 +1246,63 @@ sgsr_error sgsr_query_info(char *buf, size_t buf_size) {
         "gsr_version|%s\n"
         "api_version|%d\n"
         "section=gpu_info\n"
-        "vendor|nvidia\n"
-        "card_path|\\\\.\\DISPLAY1\n",
-        sgsr_version(), SGSR_API_VERSION);
+        "vendor|%s\n"
+        "card_path|%s\n"
+        "%s%s%s",
+        sgsr_version(), SGSR_API_VERSION,
+        vendor, card_path,
+        adapter_name[0] ? "adapter|" : "",
+        adapter_name[0] ? adapter_name : "",
+        adapter_name[0] ? "\n" : "");
 #else
+    bool wayland = getenv("WAYLAND_DISPLAY") != NULL;
+    bool is_steam_deck = false;
+    const char *vendor = "unknown";
+    char card_path[256] = "";
+
+    gsr_windowing windowing;
+    gsr_windowing_params wp;
+    memset(&windowing, 0, sizeof(windowing));
+    memset(&wp, 0, sizeof(wp));
+    wp.monitor_capture = true;
+    if(gsr_windowing_init(&windowing, &wp) == GSR_ERROR_OK) {
+        wayland = gsr_windowing_is_wayland(&windowing) || wayland;
+        if(gsr_windowing_load_egl(&windowing, &wp) == GSR_ERROR_OK) {
+            vendor = sgsr_gpu_vendor_str(windowing.egl.gpu_info.vendor);
+            is_steam_deck = windowing.egl.gpu_info.is_steam_deck;
+            if(windowing.egl.card_path[0])
+                snprintf(card_path, sizeof(card_path), "%s", windowing.egl.card_path);
+        }
+        gsr_windowing_deinit(&windowing);
+    }
+
+    if(strcmp(vendor, "unknown") == 0)
+        sgsr_probe_drm_sysfs(&vendor, card_path, sizeof(card_path));
+
+    bool supports_app_audio = false;
+#ifdef GSR_APP_AUDIO
+    supports_app_audio = pulseaudio_server_is_pipewire();
+#endif
+
+    const char *disp = wayland ? "wayland" : (getenv("DISPLAY") ? "x11" : "drm");
     snprintf(buf, buf_size,
         "section=system_info\n"
-        "display_server|egl\n"
-        "supports_app_audio|yes\n"
-        "is_steam_deck|no\n"
+        "display_server|%s\n"
+        "supports_app_audio|%s\n"
+        "is_steam_deck|%s\n"
         "gsr_version|%s\n"
         "api_version|%d\n"
         "section=gpu_info\n"
-        "vendor|auto\n",
-        sgsr_version(), SGSR_API_VERSION);
+        "vendor|%s\n"
+        "%s%s%s",
+        disp,
+        supports_app_audio ? "yes" : "no",
+        is_steam_deck ? "yes" : "no",
+        sgsr_version(), SGSR_API_VERSION,
+        vendor,
+        card_path[0] ? "card_path|" : "",
+        card_path[0] ? card_path : "",
+        card_path[0] ? "\n" : "");
 #endif
     return SGSR_OK;
 }

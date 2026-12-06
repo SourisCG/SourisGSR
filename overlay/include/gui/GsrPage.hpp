@@ -20,7 +20,10 @@ namespace gsr {
         mgl::vec2f get_inner_size() override;
 
         void set_margins(float top, float bottom, float left, float right);
+        void set_width(float width);
         void add_button(const std::string &text, const std::string &id, mgl::Color color);
+        void set_button_visible(const std::string &id, bool visible);
+        void set_icon(mgl::Texture *texture);
 
         std::function<void(const std::string &id)> on_click;
     private:
@@ -42,8 +45,10 @@ namespace gsr {
         float margin_bottom_scale = 0.0f;
         float margin_left_scale = 0.0f;
         float margin_right_scale = 0.0f;
+        float width = 0.0f;
         mgl::Text top_text;
         mgl::Text bottom_text;
+        mgl::Texture *icon_texture = nullptr;
         std::vector<ButtonItem> buttons;
     };
 }

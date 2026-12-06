@@ -15,12 +15,26 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audioclientactivationparams.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <ksmedia.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 #include <math.h>
+#include <atomic>
+
+extern "C" {
+#include <libswresample/swresample.h>
+#include <libavutil/opt.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/samplefmt.h>
+}
+
+#ifndef VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK
+#define VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK L"VAD\\Process_Loopback"
+#endif
 
 typedef struct {
     IAudioClient *client;
@@ -28,6 +42,12 @@ typedef struct {
     HANDLE event;
     WAVEFORMATEX *mix_format;
     bool is_loopback;
+    bool is_process_loopback;
+
+    SwrContext *swr;
+    enum AVSampleFormat in_sample_fmt;
+    enum AVSampleFormat out_sample_fmt;
+    unsigned int target_sample_rate;
 
     unsigned int target_channels;
     unsigned int target_frame_size;
@@ -40,6 +60,9 @@ typedef struct {
     size_t staging_bytes;
     size_t staging_capacity;
 
+    uint8_t *resample_scratch;
+    size_t resample_scratch_bytes;
+
     double latency_seconds;
 } wasapi_handle;
 
@@ -50,6 +73,155 @@ static int audio_format_bytes(gsr_audio_format format) {
         case GSR_AUDIO_FORMAT_F32: return 4;
         default: return 2;
     }
+}
+
+static enum AVSampleFormat gsr_format_to_av(gsr_audio_format format) {
+    switch (format) {
+        case GSR_AUDIO_FORMAT_S16: return AV_SAMPLE_FMT_S16;
+        case GSR_AUDIO_FORMAT_S32: return AV_SAMPLE_FMT_S32;
+        case GSR_AUDIO_FORMAT_F32: return AV_SAMPLE_FMT_FLT;
+        default: return AV_SAMPLE_FMT_S16;
+    }
+}
+
+static enum AVSampleFormat waveformat_to_av(const WAVEFORMATEX *wf) {
+    if (!wf) return AV_SAMPLE_FMT_FLT;
+    if (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
+        return AV_SAMPLE_FMT_FLT;
+    }
+    if (wf->wFormatTag == WAVE_FORMAT_PCM) {
+        if (wf->wBitsPerSample == 16) return AV_SAMPLE_FMT_S16;
+        if (wf->wBitsPerSample == 32) return AV_SAMPLE_FMT_S32;
+    }
+    if (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wf->cbSize >= 22) {
+        const WAVEFORMATEXTENSIBLE *wfe = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wf);
+        if (IsEqualGUID(wfe->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
+            return AV_SAMPLE_FMT_FLT;
+        }
+        if (IsEqualGUID(wfe->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
+            if (wf->wBitsPerSample == 16) return AV_SAMPLE_FMT_S16;
+            if (wf->wBitsPerSample == 32) return AV_SAMPLE_FMT_S32;
+        }
+    }
+    return AV_SAMPLE_FMT_FLT;
+}
+
+class ProcessLoopbackCompletionHandler : public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
+public:
+    ProcessLoopbackCompletionHandler() : ref_count_(1), done_event_(CreateEvent(NULL, TRUE, FALSE, NULL)) {}
+    ~ProcessLoopbackCompletionHandler() {
+        if (done_event_) CloseHandle(done_event_);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
+            *ppv = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == __uuidof(IAgileObject)) {
+            *ppv = static_cast<IAgileObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ++ref_count_;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG rc = --ref_count_;
+        if (rc == 0) delete this;
+        return rc;
+    }
+
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *op) override {
+        HRESULT hr_act = E_FAIL;
+        IUnknown *punk = nullptr;
+        if (op && SUCCEEDED(op->GetActivateResult(&hr_act, &punk))) {
+            activate_hr_ = hr_act;
+            if (SUCCEEDED(hr_act) && punk) {
+                punk->QueryInterface(__uuidof(IAudioClient), (void**)&client_);
+                punk->Release();
+            }
+        } else {
+            activate_hr_ = hr_act;
+        }
+        if (done_event_) SetEvent(done_event_);
+        return S_OK;
+    }
+
+    bool Wait(DWORD timeout_ms) {
+        return done_event_ && WaitForSingleObject(done_event_, timeout_ms) == WAIT_OBJECT_0;
+    }
+
+    IAudioClient* DetachClient() {
+        IAudioClient *c = client_;
+        client_ = nullptr;
+        return c;
+    }
+
+    HRESULT ActivateResult() const { return activate_hr_; }
+
+private:
+    std::atomic<ULONG> ref_count_;
+    HANDLE done_event_;
+    IAudioClient *client_ = nullptr;
+    HRESULT activate_hr_ = E_FAIL;
+};
+
+static DWORD parse_app_loopback_pid(const char *name) {
+    if (!name || !name[0]) return 0;
+    const char *p = nullptr;
+    if (strncmp(name, "pid:", 4) == 0) p = name + 4;
+    else if (strncmp(name, "app:", 4) == 0) p = name + 4;
+    if (!p || !*p) return 0;
+    char *endp = nullptr;
+    unsigned long pid = strtoul(p, &endp, 10);
+    if (endp != p && *endp == '\0' && pid > 0)
+        return (DWORD)pid;
+    return 0;
+}
+
+static IAudioClient* activate_process_loopback_client(DWORD pid) {
+    AUDIOCLIENT_ACTIVATION_PARAMS params = {};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = pid;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+
+    PROPVARIANT activate_params = {};
+    activate_params.vt = VT_BLOB;
+    activate_params.blob.cbSize = sizeof(params);
+    activate_params.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
+
+    auto *handler = new (std::nothrow) ProcessLoopbackCompletionHandler();
+    if (!handler) return nullptr;
+
+    IActivateAudioInterfaceAsyncOperation *async_op = nullptr;
+    HRESULT hr = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        __uuidof(IAudioClient),
+        &activate_params,
+        handler,
+        &async_op);
+
+    IAudioClient *client = nullptr;
+    if (SUCCEEDED(hr)) {
+        if (handler->Wait(5000) && SUCCEEDED(handler->ActivateResult())) {
+            client = handler->DetachClient();
+        }
+        if (async_op) async_op->Release();
+    } else {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "ActivateAudioInterfaceAsync(PROCESS_LOOPBACK, pid=%lu) failed: 0x%08X",
+                (unsigned long)pid, (unsigned int)hr);
+    }
+
+    handler->Release();
+    return client;
 }
 
 extern "C" {
@@ -83,6 +255,12 @@ static void wasapi_free(wasapi_handle *w) {
     if (w->mix_format) {
         CoTaskMemFree(w->mix_format);
     }
+    if (w->swr) {
+        swr_free(&w->swr);
+    }
+    if (w->resample_scratch) {
+        free(w->resample_scratch);
+    }
     if (w->output_buffer) {
         free(w->output_buffer);
     }
@@ -94,7 +272,6 @@ static void wasapi_free(wasapi_handle *w) {
 
 int sound_device_get_by_name(SoundDevice *device, const char *node_name, const char *device_name, const char *description,
                              unsigned int num_channels, unsigned int period_frame_size, gsr_audio_format audio_format) {
-    (void)node_name;
     (void)description;
     if (!device) return -1;
     device->handle = NULL;
@@ -108,58 +285,88 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
     w->target_channels = num_channels ? num_channels : 2;
     w->target_frame_size = period_frame_size ? period_frame_size : 1024;
     w->target_format = audio_format;
+    w->target_sample_rate = 48000;
 
-    bool is_mic = false;
-    if (device_name && (strcmp(device_name, "default_input") == 0 ||
-                        strstr(device_name, "input") ||
-                        strstr(device_name, "mic") ||
-                        strstr(device_name, "Microphone"))) {
-        is_mic = true;
-    }
-    w->is_loopback = !is_mic;
+    DWORD target_pid = parse_app_loopback_pid(device_name);
+    if (target_pid == 0)
+        target_pid = parse_app_loopback_pid(node_name);
 
-    IMMDeviceEnumerator *enumerator = NULL;
-    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
-                                  __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
-    if (FAILED(hr)) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: MMDeviceEnumerator creation failed: 0x%08X", (unsigned int)hr);
-        wasapi_free(w);
-        return -1;
-    }
+    HRESULT hr = S_OK;
+    if (target_pid != 0) {
+        w->is_loopback = true;
+        w->is_process_loopback = true;
+        w->client = activate_process_loopback_client(target_pid);
+        if (!w->client) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: process loopback activation failed for pid %lu",
+                    (unsigned long)target_pid);
+            wasapi_free(w);
+            return -1;
+        }
+        /* Process loopback does not support GetMixFormat; specify desired capture format */
+        w->mix_format = (WAVEFORMATEX*)CoTaskMemAlloc(sizeof(WAVEFORMATEX));
+        if (!w->mix_format) {
+            wasapi_free(w);
+            return -1;
+        }
+        memset(w->mix_format, 0, sizeof(WAVEFORMATEX));
+        w->mix_format->wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+        w->mix_format->nChannels = (WORD)w->target_channels;
+        w->mix_format->nSamplesPerSec = w->target_sample_rate;
+        w->mix_format->wBitsPerSample = 32;
+        w->mix_format->nBlockAlign = (WORD)(w->mix_format->nChannels * (w->mix_format->wBitsPerSample / 8));
+        w->mix_format->nAvgBytesPerSec = w->mix_format->nSamplesPerSec * w->mix_format->nBlockAlign;
+    } else {
+        bool is_mic = false;
+        if (device_name && (strcmp(device_name, "default_input") == 0 ||
+                            strstr(device_name, "input") ||
+                            strstr(device_name, "mic") ||
+                            strstr(device_name, "Microphone"))) {
+            is_mic = true;
+        }
+        w->is_loopback = !is_mic;
 
-    IMMDevice *mm_device = NULL;
-    if (device_name && strcmp(device_name, "default_output") != 0 && strcmp(device_name, "default_input") != 0 && strlen(device_name) > 0) {
-        // Try opening specific device ID
-        wchar_t wdev[256];
-        MultiByteToWideChar(CP_UTF8, 0, device_name, -1, wdev, 256);
-        hr = enumerator->GetDevice(wdev, &mm_device);
-    }
+        IMMDeviceEnumerator *enumerator = NULL;
+        hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
+                              __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
+        if (FAILED(hr)) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: MMDeviceEnumerator creation failed: 0x%08X", (unsigned int)hr);
+            wasapi_free(w);
+            return -1;
+        }
 
-    if (!mm_device) {
-        EDataFlow flow = w->is_loopback ? eRender : eCapture;
-        hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &mm_device);
-    }
-    enumerator->Release();
+        IMMDevice *mm_device = NULL;
+        if (device_name && strcmp(device_name, "default_output") != 0 && strcmp(device_name, "default_input") != 0 && strlen(device_name) > 0) {
+            wchar_t wdev[256];
+            MultiByteToWideChar(CP_UTF8, 0, device_name, -1, wdev, 256);
+            hr = enumerator->GetDevice(wdev, &mm_device);
+        }
 
-    if (FAILED(hr) || !mm_device) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: failed to get audio endpoint: 0x%08X", (unsigned int)hr);
-        wasapi_free(w);
-        return -1;
-    }
+        if (!mm_device) {
+            EDataFlow flow = w->is_loopback ? eRender : eCapture;
+            hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &mm_device);
+        }
+        enumerator->Release();
 
-    hr = mm_device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&w->client);
-    mm_device->Release();
-    if (FAILED(hr)) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: IAudioClient activation failed: 0x%08X", (unsigned int)hr);
-        wasapi_free(w);
-        return -1;
-    }
+        if (FAILED(hr) || !mm_device) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: failed to get audio endpoint: 0x%08X", (unsigned int)hr);
+            wasapi_free(w);
+            return -1;
+        }
 
-    hr = w->client->GetMixFormat(&w->mix_format);
-    if (FAILED(hr)) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: GetMixFormat failed: 0x%08X", (unsigned int)hr);
-        wasapi_free(w);
-        return -1;
+        hr = mm_device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&w->client);
+        mm_device->Release();
+        if (FAILED(hr)) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: IAudioClient activation failed: 0x%08X", (unsigned int)hr);
+            wasapi_free(w);
+            return -1;
+        }
+
+        hr = w->client->GetMixFormat(&w->mix_format);
+        if (FAILED(hr)) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: GetMixFormat failed: 0x%08X", (unsigned int)hr);
+            wasapi_free(w);
+            return -1;
+        }
     }
 
     DWORD stream_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
@@ -189,6 +396,28 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
         return -1;
     }
 
+    /* Setup libswresample to convert WASAPI mix format -> recorder target format/channels/rate */
+    w->in_sample_fmt = waveformat_to_av(w->mix_format);
+    w->out_sample_fmt = gsr_format_to_av(w->target_format);
+
+    AVChannelLayout in_ch_layout = {};
+    AVChannelLayout out_ch_layout = {};
+    av_channel_layout_default(&in_ch_layout, w->mix_format->nChannels ? w->mix_format->nChannels : 2);
+    av_channel_layout_default(&out_ch_layout, (int)w->target_channels);
+
+    if (swr_alloc_set_opts2(&w->swr,
+                            &out_ch_layout, w->out_sample_fmt, (int)w->target_sample_rate,
+                            &in_ch_layout, w->in_sample_fmt, (int)w->mix_format->nSamplesPerSec,
+                            0, NULL) < 0 || !w->swr || swr_init(w->swr) < 0) {
+        av_channel_layout_uninit(&in_ch_layout);
+        av_channel_layout_uninit(&out_ch_layout);
+        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: libswresample init failed");
+        wasapi_free(w);
+        return -1;
+    }
+    av_channel_layout_uninit(&in_ch_layout);
+    av_channel_layout_uninit(&out_ch_layout);
+
     int bytes_per_sample = audio_format_bytes(w->target_format);
     w->output_buffer_bytes = (size_t)w->target_frame_size * w->target_channels * bytes_per_sample;
     w->output_buffer = (uint8_t*)malloc(w->output_buffer_bytes);
@@ -197,7 +426,7 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
         return -1;
     }
 
-    w->staging_capacity = w->output_buffer_bytes * 4;
+    w->staging_capacity = w->output_buffer_bytes * 8;
     w->staging_buffer = (uint8_t*)malloc(w->staging_capacity);
     w->staging_bytes = 0;
 
@@ -210,9 +439,10 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
 
     device->handle = w;
     device->frames = w->target_frame_size;
-    gsr_log(GSR_LOG_LEVEL_INFO, "WASAPI audio started (%s, %u Hz, %u channels)",
-            w->is_loopback ? "system loopback" : "microphone",
-            (unsigned int)w->mix_format->nSamplesPerSec, (unsigned int)w->mix_format->nChannels);
+    gsr_log(GSR_LOG_LEVEL_INFO, "WASAPI audio started (%s, %u Hz %u ch -> %u Hz %u ch)",
+            w->is_process_loopback ? "per-app process loopback" : (w->is_loopback ? "system loopback" : "microphone"),
+            (unsigned int)w->mix_format->nSamplesPerSec, (unsigned int)w->mix_format->nChannels,
+            w->target_sample_rate, w->target_channels);
     return 0;
 }
 
@@ -268,27 +498,52 @@ int sound_device_read_next_chunk(SoundDevice *device, void **buffer, double time
             HRESULT hr = w->capture->GetBuffer(&data, &frames, &flags, &dev_pos, &qpc_pos);
             if (FAILED(hr)) break;
 
-            int mix_frame_bytes = w->mix_format->nBlockAlign;
-            size_t bytes_to_copy = frames * mix_frame_bytes;
+            if (frames > 0) {
+                int max_out_frames = swr_get_out_samples(w->swr, (int)frames);
+                if (max_out_frames < (int)frames) max_out_frames = (int)frames;
+                size_t needed_scratch = (size_t)max_out_frames * bytes_per_target_frame;
 
-            if (w->staging_bytes + bytes_to_copy > w->staging_capacity) {
-                size_t new_cap = (w->staging_bytes + bytes_to_copy) * 2;
-                uint8_t *new_buf = (uint8_t*)realloc(w->staging_buffer, new_cap);
-                if (new_buf) {
-                    w->staging_buffer = new_buf;
-                    w->staging_capacity = new_cap;
+                if (needed_scratch > w->resample_scratch_bytes) {
+                    uint8_t *new_scratch = (uint8_t*)realloc(w->resample_scratch, needed_scratch);
+                    if (!new_scratch) {
+                        w->capture->ReleaseBuffer(frames);
+                        break;
+                    }
+                    w->resample_scratch = new_scratch;
+                    w->resample_scratch_bytes = needed_scratch;
+                }
+
+                int converted_frames = 0;
+                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                    /* Feed silence or zero-fill resampled output directly */
+                    converted_frames = (int)((uint64_t)frames * w->target_sample_rate /
+                                             (w->mix_format->nSamplesPerSec ? w->mix_format->nSamplesPerSec : 48000));
+                    if (converted_frames <= 0) converted_frames = (int)frames;
+                    if (converted_frames > max_out_frames) converted_frames = max_out_frames;
+                    memset(w->resample_scratch, 0, (size_t)converted_frames * bytes_per_target_frame);
                 } else {
-                    w->capture->ReleaseBuffer(frames);
-                    break;
+                    const uint8_t *in_planes[1] = { data };
+                    uint8_t *out_planes[1] = { w->resample_scratch };
+                    converted_frames = swr_convert(w->swr, out_planes, max_out_frames, in_planes, (int)frames);
+                }
+
+                if (converted_frames > 0) {
+                    size_t bytes_to_copy = (size_t)converted_frames * bytes_per_target_frame;
+                    if (w->staging_bytes + bytes_to_copy > w->staging_capacity) {
+                        size_t new_cap = (w->staging_bytes + bytes_to_copy) * 2;
+                        uint8_t *new_buf = (uint8_t*)realloc(w->staging_buffer, new_cap);
+                        if (new_buf) {
+                            w->staging_buffer = new_buf;
+                            w->staging_capacity = new_cap;
+                        } else {
+                            w->capture->ReleaseBuffer(frames);
+                            break;
+                        }
+                    }
+                    memcpy(w->staging_buffer + w->staging_bytes, w->resample_scratch, bytes_to_copy);
+                    w->staging_bytes += bytes_to_copy;
                 }
             }
-
-            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                memset(w->staging_buffer + w->staging_bytes, 0, bytes_to_copy);
-            } else {
-                memcpy(w->staging_buffer + w->staging_bytes, data, bytes_to_copy);
-            }
-            w->staging_bytes += bytes_to_copy;
 
             w->capture->ReleaseBuffer(frames);
         }

@@ -2,6 +2,7 @@
 
 #include "Widget.hpp"
 #include <string>
+#include <string_view>
 #include <functional>
 #include <vector>
 #include <mglpp/graphics/Text.hpp>
@@ -25,12 +26,14 @@ namespace gsr {
 
         void set_description(std::string description_text);
         void set_activated(bool activated);
+        void set_text_above(std::string_view text);
 
         mgl::vec2f get_size() override;
 
         std::function<void(const std::string &id)> on_click;
     private:
         void update_if_dirty();
+        void draw_text_above(mgl::Window &window, mgl::vec2f draw_pos);
     private:
         struct Item {
             mgl::Text text;
@@ -53,6 +56,7 @@ namespace gsr {
         mgl::Text title;
         mgl::Text description;
         mgl::Sprite icon_sprite;
+        mgl::Text text_above;
 
         bool activated = false;
     };

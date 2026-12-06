@@ -11,9 +11,10 @@
 #include "../include/gui/SettingsPage.hpp"
 #include "../include/gui/ScreenshotSettingsPage.hpp"
 #include "../include/gui/GlobalSettingsPage.hpp"
+#include "../include/gui/RecordedVideosPage.hpp"
+#include "../include/RecordedVideos.hpp"
 #include "../include/gui/Utils.hpp"
 #include "../include/Translation.hpp"
-#include "../include/DesktopEnvironment/DesktopEnvironmentX11.hpp"
 #include "../include/DesktopEnvironment/DesktopEnvironmentWlroots.hpp"
 #include "../include/DesktopEnvironment/DesktopEnvironmentKde.hpp"
 #include "../include/DesktopEnvironment/DesktopEnvironmentGnome.hpp"
@@ -21,18 +22,14 @@
 #include "../include/WindowUtils.hpp"
 #include "../include/GlobalHotkeys/GlobalHotkeys.hpp"
 #include "../include/GlobalHotkeys/GlobalHotkeysLinux.hpp"
-#include "../include/CursorTracker/CursorTrackerX11.hpp"
 #include "../include/CursorTracker/CursorTrackerDrm.hpp"
 #include "../include/CursorTracker/CursorTrackerHyprland.hpp"
 #include "../include/CursorTracker/CursorTrackerNiri.hpp"
 #include "../include/CursorTracker/CursorTrackerSway.hpp"
-#include "../include/Clipboard/ClipboardX11.hpp"
 #include "../include/Clipboard/ClipboardWayland.hpp"
-#include "../include/RegionSelector/RegionSelectorX11.hpp"
 #include "../include/RegionSelector/RegionSelectorWayland.hpp"
 #include "../include/AudioMeter.hpp"
 
-#include <iomanip>
 #include <string.h>
 #include <assert.h>
 #include <sys/wait.h>
@@ -42,20 +39,9 @@
 #include <malloc.h>
 #include <stdexcept>
 #include <algorithm>
-#include <sstream> // std::stringstream
 #include <inttypes.h>
 #include <math.h>
 #include <unistd.h>
-
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
-#include <X11/Xatom.h>
-#include <X11/XKBlib.h>
-#include <X11/cursorfont.h>
-#include <X11/extensions/Xfixes.h>
-#include <X11/extensions/XInput2.h>
-#include <X11/extensions/shapeconst.h>
-#include <X11/Xcursor/Xcursor.h>
 
 #include <wayland-client.h>
 
@@ -71,171 +57,20 @@ namespace gsr {
     static const mgl::Color bg_color(0, 0, 0, 100);
     static const double force_window_on_top_timeout_seconds = 1.0;
     static const double replay_status_update_check_timeout_seconds = 1.5;
-    static const double replay_saving_notification_timeout_seconds = 0.5;
+    static const double saving_notification_timeout_seconds = 0.5;
     static const double short_notification_timeout_seconds = 2.0;
     static const double notification_timeout_seconds = 3.0;
     static const double notification_error_timeout_seconds = 5.0;
-    static const double cursor_tracker_update_timeout_sec = 0.1;
-
-    static mgl::Texture texture_from_ximage(XImage *img) {
-        uint8_t *texture_data = (uint8_t*)malloc(img->width * img->height * 3);
-        // TODO:
-
-        for(int y = 0; y < img->height; ++y) {
-            for(int x = 0; x < img->width; ++x) {
-                unsigned long pixel = XGetPixel(img, x, y);
-                unsigned char red = (pixel & img->red_mask) >> 16;
-                unsigned char green = (pixel & img->green_mask) >> 8;
-                unsigned char blue = pixel & img->blue_mask;
-
-                const size_t texture_data_index = (x + y * img->width) * 3;
-                texture_data[texture_data_index + 0] = red;
-                texture_data[texture_data_index + 1] = green;
-                texture_data[texture_data_index + 2] = blue;
-            }
-        }
-
-        mgl::Texture texture;
-        // TODO:
-        texture.load_from_memory(texture_data, img->width, img->height, MGL_IMAGE_FORMAT_RGB);
-        free(texture_data);
-        return texture;
-    }
-
-    static bool texture_from_x11_cursor(XcursorImage *x11_cursor_image, bool *visible, mgl::vec2i *hotspot, mgl::Texture &texture) {
-        uint8_t *cursor_data = NULL;
-        uint8_t *out = NULL;
-        const unsigned int *pixels = NULL;
-        *visible = false;
-
-        if(!x11_cursor_image)
-            return false;
-
-        if(!x11_cursor_image->pixels)
-            return false;
-
-        hotspot->x = x11_cursor_image->xhot;
-        hotspot->y = x11_cursor_image->yhot;
-
-        pixels = x11_cursor_image->pixels;
-        cursor_data = (uint8_t*)malloc((int)x11_cursor_image->width * (int)x11_cursor_image->height * 4);
-        if(!cursor_data)
-            return false;
-
-        out = cursor_data;
-        /* Un-premultiply alpha */
-        for(uint32_t y = 0; y < x11_cursor_image->height; ++y) {
-            for(uint32_t x = 0; x < x11_cursor_image->width; ++x) {
-                uint32_t pixel = *pixels++;
-                uint8_t *in = (uint8_t*)&pixel;
-                uint8_t alpha = in[3];
-                if(alpha == 0) {
-                    alpha = 1;
-                } else {
-                    *visible = true;
-                }
-
-                out[0] = (float)in[2] * 255.0/(float)alpha;
-                out[1] = (float)in[1] * 255.0/(float)alpha;
-                out[2] = (float)in[0] * 255.0/(float)alpha;
-                out[3] = in[3];
-                out += 4;
-                in += 4;
-            }
-        }
-
-        texture.load_from_memory(cursor_data, x11_cursor_image->width, x11_cursor_image->height, MGL_IMAGE_FORMAT_RGBA);
-        free(cursor_data);
-        return true;
-    }
-
-    static char hex_value_to_str(uint8_t v) {
-        if(v <= 9)
-            return '0' + v;
-        else if(v >= 10 && v <= 15)
-            return 'A' + (v - 10);
-        else
-            return '0';
-    }
-
-    // Excludes alpha
-    static std::string color_to_hex_str(mgl::Color color) {
-        std::string result;
-        result.resize(6);
-
-        result[0] = hex_value_to_str((color.r & 0xF0) >> 4);
-        result[1] = hex_value_to_str(color.r & 0x0F);
-
-        result[2] = hex_value_to_str((color.g & 0xF0) >> 4);
-        result[3] = hex_value_to_str(color.g & 0x0F);
-
-        result[4] = hex_value_to_str((color.b & 0xF0) >> 4);
-        result[5] = hex_value_to_str(color.b & 0x0F);
-
-        return result;
-    }
-
-    static bool diff_int(int a, int b, int difference) {
-        return std::abs(a - b) <= difference;
-    }
-
-    static bool is_window_fullscreen_on_monitor(Display *display, Window window, const Monitor &monitor) {
-        if(!window)
-            return false;
-
-        DrawableGeometry geometry;
-        if(!get_drawable_geometry(display, window, &geometry))
-            return false;
-
-        const int margin = 2;
-        return diff_int(geometry.x, monitor.position.x, margin) && diff_int(geometry.y, monitor.position.y, margin)
-            && diff_int(geometry.width, monitor.size.x, margin) && diff_int(geometry.height, monitor.size.y, margin);
-    }
-
-    /*static bool is_window_fullscreen_on_monitor(Display *display, Window window, const mgl_monitor *monitors, int num_monitors) {
-        if(!window)
-            return false;
-
-        DrawableGeometry geometry;
-        if(!get_drawable_geometry(display, window, &geometry))
-            return false;
-
-        const int margin = 2;
-        for(int i = 0; i < num_monitors; ++i) {
-            const mgl_monitor *mon = &monitors[i];
-            if(diff_int(geometry.x, mon->pos.x, margin) && diff_int(geometry.y, mon->pos.y, margin)
-                && diff_int(geometry.width, mon->size.x, margin) && diff_int(geometry.height, mon->size.y, margin))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }*/
-
-    static void wait_until_window_viewable(Display *display, Window window, double timeout_seconds) {
-        mgl::Clock clock;
-        while(clock.get_elapsed_time_seconds() < timeout_seconds) {
-            XWindowAttributes window_attr;
-            window_attr.map_state = IsUnmapped;
-            XGetWindowAttributes(display, window, &window_attr);
-            if(window_attr.map_state == IsViewable)
-                return;
-            usleep(1000);
-        }
-    }
-
-    static const Monitor* find_monitor_at_position(const std::vector<Monitor> &monitors, mgl::vec2i pos) {
-        for(const Monitor &monitor : monitors) {
-            if(mgl::IntRect(monitor.position, monitor.size).contains(pos))
-                return &monitor;
-        }
-        return nullptr;
-    }
+    static const double cursor_tracker_update_timeout_seconds = 0.1;
+    static const double game_tracker_status_check_timeout_seconds = 2.0;
+    static const double ui_timers_update_interval_seconds = 1.0;
+    static const uint32_t ui_timer_replay = 1 << 0;
+    static const uint32_t ui_timer_recording = 1 << 1;
+    static const uint32_t ui_timer_streaming = 1 << 2;
 
     static const Monitor* find_monitor_by_name(const std::vector<Monitor> &monitors, const std::string &name) {
         for(const Monitor &monitor : monitors) {
-            if(monitor.name == name)
+            if(monitor_names_equal(monitor.name, name))
                 return &monitor;
         }
         return nullptr;
@@ -267,26 +102,6 @@ namespace gsr {
         const bool is_connected = read(fd, buf, 1) == 1 && buf[0] == '1';
         close(fd);
         return is_connected;
-    }
-
-    static bool xinput_is_supported(Display *dpy, int *xi_opcode) {
-        *xi_opcode = 0;
-        int query_event = 0;
-        int query_error = 0;
-        if(!XQueryExtension(dpy, "XInputExtension", xi_opcode, &query_event, &query_error)) {
-            fprintf(stderr, "sgsr-ui error: X Input extension not available\n");
-            return false;
-        }
-
-        int major = 2;
-        int minor = 1;
-        int retval = XIQueryVersion(dpy, &major, &minor);
-        if (retval != Success) {
-            fprintf(stderr, "sgsr-ui error: XInput 2.1 is not supported\n");
-            return false;
-        }
-
-        return true;
     }
 
     static bool are_all_audio_tracks_available_to_capture(const std::vector<AudioTrack> &audio_tracks) {
@@ -448,8 +263,8 @@ namespace gsr {
         }
     }
 
-    static std::unique_ptr<GlobalHotkeysLinux> register_linux_hotkeys(Overlay *overlay, Display *x11_dpy, GlobalHotkeysLinux::GrabType grab_type, bool enable_region_exit) {
-        auto global_hotkeys = std::make_unique<GlobalHotkeysLinux>(x11_dpy, grab_type);
+    static std::unique_ptr<GlobalHotkeysLinux> register_linux_hotkeys(Overlay *overlay, GlobalHotkeysLinux::GrabType grab_type, bool enable_region_exit) {
+        auto global_hotkeys = std::make_unique<GlobalHotkeysLinux>(grab_type);
         if(!global_hotkeys->start())
             fprintf(stderr, "error: failed to start global hotkeys\n");
 
@@ -458,6 +273,45 @@ namespace gsr {
             overlay->global_hotkeys_ungrab_keyboard = true;
         };
         return global_hotkeys;
+    }
+
+    static std::vector<ControllerHotkeyBinding> get_joystick_hotkey_bindings(const MainConfig &main_config) {
+        const std::pair<const char*, const JoystickHotkey*> hotkeys[] = {
+            {"toggle_show", &main_config.joystick_toggle_show_hotkey},
+            {"toggle_replay", &main_config.joystick_toggle_replay_hotkey},
+            {"save_replay", &main_config.joystick_save_replay_hotkey},
+            {"save_1_min_replay", &main_config.joystick_save_1_min_replay_hotkey},
+            {"save_10_min_replay", &main_config.joystick_save_10_min_replay_hotkey},
+            {"toggle_record", &main_config.joystick_toggle_record_hotkey},
+            {"toggle_pause", &main_config.joystick_record_pause_unpause_hotkey},
+            {"toggle_stream", &main_config.joystick_stream_start_stop_hotkey},
+            {"take_screenshot", &main_config.joystick_take_screenshot_hotkey},
+        };
+
+        std::vector<ControllerHotkeyBinding> bindings;
+        for(const auto &[action_id, hotkey] : hotkeys) {
+            if(hotkey->buttons.empty())
+                continue;
+
+            const uint32_t buttons = controller_buttons_from_string(hotkey->buttons);
+            if(buttons == 0) {
+                fprintf(stderr, "Warning: invalid controller hotkey \"%s\" for %s, ignoring it\n", hotkey->buttons.c_str(), action_id);
+                continue;
+            }
+
+            bool conflicts = false;
+            for(const ControllerHotkeyBinding &binding : bindings) {
+                if(controller_hotkeys_conflict(buttons, hotkey->hold, binding.buttons, binding.hold)) {
+                    fprintf(stderr, "Warning: controller hotkey \"%s\" for %s conflicts with the hotkey for %s, ignoring it\n", hotkey->buttons.c_str(), action_id, binding.action_id.c_str());
+                    conflicts = true;
+                    break;
+                }
+            }
+
+            if(!conflicts)
+                bindings.push_back({action_id, buttons, hotkey->hold});
+        }
+        return bindings;
     }
 
     static std::unique_ptr<GlobalHotkeysJoystick> register_joystick_hotkeys(Overlay *overlay) {
@@ -495,16 +349,29 @@ namespace gsr {
             overlay->toggle_record(RecordForceType::NONE);
         });
 
+        global_hotkeys_js->bind_action("toggle_pause", [overlay](const std::string &id) {
+            fprintf(stderr, "pressed %s\n", id.c_str());
+            overlay->toggle_pause();
+        });
+
+        global_hotkeys_js->bind_action("toggle_stream", [overlay](const std::string &id) {
+            fprintf(stderr, "pressed %s\n", id.c_str());
+            overlay->toggle_stream();
+        });
+
         global_hotkeys_js->bind_action("toggle_replay", [overlay](const std::string &id) {
             fprintf(stderr, "pressed %s\n", id.c_str());
             overlay->toggle_replay();
         });
 
+        global_hotkeys_js->set_bindings(get_joystick_hotkey_bindings(overlay->get_config().main_config));
         return global_hotkeys_js;
     }
 
     static NotificationSpeed to_notification_speed(const std::string &notification_speed_str) {
-        if(notification_speed_str == "normal")
+        if(notification_speed_str == "slow")
+            return NotificationSpeed::SLOW;
+        else if(notification_speed_str == "normal")
             return NotificationSpeed::NORMAL;
         else if(notification_speed_str == "fast")
             return NotificationSpeed::FAST;
@@ -527,17 +394,6 @@ namespace gsr {
         }
     }
 
-    static int mgl_x_error_handler(Display *display, XErrorEvent *ee) {
-        (void)display;
-        (void)ee;
-        return 0;
-    }
-
-    static int mgl_x_io_error_handler(Display *display) {
-        (void)display;
-        return 0;
-    }
-
     Overlay::Overlay(std::string resources_path, GsrInfo gsr_info, SupportedCaptureOptions capture_options, egl_functions egl_funcs, struct wl_display *wayland_dpy) :
         resources_path(std::move(resources_path)),
         gsr_info(std::move(gsr_info)),
@@ -546,12 +402,22 @@ namespace gsr {
         current_recording_config(capture_options),
         bg_screenshot_overlay({0.0f, 0.0f}),
         top_bar_background({0.0f, 0.0f}),
-        close_button_widget({0.0f, 0.0f})
+        close_button_widget({0.0f, 0.0f}),
+        notification_popup(wayland_dpy)
     {
         // wayland_dpy is borrowed from main(); never disconnected here.
         this->wayland_dpy = wayland_dpy;
 
         gsr_icon_path = this->resources_path + "images/sourisgsr_logo.png";
+        video_editor_icon_path = this->resources_path + "images/video_editor.png";
+
+        video_editor_jobs = std::make_unique<VideoEditorJobs>(get_tool_path("gsr-video-editor"), saving_notification_timeout_seconds);
+        video_editor_jobs->on_taking_long = [this](const std::string&) {
+            show_notification(TR("Rendering the edited video, this might take some time"), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::VIDEO_EDITOR);
+        };
+        video_editor_jobs->on_finished = [this](const VideoEditorFinishedJob &finished_job) {
+            on_video_edit_finished(finished_job);
+        };
 
         key_bindings[0].key_event.code = mgl::Keyboard::Escape;
         key_bindings[0].key_event.key_states.alt = false;
@@ -561,8 +427,6 @@ namespace gsr {
         key_bindings[0].callback = [this]() {
             page_stack.pop();
         };
-
-        memset(&window_texture, 0, sizeof(window_texture));
 
         std::optional<Config> new_config = read_config(capture_options);
         if(new_config)
@@ -574,38 +438,20 @@ namespace gsr {
         replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
         set_notification_speed(to_notification_speed(config.main_config.notification_speed));
 
-        x11_dpy = XOpenDisplay(nullptr);
-        if(x11_dpy) {
-            XKeysymToKeycode(x11_dpy, XK_F1); // If we dont call we will never get a MappingNotify
-        } else {
-            fprintf(stderr, "Warning: XOpenDisplay failed to mapping notify\n");
-        }
-
-        if(x11_dpy && mgl_get_context()->display_server_is_wayland) {
-            XSetErrorHandler(mgl_x_error_handler);
-            XSetIOErrorHandler(mgl_x_io_error_handler);
-        }
-
         if(config.main_config.hotkeys_enable_option == "enable_hotkeys")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
         else if(config.main_config.hotkeys_enable_option == "enable_hotkeys_virtual_devices")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
         else if(config.main_config.hotkeys_enable_option == "enable_hotkeys_no_grab")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
 
         if(config.main_config.joystick_hotkeys_enable_option == "enable_hotkeys")
             global_hotkeys_js = register_joystick_hotkeys(this);
 
-        if(this->gsr_info.system_info.display_server == DisplayServer::X11) {
-            cursor_tracker = std::make_unique<CursorTrackerX11>(x11_dpy);
-            desktop_environment = std::make_unique<DesktopEnvironmentX11>(x11_dpy);
-            supports_window_title = true;
-        } else if(this->gsr_info.system_info.display_server == DisplayServer::WAYLAND) {
+        {
             const char *xdg_current_desktop = getenv("XDG_CURRENT_DESKTOP");
-
-            const std::string wm_name = x11_dpy ? get_window_manager_name(x11_dpy) : "";
-            const bool is_kwin = wm_name == "KWin";
-            const bool is_mutter = wm_name.find("GNOME") != std::string::npos;
+            const bool is_kwin = xdg_current_desktop && strstr(xdg_current_desktop, "KDE");
+            const bool is_mutter = xdg_current_desktop && strstr(xdg_current_desktop, "GNOME");
             const bool is_hyprland = xdg_current_desktop && strstr(xdg_current_desktop, "Hyprland");
             const bool is_niri = xdg_current_desktop && strstr(xdg_current_desktop, "niri");
             const bool is_sway = xdg_current_desktop && strstr(xdg_current_desktop, "sway");
@@ -620,38 +466,27 @@ namespace gsr {
                 cursor_tracker = std::make_unique<CursorTrackerDrm>(wayland_dpy);
 
             if(is_kwin) {
-                desktop_environment = std::make_unique<DesktopEnvironmentKde>();
+                desktop_environment = std::make_unique<DesktopEnvironmentKde>(get_tool_path("gsr-kwin-helper"));
                 supports_window_title = true;
             } else if(is_mutter) {
-                desktop_environment = std::make_unique<DesktopEnvironmentGnome>(x11_dpy);
+                desktop_environment = std::make_unique<DesktopEnvironmentGnome>(get_tool_path("gsr-gnome-helper"));
                 supports_window_title = true;
             } else if(DesktopEnvironmentWlroots::is_supported(wayland_dpy)) {
-                desktop_environment = std::make_unique<DesktopEnvironmentWlroots>(wayland_dpy, x11_dpy);
+                desktop_environment = std::make_unique<DesktopEnvironmentWlroots>(wayland_dpy);
                 supports_window_title = true;
-            } else {
-                desktop_environment = std::make_unique<DesktopEnvironmentX11>(x11_dpy);
-            }
-
-            if(!config.main_config.wayland_warning_shown) {
-                config.main_config.wayland_warning_shown = true;
-                save_config(config);
-                show_notification(TR("Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues."), notification_error_timeout_seconds, mgl::Color(255, 255, 255), mgl::Color(255, 0, 0), NotificationType::NOTICE, nullptr, NotificationLevel::ERROR);
             }
         }
 
         if(wayland_dpy && RegionSelectorWayland::is_supported(wayland_dpy))
             region_selector = std::make_unique<RegionSelectorWayland>(wayland_dpy);
-        else
-            region_selector = std::make_unique<RegionSelectorX11>(x11_dpy);
 
         if(wayland_dpy && ClipboardWayland::is_supported(wayland_dpy)) {
             clipboard = std::make_unique<ClipboardWayland>(wayland_dpy);
             wayland_native_clipboard = true;
-        } else {
-            clipboard = std::make_unique<ClipboardX11>();
         }
 
-        desktop_environment->start();
+        if(desktop_environment)
+            desktop_environment->start();
         update_led_indicator_after_settings_change();
 
         gsr_game_tracker_process_id = launch_gsr_game_tracker(&gsr_game_tracker_process_output_fd);
@@ -668,16 +503,7 @@ namespace gsr {
 
     Overlay::~Overlay() {
         hide();
-
-        if(notification_process > 0) {
-            kill(notification_process, SIGINT);
-            int status;
-            if(waitpid(notification_process, &status, 0) == -1) {
-                perror("waitpid failed");
-                /* Ignore... */
-            }
-            notification_process = -1;
-        }
+        notification_popup.hide();
 
         if(gpu_screen_recorder_process > 0) {
             kill(gpu_screen_recorder_process, SIGINT);
@@ -717,60 +543,7 @@ namespace gsr {
         close_gpu_screen_recorder_output();
         deinit_color_theme();
 
-        if(x11_dpy)
-            XCloseDisplay(x11_dpy);
-
         // wayland_dpy is borrowed from main() — do not disconnect.
-    }
-
-    void Overlay::xi_setup() {
-        xi_display = XOpenDisplay(nullptr);
-        if(!xi_display) {
-            fprintf(stderr, "sgsr-ui error: failed to setup XI connection\n");
-            return;
-        }
-
-        if(!xinput_is_supported(xi_display, &xi_opcode))
-            goto error;
-
-        xi_input_xev = (XEvent*)calloc(1, sizeof(XEvent));
-        if(!xi_input_xev)
-            throw std::runtime_error("sgsr-ui error: failed to allocate XEvent data");
-
-        xi_output_xev = (XEvent*)calloc(1, sizeof(XEvent));
-        if(!xi_output_xev)
-            throw std::runtime_error("sgsr-ui error: failed to allocate XEvent data");
-
-        unsigned char mask[XIMaskLen(XI_LASTEVENT)];
-        memset(mask, 0, sizeof(mask));
-        XISetMask(mask, XI_Motion);
-        //XISetMask(mask, XI_RawMotion);
-        XISetMask(mask, XI_ButtonPress);
-        XISetMask(mask, XI_ButtonRelease);
-        XISetMask(mask, XI_KeyPress);
-        XISetMask(mask, XI_KeyRelease);
-
-        XIEventMask xi_masks;
-        xi_masks.deviceid = XIAllMasterDevices;
-        xi_masks.mask_len = sizeof(mask);
-        xi_masks.mask = mask;
-        if(XISelectEvents(xi_display, DefaultRootWindow(xi_display), &xi_masks, 1) != Success) {
-            fprintf(stderr, "sgsr-ui error: XISelectEvents failed\n");
-            goto error;
-        }
-
-        XFlush(xi_display);
-        return;
-
-        error:
-        free(xi_input_xev);
-        xi_input_xev = nullptr;
-        free(xi_output_xev);
-        xi_output_xev = nullptr;
-        if(xi_display) {
-            XCloseDisplay(xi_display);
-            xi_display = nullptr;
-        }
     }
 
     void Overlay::close_gsr_game_tracker_output() {
@@ -808,74 +581,9 @@ namespace gsr {
         else if(WIFEXITED(status))
             exit_code = WEXITSTATUS(status);
 
+        process_remaining_replay_recording_output();
         close_gpu_screen_recorder_output();
         return exit_code;
-    }
-
-    void Overlay::handle_xi_events() {
-        if(!xi_display)
-            return;
-        // The XInput2 path injects synthesized XEvents into the mgl X11 window. On the
-        // native Wayland overlay path the system handle is a wl_egl_window, not a Window,
-        // and input arrives through the mgl Wayland event loop directly — skip XI here.
-        if(wayland_native_overlay)
-            return;
-
-        // The synthesized XEvents target the mgl window, so the display field
-        // must be mgl's X11 connection (the one that owns that window).
-        Display *display = (Display*)mgl_get_context()->connection;
-
-        while(XPending(xi_display)) {
-            XNextEvent(xi_display, xi_input_xev);
-            XGenericEventCookie *cookie = &xi_input_xev->xcookie;
-            if(cookie->type == GenericEvent && cookie->extension == xi_opcode && XGetEventData(xi_display, cookie)) {
-                const XIDeviceEvent *de = (XIDeviceEvent*)cookie->data;
-                if(cookie->evtype == XI_Motion) {
-                    memset(xi_output_xev, 0, sizeof(*xi_output_xev));
-                    xi_output_xev->type = MotionNotify;
-                    xi_output_xev->xmotion.display = display;
-                    xi_output_xev->xmotion.window = (Window)window->get_system_handle();
-                    xi_output_xev->xmotion.subwindow = (Window)window->get_system_handle();
-                    xi_output_xev->xmotion.x = de->root_x - window_pos.x;
-                    xi_output_xev->xmotion.y = de->root_y - window_pos.y;
-                    xi_output_xev->xmotion.x_root = de->root_x;
-                    xi_output_xev->xmotion.y_root = de->root_y;
-                    //xi_output_xev->xmotion.state = // modifiers // TODO:
-                    if(window->inject_x11_event(xi_output_xev, event))
-                        on_event(event);
-                } else if(cookie->evtype == XI_ButtonPress || cookie->evtype == XI_ButtonRelease) {
-                    memset(xi_output_xev, 0, sizeof(*xi_output_xev));
-                    xi_output_xev->type = cookie->evtype == XI_ButtonPress ? ButtonPress : ButtonRelease;
-                    xi_output_xev->xbutton.display = display;
-                    xi_output_xev->xbutton.window = (Window)window->get_system_handle();
-                    xi_output_xev->xbutton.subwindow = (Window)window->get_system_handle();
-                    xi_output_xev->xbutton.x = de->root_x - window_pos.x;
-                    xi_output_xev->xbutton.y = de->root_y - window_pos.y;
-                    xi_output_xev->xbutton.x_root = de->root_x;
-                    xi_output_xev->xbutton.y_root = de->root_y;
-                    //xi_output_xev->xbutton.state = // modifiers // TODO:
-                    xi_output_xev->xbutton.button = de->detail;
-                    if(window->inject_x11_event(xi_output_xev, event))
-                        on_event(event);
-                } else if(cookie->evtype == XI_KeyPress || cookie->evtype == XI_KeyRelease) {
-                    memset(xi_output_xev, 0, sizeof(*xi_output_xev));
-                    xi_output_xev->type = cookie->evtype == XI_KeyPress ? KeyPress : KeyRelease;
-                    xi_output_xev->xkey.display = display;
-                    xi_output_xev->xkey.window = (Window)window->get_system_handle();
-                    xi_output_xev->xkey.subwindow = (Window)window->get_system_handle();
-                    xi_output_xev->xkey.x = de->root_x - window_pos.x;
-                    xi_output_xev->xkey.y = de->root_y - window_pos.y;
-                    xi_output_xev->xkey.x_root = de->root_x;
-                    xi_output_xev->xkey.y_root = de->root_y;
-                    xi_output_xev->xkey.state = de->mods.effective;
-                    xi_output_xev->xkey.keycode = de->detail;
-                    if(window->inject_x11_event(xi_output_xev, event))
-                        on_event(event);
-                }
-                //fprintf(stderr, "got xi event: %d\n", cookie->evtype);
-                XFreeEventData(xi_display, cookie);
-            }
-        }
     }
 
     static uint32_t key_event_to_bitmask(mgl::Event::KeyEvent key_event) {
@@ -903,27 +611,6 @@ namespace gsr {
         }
     }
 
-    void Overlay::handle_x11_events() {
-        if(!x11_dpy)
-            return;
-
-        bool mapping_updated = false;
-        while(XPending(x11_dpy)) {
-            XNextEvent(x11_dpy, &x11_xev);
-            switch(x11_xev.type) {
-                case MappingNotify: {
-                    XRefreshKeyboardMapping(&x11_xev.xmapping);
-                    mapping_updated = true;
-                    break;
-                }
-            }
-            region_selector->handle_event(&x11_xev);
-        }
-
-        if(mapping_updated)
-            rebind_all_keyboard_hotkeys();
-    }
-
     void Overlay::handle_wayland_events() {
         if(!wayland_dpy)
             return;
@@ -941,7 +628,8 @@ namespace gsr {
             wl_display_cancel_read(wayland_dpy);
         }
 
-        region_selector->handle_event(nullptr);
+        if(region_selector)
+            region_selector->handle_event(nullptr);
     }
 
     void Overlay::handle_events() {
@@ -966,46 +654,36 @@ namespace gsr {
         if(global_hotkeys_js)
             global_hotkeys_js->poll_events();
 
-        if(cursor_tracker_update_clock.get_elapsed_time_seconds() >= cursor_tracker_update_timeout_sec) {
-            cursor_tracker_update_clock.restart();
+        if(gsr::get_frame_start_time_seconds() - cursor_tracker_update_time >= cursor_tracker_update_timeout_seconds) {
+            cursor_tracker_update_time = gsr::get_frame_start_time_seconds();
             if(cursor_tracker)
                 cursor_tracker->update();
         }
 
-        desktop_environment->update();
-        handle_x11_events();
+        if(desktop_environment)
+            desktop_environment->update();
         handle_wayland_events();
 
-        if(region_selector->take_canceled()) {
-            stop_region_selection();
-        } else if(region_selector->take_selection() && on_region_selected) {
-            switch(region_selector->get_selection_type()) {
-                case RegionSelector::SelectionType::NONE: {
-                    break;
-                }
-                case RegionSelector::SelectionType::REGION: {
-                    on_region_selected();
-                    break;
-                }
-                case RegionSelector::SelectionType::WINDOW: {
-                    Display *display = x11_dpy;
-
-                    const Window selected_window = region_selector->get_window_selection();
-                    if(selected_window && selected_window != DefaultRootWindow(display)) {
-                        on_region_selected();
-                    } else {
-                        show_notification(TR("No window selected"), notification_timeout_seconds, mgl::Color(255, 255, 255), mgl::Color(255, 0, 0), NotificationType::NOTICE, nullptr, NotificationLevel::ERROR);
+        if(region_selector) {
+            if(region_selector->take_canceled()) {
+                stop_region_selection();
+            } else if(region_selector->take_selection() && on_region_selected) {
+                switch(region_selector->get_selection_type()) {
+                    case RegionSelector::SelectionType::NONE:
+                    case RegionSelector::SelectionType::WINDOW: {
+                        break;
                     }
-                    break;
+                    case RegionSelector::SelectionType::REGION: {
+                        on_region_selected();
+                        break;
+                    }
                 }
+                stop_region_selection();
             }
-            stop_region_selection();
         }
 
         if(!visible || !window)
             return;
-
-        handle_xi_events();
 
         while(window->poll_event(event)) {
             if(global_hotkeys) {
@@ -1020,7 +698,9 @@ namespace gsr {
         if(!visible || !window)
             return;
 
-        if(!close_button_widget.on_event(event, *window, mgl::vec2f(0.0f, 0.0f)))
+        const Page *top_page = page_stack.top();
+        const bool top_page_is_fullscreen = top_page && top_page->is_fullscreen();
+        if(!top_page_is_fullscreen && !close_button_widget.on_event(event, *window, mgl::vec2f(0.0f, 0.0f)))
             return;
 
         if(!page_stack.on_event(event, *window, mgl::vec2f(0.0f, 0.0f)))
@@ -1045,11 +725,12 @@ namespace gsr {
             }
         }
 
-        update_notification_process_status();
+        notification_popup.update();
         process_gsr_game_tracker_output();
         process_gsr_output();
         update_gsr_process_status();
         update_gsr_screenshot_process_status();
+        video_editor_jobs->update();
         replay_status_update_status();
 
         update_gsr_game_tracker_replay_status();
@@ -1080,7 +761,7 @@ namespace gsr {
             }
         }
 
-        if(region_selector->is_started()) {
+        if(region_selector && region_selector->is_started()) {
             usleep(5 * 1000); // 5 ms
             return true;
         }
@@ -1096,19 +777,12 @@ namespace gsr {
         if(!window)
             return false;
 
-        grab_mouse_and_keyboard();
-
-        //force_window_on_top();
-
-        const bool draw_ui = show_overlay_clock.get_elapsed_time_seconds() >= show_overlay_timeout_seconds;
+        const bool draw_ui = gsr::get_frame_start_time_seconds() - show_overlay_time >= show_overlay_timeout_seconds;
 
         window->clear(draw_ui ? bg_color : mgl::Color(0, 0, 0, 0));
 
         if(draw_ui) {
-            if(window_texture_sprite.get_texture() && window_texture.texture_id) {
-                window->draw(window_texture_sprite);
-                window->draw(bg_screenshot_overlay);
-            } else if(screenshot_texture.is_valid()) {
+            if(screenshot_texture.is_valid()) {
                 window->draw(screenshot_sprite);
                 window->draw(bg_screenshot_overlay);
             }
@@ -1118,13 +792,10 @@ namespace gsr {
             window->draw(logo_sprite);
 
             close_button_widget.draw(*window, mgl::vec2f(0.0f, 0.0f));
+            if(get_active_ui_timers() != shown_ui_timers || ui_timers_update_clock.get_elapsed_time_seconds() >= ui_timers_update_interval_seconds)
+                update_ui_timers();
             page_stack.draw(*window, mgl::vec2f(0.0f, 0.0f));
             draw_tooltip(*window);
-
-            if(cursor_texture.is_valid()) {
-                cursor_sprite.set_position((window->get_mouse_position() - cursor_hotspot).to_vec2f());
-                window->draw(cursor_sprite);
-            }
 
             if(!drawn_first_frame) {
                 drawn_first_frame = true;
@@ -1141,88 +812,13 @@ namespace gsr {
         return true;
     }
 
-    void Overlay::grab_mouse_and_keyboard() {
-        // TODO: Remove these grabs when debugging with a debugger, or your X11 session will appear frozen.
-        // There should be a debug mode to not use these
-        // Layer-shell takes care of input routing via keyboard_interactivity; X11 grabs
-        // don't apply to a wl_egl_window.
-        if(wayland_native_overlay)
-            return;
-        // XGrabPointer/XGrabKeyboard need mgl's X11 connection — the one that owns
-        // the mgl window — otherwise the X server rejects with BadWindow.
-        Display *display = (Display*)mgl_get_context()->connection;
-        XGrabPointer(display, (Window)window->get_system_handle(), True,
-            ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
-            Button1MotionMask | Button2MotionMask | Button3MotionMask | Button4MotionMask | Button5MotionMask |
-            ButtonMotionMask,
-            GrabModeAsync, GrabModeAsync, None, default_cursor, CurrentTime);
-        // TODO: This breaks global hotkeys (when using x11 global hotkeys)
-        XGrabKeyboard(display, (Window)window->get_system_handle(), True, GrabModeAsync, GrabModeAsync, CurrentTime);
-        XFlush(display);
-    }
-
-    void Overlay::xi_setup_fake_cursor() {
-        if(!xi_display)
-            return;
-
-        XFixesHideCursor(xi_display, DefaultRootWindow(xi_display));
-        XFlush(xi_display);
-
-        // TODO: XCURSOR_SIZE and XCURSOR_THEME environment variables
-        const char *cursor_theme = XcursorGetTheme(xi_display);
-        if(!cursor_theme) {
-            //fprintf(stderr, "Warning: failed to get cursor theme, using \"default\" theme instead\n");
-            cursor_theme = "default";
-        }
-
-        int cursor_size = XcursorGetDefaultSize(xi_display);
-        if(cursor_size <= 1)
-            cursor_size = 24;
-
-        XcursorImage *cursor_image = nullptr;
-        for(int cursor_size_test : {cursor_size, 24}) {
-            for(const char *cursor_theme_test : {cursor_theme, "default", "Adwaita"}) {
-                for(unsigned int shape : {XC_left_ptr, XC_arrow}) {
-                    cursor_image = XcursorShapeLoadImage(shape, cursor_theme_test, cursor_size_test);
-                    if(cursor_image)
-                        goto done;
-                }
-            }
-        }
-
-        done:
-        if(!cursor_image) {
-            fprintf(stderr, "Error: failed to get cursor, loading bundled default cursor instead\n");
-            const std::string default_cursor_path = resources_path + "images/default.cur";
-            for(int cursor_size_test : {cursor_size, 24}) {
-                cursor_image = XcursorFilenameLoadImage(default_cursor_path.c_str(), cursor_size_test);
-                if(cursor_image)
-                    break;
-            }
-        }
-
-        if(!cursor_image) {
-            fprintf(stderr, "Error: failed to get cursor\n");
-            XFixesShowCursor(xi_display, DefaultRootWindow(xi_display));
-            XFlush(xi_display);
-            return;
-        }
-
-        bool cursor_visible = false;
-        texture_from_x11_cursor(cursor_image, &cursor_visible, &cursor_hotspot, cursor_texture);
-        if(cursor_texture.is_valid())
-            cursor_sprite.set_texture(&cursor_texture);
-
-        XcursorImageDestroy(cursor_image);
-    }
-
     void Overlay::show() {
         if(visible)
             return;
 
         AudioMeterManager::get_instance().set_active(true);
 
-        if(region_selector->is_started())
+        if(region_selector && region_selector->is_started())
             return;
 
         drawn_first_frame = false;
@@ -1230,15 +826,7 @@ namespace gsr {
         window = std::make_unique<mgl::Window>();
         deinit_theme();
 
-        Display *display = x11_dpy;
-
-        const std::string wm_name = get_window_manager_name(display);
-        const bool is_kwin = wm_name == "KWin";
-        const bool is_wlroots = wm_name.find("wlroots") != std::string::npos;
-        // On compositors where override-redirect X11 doesn't work and that advertise wlr-layer-shell
-        wayland_native_overlay = is_wayland_layer_shell_overlay_session();
-
-        const std::vector<Monitor> monitors = wayland_native_overlay ? get_monitors_wayland(wayland_dpy) : get_monitors(display);
+        const std::vector<Monitor> monitors = get_monitors_wayland(wayland_dpy);
         if(monitors.empty()) {
             fprintf(stderr, "gsr warning: no monitors found, not showing overlay\n");
             window.reset();
@@ -1251,72 +839,30 @@ namespace gsr {
             cursor_info = cursor_tracker->get_latest_cursor_info();
         }
 
-        // The cursor position is wrong on wayland if an x11 window is not focused. On wayland we instead create a window and get the position where the wayland compositor puts it
-        Window x11_cursor_window = None;
-        mgl::vec2i cursor_position = get_cursor_position(display, &x11_cursor_window);
         const Monitor *focused_monitor = nullptr;
         if(cursor_info) {
             focused_monitor = find_monitor_by_name(monitors, cursor_info->monitor_name);
             if(!focused_monitor)
-                focused_monitor = &monitors.front();
-        } else {
-            const mgl::vec2i monitor_position_query_value = (x11_cursor_window || gsr_info.system_info.display_server != DisplayServer::WAYLAND) ? cursor_position : create_window_get_center_position(display);
-            focused_monitor = find_monitor_at_position(monitors, monitor_position_query_value);
-            if(!focused_monitor)
-                focused_monitor = &monitors.front();
+                focused_monitor = find_monitor_at_position(monitors, cursor_info->position);
         }
+        if(!focused_monitor)
+            focused_monitor = &monitors.front();
 
-        // Wayland doesn't allow XGrabPointer/XGrabKeyboard when a wayland application is focused.
-        // If the focused window is a wayland application then don't use override redirect and instead create
-        // a fullscreen window for the ui.
-        const Window x11_focused_window = get_focused_window(display, WindowCaptureType::FOCUSED, false);
-        const bool prevent_game_minimizing = gsr_info.system_info.display_server != DisplayServer::WAYLAND
-            || (x11_focused_window && is_window_fullscreen_on_monitor(display, x11_focused_window, *focused_monitor))
-            || is_wlroots
-            || wayland_native_overlay;
-
-        const bool drm_cursor_pos = (!prevent_game_minimizing || is_wlroots) && cursor_info;
-        if(drm_cursor_pos)
-            cursor_position = cursor_info->position;
-
-        if(prevent_game_minimizing || wayland_native_overlay) {
-            window_pos = focused_monitor->position;
-            window_size = focused_monitor->size;
-        } else {
-            window_pos = {0, 0};
-            window_size = focused_monitor->size / 2;
-        }
+        window_pos = focused_monitor->position;
+        window_size = focused_monitor->size;
 
         mgl::Window::CreateParams window_create_params;
-        window_create_params.size = wayland_native_overlay ? mgl::vec2i(0, 0) : window_size;
-        if(prevent_game_minimizing) {
-            window_create_params.min_size = window_size;
-            window_create_params.max_size = window_size;
-        }
+        window_create_params.size = mgl::vec2i(0, 0);
         window_create_params.position = focused_monitor->position + focused_monitor->size / 2 - window_size / 2;
         window_create_params.hidden = true;
-        window_create_params.override_redirect = prevent_game_minimizing;
+        window_create_params.override_redirect = true;
         window_create_params.background_color = mgl::Color(0, 0, 0, 0);
         window_create_params.support_alpha = true;
         window_create_params.hide_decorations = true;
-        if(wayland_native_overlay) {
-            // wlr-layer-shell OVERLAY surface — full-monitor, no decorations, native Wayland.
-            window_create_params.window_type = MGL_WINDOW_TYPE_OVERLAY;
-            window_create_params.layer_shell_options.keyboard_interactivity = MGL_LAYER_SHELL_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
-            window_create_params.layer_shell_options.exclusive_zone = -1;
-        } else {
-            // MGL_WINDOW_TYPE_DIALOG is needed for kde plasma wayland in some cases, otherwise the window will pop up on another activity
-            // or may not be visible at all
-            window_create_params.window_type = (is_kwin && gsr_info.system_info.display_server == DisplayServer::WAYLAND) ? MGL_WINDOW_TYPE_DIALOG : MGL_WINDOW_TYPE_NORMAL;
-        }
-        // Nvidia + Wayland + Egl doesn't work on some systems properly and it instead falls back to software rendering.
-        // Use Glx on Wayland to workaround this issue. This is fine since Egl is only needed for x11 to reliably get the texture of the fullscreen window on Nvidia
-        // when a compositor isn't running.
-        // Layer-shell requires a native Wayland surface, which means EGL — the GLX workaround above doesn't apply to it.
-        if(wayland_native_overlay)
-            window_create_params.graphics_api = MGL_GRAPHICS_API_EGL;
-        else
-            window_create_params.graphics_api = gsr_info.system_info.display_server == DisplayServer::WAYLAND ? MGL_GRAPHICS_API_GLX : MGL_GRAPHICS_API_EGL;
+        window_create_params.window_type = MGL_WINDOW_TYPE_OVERLAY;
+        window_create_params.layer_shell_options.keyboard_interactivity = MGL_LAYER_SHELL_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
+        window_create_params.layer_shell_options.exclusive_zone = -1;
+        window_create_params.graphics_api = MGL_GRAPHICS_API_EGL;
         window_create_params.class_name = "sgsr-ui";
 
         if(!window->create("gsr ui", window_create_params)) {
@@ -1324,104 +870,30 @@ namespace gsr {
             window.reset();
             return;
         }
-        //window->set_low_latency(true);
 
-        if(!wayland_native_overlay) {
-            // Properties set on the mgl window must use mgl's X11 connection.
-            Display *mgl_display = (Display*)mgl_get_context()->connection;
-            unsigned char data = 2; // Prefer being composed to allow transparency
-            XChangeProperty(mgl_display, (Window)window->get_system_handle(), XInternAtom(mgl_display, "_NET_WM_BYPASS_COMPOSITOR", False), XA_CARDINAL, 32, PropModeReplace, &data, 1);
-
-            data = 1;
-            XChangeProperty(mgl_display, (Window)window->get_system_handle(), XInternAtom(mgl_display, "GAMESCOPE_EXTERNAL_OVERLAY", False), XA_CARDINAL, 32, PropModeReplace, &data, 1);
-        }
-
-        const auto original_window_size = window_size;
         window_pos = focused_monitor->position;
-        window_size = wayland_native_overlay ? window->get_size() : focused_monitor->size;
-        if(!init_theme(resources_path)) {
+        window_size = window->get_size();
+        if(!init_theme(config, resources_path)) {
             fprintf(stderr, "Error: failed to load theme\n");
             window.reset();
             return;
         }
         get_theme().set_window_size(window_size);
 
-        if(prevent_game_minimizing && !wayland_native_overlay) {
-            window->set_size(window_size);
-            window->set_size_limits(window_size, window_size);
+        if(cursor_info) {
+            mgl_window *win = window->internal_window();
+            win->cursor_position.x = cursor_info->position.x - window_pos.x;
+            win->cursor_position.y = cursor_info->position.y - window_pos.y;
         }
-        if(!wayland_native_overlay)
-            window->set_position(focused_monitor->position + focused_monitor->size / 2 - original_window_size / 2);
-
-        mgl_window *win = window->internal_window();
-        win->cursor_position.x = cursor_position.x - window_pos.x;
-        win->cursor_position.y = cursor_position.y - window_pos.y;
-
-        update_compositor_texture(*focused_monitor);
 
         visible = true;
         recreate_frontpage_ui_components();
 
-        // The focused application can be an xwayland application but the cursor can hover over a wayland application.
-        // This is even the case when hovering over the titlebar of the xwayland application.
-        const bool fake_cursor = !wayland_native_overlay && (is_wlroots ? x11_cursor_window != None : prevent_game_minimizing);
-        if(fake_cursor)
-            xi_setup();
-
-        if(!wayland_native_overlay && gsr_info.system_info.display_server == DisplayServer::X11)
-            make_window_click_through((Display*)mgl_get_context()->connection, (Window)window->get_system_handle());
-
-        if(!is_wlroots)
-            window->set_fullscreen(true);
-
+        window->set_fullscreen(true);
         window->set_visible(true);
-        if(!wayland_native_overlay && !prevent_game_minimizing)
-            wait_until_window_viewable((Display*)mgl_get_context()->connection, (Window)window->get_system_handle(), 0.5);
-
-        if(!wayland_native_overlay) {
-            // All ops below operate on the mgl window — use mgl's X11 connection.
-            Display *mgl_display = (Display*)mgl_get_context()->connection;
-            make_window_sticky(mgl_display, (Window)window->get_system_handle());
-            hide_window_from_taskbar(mgl_display, (Window)window->get_system_handle());
-
-            if(default_cursor) {
-                XFreeCursor(mgl_display, default_cursor);
-                default_cursor = 0;
-            }
-            default_cursor = XCreateFontCursor(mgl_display, XC_left_ptr);
-            XFlush(mgl_display);
-        }
-
-        grab_mouse_and_keyboard();
-
-        // The real cursor doesn't move when all devices are grabbed, so we create our own cursor and diplay that while grabbed
-        cursor_hotspot = {0, 0};
-        xi_setup_fake_cursor();
-        if(drm_cursor_pos) {
-            win->cursor_position.x += cursor_hotspot.x;
-            win->cursor_position.y += cursor_hotspot.y;
-        }
-
-        // We want to grab all devices to prevent any other application below the UI from receiving events.
-        // Owlboy seems to use xi events and XGrabPointer doesn't prevent owlboy from receiving events.
-        xi_grab_all_mouse_devices(xi_display);
 
         show_overlay_timeout_seconds = 0.0;
-        show_overlay_clock.restart();
-
-        // Dumb wayland glitch workaround when fullscreening window
-        if(!wayland_native_overlay && !prevent_game_minimizing) {
-            mgl::Clock resize_wait_clock;
-            while(resize_wait_clock.get_elapsed_time_seconds() < 0.5) {
-                const mgl::vec2i current_window_size = window->get_size();
-                if(current_window_size.x == window_size.x && current_window_size.y == window_size.y)
-                    break;
-                handle_events();
-                if(!visible || !window)
-                    return;
-                usleep(1000);
-            }
-        }
+        show_overlay_time = gsr::get_frame_start_time_seconds();
 
         draw();
     }
@@ -1429,11 +901,11 @@ namespace gsr {
     void Overlay::recreate_global_hotkeys(std::string_view hotkey_option) {
         global_hotkeys.reset();
         if(hotkey_option == "enable_hotkeys")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
         else if(hotkey_option == "enable_hotkeys_virtual_devices")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
         else if(hotkey_option == "enable_hotkeys_no_grab")
-            global_hotkeys = register_linux_hotkeys(this, x11_dpy, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
+            global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
         else if(hotkey_option == "disable_hotkeys")
             global_hotkeys.reset();
     }
@@ -1468,20 +940,20 @@ namespace gsr {
 
         const int font_character_size = 2.0f*mgl::Text::get_font_size_from_font_description(get_theme().body_font_desc.c_str());
         list->add_widget(std::make_unique<Image>(&get_theme().warning_texture, mgl::vec2f(font_character_size, font_character_size), Image::ScaleBehavior::SCALE));
-        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers."), get_color_theme().text_color);
+        auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running \"flatpak update\" and then reboot your computer."), get_color_theme().text_color);
         label->set_wrap_width(label->get_font_size() * 55);
         list->add_widget(std::move(label));
 
         return list;
     }
 
-    static std::string format_clip_duration_label(int seconds) {
-        if(seconds <= 0) return "60 s";
-        if(seconds < 60) return std::to_string(seconds) + " s";
-        if(seconds % 60 == 0) return std::to_string(seconds / 60) + " min";
-        int m = seconds / 60;
-        int s = seconds % 60;
-        return std::to_string(m) + "m " + std::to_string(s) + "s";
+    static std::unique_ptr<Button> create_front_page_side_button(int size, mgl::Texture *icon, float icon_padding_scale, std::function<void()> on_click) {
+        auto button = std::make_unique<Button>(get_theme().title_font_desc.c_str(), "", mgl::vec2f(size, size), mgl::Color(0, 0, 0, 180));
+        button->set_bg_hover_color(mgl::Color(0, 0, 0, 255));
+        button->set_icon(icon);
+        button->set_icon_padding_scale(icon_padding_scale);
+        button->on_click = std::move(on_click);
+        return button;
     }
 
     void Overlay::recreate_frontpage_ui_components() {
@@ -1517,7 +989,8 @@ namespace gsr {
 
         auto main_buttons_list = std::make_unique<List>(List::Orientation::HORIZONTAL);
         List * main_buttons_list_ptr = main_buttons_list.get();
-        main_buttons_list->set_spacing(0.0f);
+        const float main_buttons_spacing_scale = config.main_config.rounded_corners ? 0.004f : 0.0f;
+        main_buttons_list->set_spacing(main_buttons_spacing_scale);
         {
             auto button = std::make_unique<DropdownButton>(get_theme().title_font_desc.c_str(), get_theme().body_font_desc.c_str(), TR("Instant Replay"), TR("Off"), &get_theme().replay_button_texture,
                 mgl::vec2f(button_width, button_height));
@@ -1585,30 +1058,27 @@ namespace gsr {
         front_page_ptr->add_widget(std::move(main_buttons_list));
 
         {
+            const int num_side_buttons = 3;
             const mgl::vec2f main_buttons_size = main_buttons_list_ptr->get_size();
-            const int settings_button_size = main_buttons_size.y * 0.33f;
-            auto button = std::make_unique<Button>(get_theme().title_font_desc.c_str(), "", mgl::vec2f(settings_button_size, settings_button_size), mgl::Color(0, 0, 0, 180));
-            button->set_position((main_buttons_list_ptr->get_position() + main_buttons_size - mgl::vec2f(0.0f, settings_button_size) + mgl::vec2f(settings_button_size * 0.333f, 0.0f)).floor());
-            button->set_bg_hover_color(mgl::Color(0, 0, 0, 255));
-            button->set_icon(&get_theme().settings_small_texture);
-            button->on_click = [this]() {
-                open_settings_page();
-            };
-            front_page_ptr->add_widget(std::move(button));
-        }
+            const float side_buttons_spacing = floor(main_buttons_spacing_scale * get_theme().window_height);
+            const int side_button_size = (main_buttons_size.y - side_buttons_spacing * (num_side_buttons - 1)) / num_side_buttons;
 
-        {
-            const mgl::vec2f main_buttons_size = main_buttons_list_ptr->get_size();
-            const int settings_button_size = main_buttons_size.y * 0.33f;
-            auto button = std::make_unique<Button>(get_theme().title_font_desc.c_str(), "", mgl::vec2f(settings_button_size, settings_button_size), mgl::Color(0, 0, 0, 180));
-            button->set_position((main_buttons_list_ptr->get_position() + main_buttons_size - mgl::vec2f(0.0f, settings_button_size*2) + mgl::vec2f(settings_button_size * 0.333f, 0.0f)).floor());
-            button->set_bg_hover_color(mgl::Color(0, 0, 0, 255));
-            button->set_icon(&get_theme().screenshot_texture);
-            button->set_icon_padding_scale(1.2f);
-            button->on_click = [this]() {
+            auto side_buttons_list = std::make_unique<List>(List::Orientation::VERTICAL);
+            side_buttons_list->set_spacing(main_buttons_spacing_scale);
+            side_buttons_list->add_widget(create_front_page_side_button(side_button_size, &get_theme().video_editor_small_texture, 1.2f, [this]() {
+                open_recorded_videos_page();
+            }));
+            side_buttons_list->add_widget(create_front_page_side_button(side_button_size, &get_theme().screenshot_texture, 1.2f, [this]() {
                 open_screenshot_settings_page();
-            };
-            front_page_ptr->add_widget(std::move(button));
+            }));
+            side_buttons_list->add_widget(create_front_page_side_button(side_button_size, &get_theme().settings_small_texture, 1.0f, [this]() {
+                open_settings_page();
+            }));
+
+            const mgl::vec2f side_buttons_list_size = side_buttons_list->get_size();
+            const mgl::vec2f main_buttons_top_right = main_buttons_list_ptr->get_position() + mgl::vec2f(main_buttons_size.x, 0.0f);
+            side_buttons_list->set_position((main_buttons_top_right + mgl::vec2f(side_button_size * 0.333f, (main_buttons_size.y - side_buttons_list_size.y) * 0.5f)).floor());
+            front_page_ptr->add_widget(std::move(side_buttons_list));
         }
 
         close_button_widget.draw_handler = [&](mgl::Window &window, mgl::vec2f pos, mgl::vec2f size) {
@@ -1664,6 +1134,109 @@ namespace gsr {
 
         if(replay_recording)
             update_ui_recording_started();
+
+        update_ui_timers();
+    }
+
+    void Overlay::open_replay_settings_page() {
+        auto replay_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::REPLAY, &gsr_info, config, &page_stack, supports_window_title);
+        replay_settings_page->on_config_changed = [this]() {
+            replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
+            if(recording_status == RecordingStatus::REPLAY)
+                show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
+        };
+        replay_settings_page->on_reset_portal_selection = [this]() {
+            reset_portal_selection();
+        };
+        page_stack.push(std::move(replay_settings_page));
+    }
+
+    void Overlay::open_record_settings_page() {
+        auto record_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::RECORD, &gsr_info, config, &page_stack, supports_window_title);
+        record_settings_page->on_config_changed = [this]() {
+            if(recording_status == RecordingStatus::RECORD)
+                show_notification(TR("Recording settings have been modified. You may need to restart recording to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::RECORD);
+
+            update_led_indicator_after_settings_change();
+        };
+        record_settings_page->on_reset_portal_selection = [this]() {
+            reset_portal_selection();
+        };
+        page_stack.push(std::move(record_settings_page));
+    }
+
+    void Overlay::open_stream_settings_page() {
+        auto stream_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::STREAM, &gsr_info, config, &page_stack, supports_window_title);
+        stream_settings_page->on_config_changed = [this]() {
+            if(recording_status == RecordingStatus::STREAM)
+                show_notification(TR("Streaming settings have been modified. You may need to restart streaming to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::STREAM);
+
+            update_led_indicator_after_settings_change();
+        };
+        stream_settings_page->on_reset_portal_selection = [this]() {
+            reset_portal_selection();
+        };
+        page_stack.push(std::move(stream_settings_page));
+    }
+
+    void Overlay::open_screenshot_settings_page() {
+        const bool properly_supports_clipboard_image = wayland_native_clipboard;
+        auto screenshot_settings_page = std::make_unique<ScreenshotSettingsPage>(&gsr_info, config, &page_stack, supports_window_title, properly_supports_clipboard_image);
+        screenshot_settings_page->on_config_changed = [this]() {
+            update_led_indicator_after_settings_change();
+        };
+        screenshot_settings_page->on_reset_portal_selection = [this]() {
+            reset_portal_selection();
+        };
+        page_stack.push(std::move(screenshot_settings_page));
+    }
+
+    VideoPlayerContext Overlay::get_video_player_context() {
+        VideoPlayerContext context;
+        context.program_path = get_tool_path("gsr-video-player");
+        context.egl_display = mgl_window_get_egl_display(window->internal_window());
+        context.egl_funcs = egl_funcs;
+        return context;
+    }
+
+    VideoEditorContext Overlay::get_video_editor_context() {
+        VideoEditorContext context;
+        context.video_player = get_video_player_context();
+        context.thumbnailer_program_path = get_tool_path("gsr-video-thumbnailer");
+        context.config = &config;
+        context.gsr_info = &gsr_info;
+        context.editor_jobs = video_editor_jobs.get();
+        context.hide_overlay = [this]() {
+            hide_next_frame();
+        };
+        context.show_error = [this](const char *message) {
+            show_notification(message, notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::VIDEO_EDITOR, nullptr, NotificationLevel::ERROR);
+        };
+        return context;
+    }
+
+    std::string Overlay::get_tool_path(const char *tool_name) const {
+        return std::string(GSR_UI_TOOLS_PATH "/") + tool_name;
+    }
+
+    void Overlay::open_recorded_videos_page() {
+        auto recorded_videos_page = std::make_unique<RecordedVideosPage>(&page_stack, get_video_editor_context());
+        page_stack.push(std::move(recorded_videos_page));
+    }
+
+    void Overlay::on_video_edit_finished(const VideoEditorFinishedJob &finished_job) {
+        if(finished_job.success) {
+            add_recorded_video(RecordedVideoType::EDIT, finished_job.output_filepath, finished_job.game_title, get_tool_path("gsr-video-metadata"));
+            show_notification(TR("Finished rendering the edited video"), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::VIDEO_EDITOR);
+        } else {
+            fprintf(stderr, "gsr-ui error: failed to render the edited video %s\n", finished_job.output_filepath.c_str());
+            show_notification(TR("Failed to render the edited video"), notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::VIDEO_EDITOR, nullptr, NotificationLevel::ERROR);
+        }
+    }
+
+    void Overlay::reset_portal_selection() {
+        remove_portal_restore_token();
+        show_notification(TR("Portal selection reset. The portal will ask what you want to record the next time you use it."), 5.0, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::NOTICE, nullptr, NotificationLevel::ERROR);
     }
 
     void Overlay::open_replay_settings_page() {
@@ -1702,7 +1275,7 @@ namespace gsr {
     }
 
     void Overlay::open_screenshot_settings_page() {
-        const bool properly_supports_clipboard_image = gsr_info.system_info.display_server == DisplayServer::X11 || wayland_native_clipboard;
+        const bool properly_supports_clipboard_image = wayland_native_clipboard;
         auto screenshot_settings_page = std::make_unique<ScreenshotSettingsPage>(&gsr_info, config, &page_stack, supports_window_title, properly_supports_clipboard_image);
         screenshot_settings_page->on_config_changed = [this]() {
             update_led_indicator_after_settings_change();
@@ -1740,8 +1313,7 @@ namespace gsr {
         };
 
         settings_page->on_click_exit_program_button = [this](std::string_view reason) {
-            do_exit = true;
-            exit_reason = reason;
+            exit(reason);
         };
 
         settings_page->on_keyboard_hotkey_changed = [this](std::string_view hotkey_option) {
@@ -1749,11 +1321,7 @@ namespace gsr {
         };
 
         settings_page->on_joystick_hotkey_changed = [this](std::string_view hotkey_option) {
-            global_hotkeys_js.reset();
-            if(hotkey_option == "enable_hotkeys")
-                global_hotkeys_js = register_joystick_hotkeys(this);
-            else if(hotkey_option == "disable_hotkeys")
-                global_hotkeys_js.reset();
+            recreate_joystick_hotkeys(hotkey_option);
         };
 
         settings_page->on_page_closed = [this]() {
@@ -1766,7 +1334,7 @@ namespace gsr {
             stream_dropdown_button_ptr->set_item_description("start", config.streaming_config.start_stop_hotkey.to_string(false, false));
         };
 
-        settings_page->on_language_changed = [this](int scroll_y) {
+        settings_page->on_ui_reload_required = [this](int scroll_y) {
             pending_settings_scroll_y = scroll_y;
             reload_ui = true;
             reopen_settings_after_reload = true;
@@ -1786,29 +1354,11 @@ namespace gsr {
         reopen_settings_after_reload = false;
         pending_settings_scroll_y = 0;
 
-        Display *display = x11_dpy;
-
         while(!page_stack.empty()) {
             page_stack.pop();
         }
         remove_widgets_to_be_removed();
 
-        if(default_cursor) {
-            XFreeCursor(display, default_cursor);
-            default_cursor = 0;
-        }
-
-        XUngrabKeyboard(display, CurrentTime);
-        XUngrabPointer(display, CurrentTime);
-        XFlush(display);
-
-        if(xi_display) {
-            cursor_texture.clear();
-            cursor_sprite.set_texture(nullptr);
-        }
-
-        window_texture_deinit(&window_texture);
-        window_texture_sprite.set_texture(nullptr);
         screenshot_texture.clear();
         screenshot_sprite.set_texture(nullptr);
 
@@ -1816,33 +1366,6 @@ namespace gsr {
         drawn_first_frame = false;
         start_region_capture = false;
         start_window_capture = false;
-
-        if(xi_input_xev) {
-            free(xi_input_xev);
-            xi_input_xev = nullptr;
-        }
-
-        if(xi_output_xev) {
-            free(xi_output_xev);
-            xi_output_xev = nullptr;
-        }
-
-        if(xi_display) {
-            if(window) {
-                Display *display = x11_dpy;
-
-                const mgl::vec2i new_cursor_position = mgl::vec2i(window->internal_window()->pos.x, window->internal_window()->pos.y) + window->get_mouse_position();
-                XWarpPointer(display, DefaultRootWindow(display), DefaultRootWindow(display), 0, 0, 0, 0, new_cursor_position.x, new_cursor_position.y);
-                xi_warp_all_mouse_devices(xi_display, new_cursor_position);
-                XFlush(display);
-
-                XFixesShowCursor(display, DefaultRootWindow(display));
-                XFlush(display);
-            }
-
-            XCloseDisplay(xi_display);
-            xi_display = nullptr;
-        }
 
         if(window) {
             if(show_overlay_timeout_seconds > 0.0001) {
@@ -1996,12 +1519,13 @@ namespace gsr {
 
     const char* Overlay::notification_type_to_string(NotificationType notification_type) {
         switch(notification_type) {
-            case NotificationType::NONE:       return nullptr;
-            case NotificationType::RECORD:     return "record";
-            case NotificationType::REPLAY:     return "replay";
-            case NotificationType::STREAM:     return "stream";
-            case NotificationType::SCREENSHOT: return "screenshot";
-            case NotificationType::NOTICE:     return gsr_icon_path.c_str();
+            case NotificationType::NONE:         return nullptr;
+            case NotificationType::RECORD:       return "record";
+            case NotificationType::REPLAY:       return "replay";
+            case NotificationType::STREAM:       return "stream";
+            case NotificationType::SCREENSHOT:   return "screenshot";
+            case NotificationType::NOTICE:       return gsr_icon_path.c_str();
+            case NotificationType::VIDEO_EDITOR: return video_editor_icon_path.c_str();
         }
         return nullptr;
     }
@@ -2092,123 +1616,111 @@ namespace gsr {
         return strcmp(capture_target, "window") != 0 && strcmp(capture_target, "focused") != 0 && strcmp(capture_target, "region") != 0 && strcmp(capture_target, "portal") != 0 && contains_non_hex_number(capture_target);
     }
 
-    static std::string capture_target_get_notification_name(Display *x11_dpy, const char *capture_target, bool save) {
+    static std::string capture_target_get_notification_name(const char *capture_target, bool save) {
         std::string result;
         if(is_capture_target_monitor(capture_target)) {
             result = TR("this monitor");
         } else if(is_number(capture_target)) {
-            int64_t window_id = None;
-            sscanf(capture_target, "%" PRIi64, &window_id);
-
-            const std::optional<std::string> window_title = x11_dpy ? get_window_title(x11_dpy, window_id) : std::optional<std::string>();
-            if(save) {
-                result = TR("window");
-            } else if(window_title) {
-                result = strip(window_title.value());
-                truncate_string(result, 30);
-                result = TRF("window \"%s\"", result.c_str());
-            } else {
-                result = TRF("window %s", capture_target);
-            }
+            result = save ? TR("window") : TRF("window %s", capture_target);
         } else {
             result = TR(capture_target);
         }
         return result;
     }
 
-    static std::string get_valid_monitor_x11(const std::string &target_monitor_name, const std::vector<Monitor> &monitors) {
-        std::string target_monitor_name_clean = target_monitor_name;
-        if(starts_with(target_monitor_name_clean, "HDMI-A"))
-            target_monitor_name_clean.replace(0, 6, "HDMI");
-
-        for(const Monitor &monitor : monitors) {
-            std::string monitor_name_clean = monitor.name;
-            if(starts_with(monitor_name_clean, "HDMI-A"))
-                monitor_name_clean.replace(0, 6, "HDMI");
-
-            if(target_monitor_name_clean == monitor_name_clean)
-                return monitor.name;
-        }
-
-        return "";
+    static std::string get_valid_monitor_wayland(const std::string &target_monitor_name, const std::vector<Monitor> &monitors) {
+        const Monitor *monitor = find_monitor_by_name(monitors, target_monitor_name);
+        return monitor ? monitor->name : "";
     }
 
-    static std::string get_focused_monitor_by_cursor(Display *x11_dpy, CursorTracker *cursor_tracker, const GsrInfo &gsr_info, const std::vector<Monitor> &x11_monitors) {
+    static std::string get_focused_monitor_by_cursor(CursorTracker *cursor_tracker) {
         std::optional<CursorInfo> cursor_info;
         if(cursor_tracker) {
             cursor_tracker->update();
             cursor_info = cursor_tracker->get_latest_cursor_info();
         }
 
-        std::string focused_monitor_name;
-        if(cursor_info) {
-            focused_monitor_name = std::move(cursor_info->monitor_name);
-        } else if(x11_dpy) {
-            Window x11_cursor_window = None;
-            mgl::vec2i cursor_position = get_cursor_position(x11_dpy, &x11_cursor_window);
-
-            const mgl::vec2i monitor_position_query_value = (x11_cursor_window || gsr_info.system_info.display_server != DisplayServer::WAYLAND) ? cursor_position : create_window_get_center_position(x11_dpy);
-            const Monitor *focused_monitor = find_monitor_at_position(x11_monitors, monitor_position_query_value);
-            if(focused_monitor)
-                focused_monitor_name = focused_monitor->name;
-        }
-
-        return focused_monitor_name;
+        if(cursor_info)
+            return std::move(cursor_info->monitor_name);
+        return "";
     }
 
     void Overlay::show_notification(const char *str, double timeout_seconds, mgl::Color icon_color, mgl::Color bg_color, NotificationType notification_type, const char *capture_target, NotificationLevel notification_level) {
         if(notification_level != NotificationLevel::ERROR)
             timeout_seconds *= notification_duration_multiplier;
 
-        char timeout_seconds_str[32];
-        snprintf(timeout_seconds_str, sizeof(timeout_seconds_str), "%f", timeout_seconds);
+        NotificationPopupOptions opts;
+        opts.message = str ? str : "";
+        opts.icon_color = icon_color;
+        opts.accent_color = bg_color;
+        opts.timeout_seconds = timeout_seconds;
+        opts.rounded_corners = config.main_config.rounded_corners;
 
-        const std::string icon_color_str = color_to_hex_str(icon_color);
-        const std::string bg_color_str = color_to_hex_str(bg_color);
-        const char *notification_args[14] = {
-            "gsr-notify", "--text", str, "--timeout", timeout_seconds_str,
-            "--icon-color", icon_color_str.c_str(), "--bg-color", bg_color_str.c_str(),
-        };
-
-        int arg_index = 9;
-        const char *notification_type_str = notification_type_to_string(notification_type);
-        if(notification_type_str) {
-            notification_args[arg_index++] = "--icon";
-            notification_args[arg_index++] = notification_type_str;
+        switch(notification_type) {
+            case NotificationType::NONE:
+                break;
+            case NotificationType::RECORD:
+                opts.title = TR("Recording");
+                opts.icon_path = resources_path + "images/record_icon.png";
+                opts.tint_icon = true;
+                break;
+            case NotificationType::REPLAY:
+                opts.title = TR("Instant Replay");
+                opts.icon_path = resources_path + "images/replay_icon.png";
+                opts.tint_icon = true;
+                break;
+            case NotificationType::STREAM:
+                opts.title = TR("Livestream");
+                opts.icon_path = resources_path + "images/stream_icon.png";
+                opts.tint_icon = true;
+                break;
+            case NotificationType::SCREENSHOT:
+                opts.title = TR("Screenshot");
+                opts.icon_path = resources_path + "images/screenshot.png";
+                opts.tint_icon = true;
+                break;
+            case NotificationType::NOTICE:
+                opts.title = "SourisGSR";
+                opts.icon_path = gsr_icon_path;
+                opts.tint_icon = false;
+                break;
+            case NotificationType::VIDEO_EDITOR:
+                opts.title = TR("Video Editor");
+                opts.icon_path = resources_path + "images/video_editor_icon.png";
+                opts.tint_icon = true;
+                break;
         }
 
-        Display *display = x11_dpy;
-
+        const auto monitors = get_monitors_wayland(wayland_dpy);
         std::string monitor_name;
-        const auto monitors = get_monitors(display);
-
         if(capture_target && is_capture_target_monitor(capture_target))
             monitor_name = capture_target;
         else
-            monitor_name = get_focused_monitor_by_cursor(x11_dpy, cursor_tracker.get(), gsr_info, monitors);
+            monitor_name = get_focused_monitor_by_cursor(cursor_tracker.get());
 
-        monitor_name = get_valid_monitor_x11(monitor_name, monitors);
-        if(!monitor_name.empty()) {
-            notification_args[arg_index++] = "--monitor";
-            notification_args[arg_index++] = monitor_name.c_str();
-        } else if(!monitors.empty()) {
-            notification_args[arg_index++] = "--monitor";
-            notification_args[arg_index++] = monitors.front().name.c_str();
-        }
+        monitor_name = get_valid_monitor_wayland(monitor_name, monitors);
+        if(!monitor_name.empty())
+            opts.monitor_name = std::move(monitor_name);
+        else if(!monitors.empty())
+            opts.monitor_name = monitors.front().name;
 
-        notification_args[arg_index++] = nullptr;
-
-        if(notification_process > 0) {
-            kill(notification_process, SIGINT);
-            int status = 0;
-            waitpid(notification_process, &status, 0);
-        }
-
-        notification_process = exec_program(notification_args, NULL);
+        notification_popup.show(opts);
     }
 
     bool Overlay::is_open() const {
         return visible;
+    }
+
+    bool Overlay::is_notification_visible() const {
+        return notification_popup.is_visible();
+    }
+
+    RecordingStatus Overlay::get_recording_status() const {
+        return recording_status;
+    }
+
+    bool Overlay::is_recording_paused() const {
+        return recording_status == RecordingStatus::RECORD && paused;
     }
 
     bool Overlay::should_exit(std::string &reason) const {
@@ -2218,10 +1730,15 @@ namespace gsr {
         return do_exit;
     }
 
-    void Overlay::exit() {
+    void Overlay::exit(std::string_view reason) {
         do_exit = true;
+        exit_reason = reason;
     }
 
+    void Overlay::go_back_to_old_ui() {
+        const bool inside_flatpak = getenv("FLATPAK_ID") != NULL;
+        exit(inside_flatpak ? "back-to-old-ui" : "exit");
+    }
 
     void Overlay::cancel_region_selection() {
         if(region_selector)
@@ -2251,8 +1768,29 @@ namespace gsr {
             bind_linux_hotkeys(static_cast<GlobalHotkeysLinux*>(global_hotkeys.get()), this, on_region_selected != nullptr);
     }
 
+    void Overlay::unbind_all_joystick_hotkeys() {
+        if(global_hotkeys_js)
+            global_hotkeys_js->unbind_all_keys();
+    }
+
+    void Overlay::recreate_joystick_hotkeys(std::string_view hotkey_enable_option) {
+        global_hotkeys_js.reset();
+        if(hotkey_enable_option == "enable_hotkeys")
+            global_hotkeys_js = register_joystick_hotkeys(this);
+        else if(hotkey_enable_option == "disable_hotkeys")
+            global_hotkeys_js.reset();
+    }
+
+    void Overlay::rebind_all_joystick_hotkeys() {
+        if(global_hotkeys_js)
+            global_hotkeys_js->set_bindings(get_joystick_hotkey_bindings(config.main_config));
+    }
+
     void Overlay::set_notification_speed(NotificationSpeed notification_speed) {
         switch(notification_speed) {
+            case NotificationSpeed::SLOW:
+                notification_duration_multiplier = 2.0;
+                break;
             case NotificationSpeed::NORMAL:
                 notification_duration_multiplier = 1.0;
                 break;
@@ -2262,19 +1800,6 @@ namespace gsr {
         }
     }
 
-    void Overlay::update_notification_process_status() {
-        if(notification_process <= 0)
-            return;
-
-        int status;
-        if(waitpid(notification_process, &status, WNOHANG) == 0) {
-            // Still running
-            return;
-        }
-
-        notification_process = -1;
-    }
-
     static void string_replace_characters(char *str, const char *characters_to_replace, char new_character) {
         for(; *str != '\0'; ++str) {
             for(const char *p = characters_to_replace; *p != '\0'; ++p) {
@@ -2282,43 +1807,6 @@ namespace gsr {
                     *str = new_character;
             }
         }
-    }
-
-    static std::string filepath_get_directory(const char *filepath) {
-        std::string result = filepath;
-        const size_t last_slash_index = result.rfind('/');
-        if(last_slash_index == std::string::npos)
-            result = ".";
-        else
-            result.erase(last_slash_index);
-        return result;
-    }
-
-    static std::string filepath_get_filename(const char *filepath) {
-        std::string result = filepath;
-        const size_t last_slash_index = result.rfind('/');
-        if(last_slash_index != std::string::npos)
-            result.erase(0, last_slash_index + 1);
-        return result;
-    }
-
-    static std::string filepath_get_file_extension(const std::string_view filepath) {
-        std::string result;
-        const size_t pos = filepath.rfind(".");
-        if(pos != std::string_view::npos)
-            result = filepath.substr(pos);
-        return result;
-    }
-
-    static std::string get_date_str(bool with_spaces) {
-        char str[128];
-        time_t now = time(NULL);
-        struct tm *t = localtime(&now);
-        if(with_spaces)
-            strftime(str, sizeof(str)-1, "%Y-%m-%d %H-%M-%S", t);
-        else
-            strftime(str, sizeof(str)-1, "%Y-%m-%d_%H-%M-%S", t);
-        return str;
     }
 
     static std::string to_duration_string(double duration_sec) {
@@ -2376,6 +1864,36 @@ namespace gsr {
         return result;
     }
 
+    double Overlay::get_replay_buffer_duration_seconds() {
+        return std::min(replay_duration_clock.get_elapsed_time_seconds(), (double)current_recording_config.replay_config.replay_time);
+    }
+
+    double Overlay::get_recording_duration_seconds() {
+        return recording_duration_clock.get_elapsed_time_seconds() - paused_total_time_seconds - (paused ? paused_clock.get_elapsed_time_seconds() : 0.0);
+    }
+
+    uint32_t Overlay::get_active_ui_timers() const {
+        uint32_t active_timers = 0;
+        if(recording_status == RecordingStatus::REPLAY)
+            active_timers |= ui_timer_replay;
+        if(recording_status == RecordingStatus::RECORD || replay_recording)
+            active_timers |= ui_timer_recording;
+        if(recording_status == RecordingStatus::STREAM)
+            active_timers |= ui_timer_streaming;
+        return active_timers;
+    }
+
+    void Overlay::update_ui_timers() {
+        ui_timers_update_clock.restart();
+        shown_ui_timers = get_active_ui_timers();
+        if(!replay_dropdown_button_ptr || !record_dropdown_button_ptr || !stream_dropdown_button_ptr)
+            return;
+
+        replay_dropdown_button_ptr->set_text_above(shown_ui_timers & ui_timer_replay ? format_duration(get_replay_buffer_duration_seconds()) : "");
+        record_dropdown_button_ptr->set_text_above(shown_ui_timers & ui_timer_recording ? format_duration(get_recording_duration_seconds()) : "");
+        stream_dropdown_button_ptr->set_text_above(shown_ui_timers & ui_timer_streaming ? format_duration(streaming_duration_clock.get_elapsed_time_seconds()) : "");
+    }
+
     double Overlay::get_time_passed_in_replay_buffer_seconds() {
         double replay_duration_sec = replay_saved_duration_sec;
         if(replay_duration_sec > current_recording_config.replay_config.replay_time)
@@ -2398,9 +1916,15 @@ namespace gsr {
     // This is checked by gsr-game-tracker on the host, since the process ids are host process ids
     static bool is_game_process_tree_pid(pid_t pid) {
         const std::string pid_str = std::to_string(pid);
-        const char *args[] = { "sgsr-game-tracker", "--check-pid", pid_str.c_str(), NULL };
         std::string output;
-        return exec_program_on_host_get_stdout(args, output) == 0;
+        const bool is_flatpak = getenv("FLATPAK_ID") != nullptr;
+        if(is_flatpak) {
+            const char *args[] = { "flatpak-spawn", "--host", "--", flatpak_gsr_game_tracker_path, "--check-pid", pid_str.c_str(), NULL };
+            return exec_program_get_stdout(args, output, false) == 0;
+        } else {
+            const char *args[] = { "sgsr-game-tracker", "--check-pid", pid_str.c_str(), NULL };
+            return exec_program_get_stdout(args, output, false) == 0;
+        }
     }
 
     // Returns an empty string if the focused window doesn't belong to a game
@@ -2414,29 +1938,50 @@ namespace gsr {
         return tracked_game_name;
     }
 
-    static std::string game_name_to_filename(std::string game_name) {
-        game_name = window_title_utf8_sanitize(game_name.c_str(), game_name.size());
-        game_name = strip(game_name);
-        // Windows doesn't like these characters, and linux doesn't like "/", which is included there as well
-        string_replace_characters(game_name.data(), "<>:\"/\\|?*", ' ');
-        truncate_string_bytes(game_name, max_game_name_size_bytes);
-        game_name = strip(game_name);
-        // "." and ".." would refer to the save directory itself when saving in the game folder
-        if(game_name == "." || game_name == "..")
-            game_name.clear();
-        return game_name;
+    static std::string sanitize_application_name(const std::string &app_name) {
+        std::string name = strip(window_title_utf8_sanitize(app_name.c_str(), app_name.size()));
+        truncate_string_bytes(name, max_game_name_size_bytes);
+        return strip(name);
     }
 
-    static std::string get_captured_application_name(const std::string &option, const std::string &focused_game_name, const std::string &focused_window_title) {
-        if(option == "yes_only_games")
-            return game_name_to_filename(focused_game_name);
+    static std::string application_name_to_filename(const std::string &app_name) {
+        std::string filename = sanitize_application_name(app_name);
+        // Windows doesn't like these characters, and linux doesn't like "/", which is included there as well
+        string_replace_characters(filename.data(), "<>:\"/\\|?*", ' ');
+        filename = strip(filename);
+        // "." and ".." would refer to the save directory itself when saving in the game folder
+        if(filename == "." || filename == "..")
+            filename.clear();
+        return filename;
+    }
+
+    static std::string get_captured_application_folder_name(const std::string &option, const std::string &focused_game_name, const std::string &focused_window_title) {
+        if(option == "yes_only_games") {
+            std::string name = application_name_to_filename(focused_game_name);
+            if(name.empty())
+                name = "Desktop";
+            return name;
+        }
 
         if(option != "yes")
             return "";
 
-        std::string name = game_name_to_filename(focused_game_name.empty() ? focused_window_title : focused_game_name);
+        std::string name = application_name_to_filename(focused_game_name.empty() ? focused_window_title : focused_game_name);
         if(name.empty())
-            name = "Game";
+            name = "Desktop";
+        return name;
+    }
+
+    static std::string get_captured_application_name(const std::string &option, const std::string &focused_game_name, const std::string &focused_window_title) {
+        if(option == "yes_only_games")
+            return application_name_to_filename(focused_game_name);
+
+        if(option != "yes")
+            return "";
+
+        std::string name = application_name_to_filename(focused_game_name.empty() ? focused_window_title : focused_game_name);
+        if(name.empty())
+            name = "Desktop";
         return name;
     }
 
@@ -2445,7 +1990,7 @@ namespace gsr {
             return;
 
         const std::string filename = filepath_get_filename(filepath.c_str());
-        std::string new_filepath = filepath_get_directory(filepath.c_str()) + "/" + game_name + " " + get_date_str(true) + filepath_get_file_extension(filename);
+        std::string new_filepath = filepath_get_directory(filepath.c_str()) + "/" + game_name + " - " + get_date_str(true) + filepath_get_file_extension(filename);
         if(rename(filepath.c_str(), new_filepath.c_str()) == 0)
             filepath = std::move(new_filepath);
     }
@@ -2470,10 +2015,10 @@ namespace gsr {
                 if(!config.record_config.record_options.show_notifications)
                     return;
 
-                const std::string duration_str = to_duration_string(recording_duration_clock.get_elapsed_time_seconds() - paused_total_time_seconds - (paused ? paused_clock.get_elapsed_time_seconds() : 0.0));
+                const std::string duration_str = to_duration_string(get_recording_duration_seconds());
                 snprintf(msg, sizeof(msg), TR("Saved a %s recording of %s to \"%s\""),
                     duration_str.c_str(),
-                    capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
+                    capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
                 capture_target = recording_capture_target.c_str();
                 break;
             }
@@ -2484,7 +2029,7 @@ namespace gsr {
                 const std::string duration_str = to_duration_string(get_time_passed_in_replay_buffer_seconds());
                 snprintf(msg, sizeof(msg), TR("Saved a %s replay of %s to \"%s\""),
                     duration_str.c_str(),
-                    capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
+                    capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
                 capture_target = recording_capture_target.c_str();
                 break;
             }
@@ -2493,27 +2038,32 @@ namespace gsr {
                     return;
 
                 snprintf(msg, sizeof(msg), TR("Saved a screenshot of %s to \"%s\""),
-                    capture_target_get_notification_name(x11_dpy, screenshot_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
+                    capture_target_get_notification_name(screenshot_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
                 capture_target = screenshot_capture_target.c_str();
                 break;
             }
             case NotificationType::NONE:
             case NotificationType::STREAM:
             case NotificationType::NOTICE:
+            case NotificationType::VIDEO_EDITOR:
                 break;
         }
         show_notification(msg, notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, notification_type, capture_target);
     }
 
-    // Returns true if the file was moved into a game folder, in which case a notification has already been shown
-    bool Overlay::organize_captured_file(std::string &filepath, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type) {
-        if(organize_into_folders == "no" && name_after_captured_application == "no")
-            return false;
+    static bool organizes_captured_files(const std::string &organize_into_folders, const std::string &name_after_captured_application) {
+        return organize_into_folders != "no" || name_after_captured_application != "no";
+    }
 
+    CapturedApplication Overlay::get_captured_application() {
         const FocusedWindow focused_window = desktop_environment->get_focused_window();
-        const std::string focused_game_name = get_focused_game_name(focused_window);
-        const std::string folder_name = get_captured_application_name(organize_into_folders, focused_game_name, focused_window.title);
-        const std::string file_game_name = get_captured_application_name(name_after_captured_application, focused_game_name, focused_window.title);
+        return { focused_window.title, get_focused_game_name(focused_window) };
+    }
+
+    // Returns true if the file was moved into a game folder, in which case a notification has already been shown
+    bool Overlay::organize_captured_file(std::string &filepath, const CapturedApplication &captured_application, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type) {
+        const std::string folder_name = get_captured_application_folder_name(organize_into_folders, captured_application.game_name, captured_application.window_title);
+        const std::string file_game_name = get_captured_application_name(name_after_captured_application, captured_application.game_name, captured_application.window_title);
 
         rename_file_to_game_name(filepath, file_game_name);
 
@@ -2524,23 +2074,43 @@ namespace gsr {
         return true;
     }
 
+    bool Overlay::save_recorded_video(std::string &filepath, RecordedVideoType type, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type) {
+        const CapturedApplication captured_application = get_captured_application();
+        const bool saved_in_game_folder = organize_captured_file(filepath, captured_application, organize_into_folders, name_after_captured_application, notification_type);
+        add_recorded_video(type, filepath, sanitize_application_name(captured_application.game_name), get_tool_path("gsr-video-metadata"));
+        return saved_in_game_folder;
+    }
+
+    static void run_custom_script(const std::string &custom_script, std::initializer_list<const char*> script_args) {
+        if(strip(custom_script).empty())
+            return;
+
+        const std::string command = custom_script + " \"$@\"";
+        std::vector<const char*> args = { "/bin/sh", "-c", command.c_str(), "/bin/sh" };
+        args.insert(args.end(), script_args);
+        args.push_back(nullptr);
+        exec_program_on_host_daemonized(args.data());
+    }
+
     void Overlay::on_replay_saved(const char *replay_saved_filepath) {
         replay_save_show_notification = false;
 
         std::string filepath = replay_saved_filepath;
-        const bool saved_in_game_folder = organize_captured_file(filepath, config.replay_config.organize_into_folders, config.replay_config.name_after_captured_application, NotificationType::REPLAY);
+        const bool saved_in_game_folder = save_recorded_video(filepath, RecordedVideoType::REPLAY, config.replay_config.organize_into_folders, config.replay_config.name_after_captured_application, NotificationType::REPLAY);
         if(!saved_in_game_folder && config.replay_config.record_options.show_notifications) {
             const std::string duration_str = to_duration_string(get_time_passed_in_replay_buffer_seconds());
 
             char msg[512];
             snprintf(msg, sizeof(msg), TR("Saved a %s replay of %s"),
                 duration_str.c_str(),
-                capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), true).c_str());
+                capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str());
             show_notification(msg, notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY, recording_capture_target.c_str());
         }
 
         if(led_indicator && config.replay_config.record_options.use_led_indicator)
             led_indicator->blink();
+
+        run_custom_script(config.replay_config.custom_script, { filepath.c_str(), "replay" });
     }
 
     void Overlay::process_gsr_game_tracker_output() {
@@ -2551,6 +2121,7 @@ namespace gsr {
                 return;
 
             if(strncmp(line, "Game launched", 13) == 0) {
+                game_tracker_status_updated_start_time = gsr::get_frame_start_time_seconds();
                 game_replay_action = GameReplayAction::START;
                 game_running = true;
                 tracked_game_name.clear();
@@ -2565,6 +2136,7 @@ namespace gsr {
                         tracked_game_name.pop_back();
                 }
             } else if(strncmp(line, "Game exited", 11) == 0) {
+                game_tracker_status_updated_start_time = gsr::get_frame_start_time_seconds();
                 game_replay_action = GameReplayAction::STOP;
                 game_running = false;
                 tracked_game_name.clear();
@@ -2576,7 +2148,7 @@ namespace gsr {
     }
 
     void Overlay::process_gsr_output() {
-        if(replay_save_show_notification && replay_save_clock.get_elapsed_time_seconds() >= replay_saving_notification_timeout_seconds) {
+        if(replay_save_show_notification && gsr::get_frame_start_time_seconds() - replay_save_time >= saving_notification_timeout_seconds) {
             replay_save_show_notification = false;
             if(config.replay_config.record_options.show_notifications)
                 show_notification(TR("Saving replay, this might take some time"), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
@@ -2585,48 +2157,62 @@ namespace gsr {
         char buffer[1024];
         if(gpu_screen_recorder_process_output_file) {
             char *line = fgets(buffer, sizeof(buffer), gpu_screen_recorder_process_output_file);
-            if(!line || line[0] == '\0')
-                return;
-
-            int line_len = strlen(line);
-            if(line[line_len - 1] == '\n') {
-                line[line_len - 1] = '\0';
-                line_len -= 1;
-            }
-
-            const std::string_view line_view{line, (size_t)line_len};
-            if(starts_with(line_view, "gsr error: ")) {
-                //show_notification(line + 11, notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), recording_status_to_notification_type(recording_status), nullptr, NotificationLevel::ERROR);
-                if(replay_recording && ends_with(line_view, "recording")) {
-                    std::string dummy;
-                    on_stop_recording(1, dummy);
-                } else if(recording_status == RecordingStatus::REPLAY && ends_with(line_view, "replay")) {
-                    show_notification(TR("Failed to save replay, make sure the replay save directory is mounted and writable"), notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::REPLAY, nullptr, NotificationLevel::ERROR);
-                    replay_save_show_notification = false;
-                }
-                return;
-            }
-
-            const std::string video_filepath = filepath_get_filename(line);
-            if(starts_with(video_filepath, "Video_")) {
-                record_filepath = line;
-                on_stop_recording(0, record_filepath);
-                return;
-            }
-
-            switch(recording_status) {
-                case RecordingStatus::NONE:
-                    break;
-                case RecordingStatus::REPLAY:
-                    on_replay_saved(line);
-                    break;
-                case RecordingStatus::RECORD:
-                    break;
-                case RecordingStatus::STREAM:
-                    break;
-            }
+            if(line)
+                process_gsr_output_line(line);
         } else if(gpu_screen_recorder_process_output_fd > 0) {
             read(gpu_screen_recorder_process_output_fd, buffer, sizeof(buffer));
+        }
+    }
+
+    void Overlay::process_remaining_replay_recording_output() {
+        if(!gpu_screen_recorder_process_output_file)
+            return;
+
+        char buffer[1024];
+        while(replay_recording && fgets(buffer, sizeof(buffer), gpu_screen_recorder_process_output_file))
+            process_gsr_output_line(buffer);
+    }
+
+    void Overlay::process_gsr_output_line(char *line) {
+        int line_len = strlen(line);
+        if(line_len == 0)
+            return;
+
+        if(line[line_len - 1] == '\n') {
+            line[line_len - 1] = '\0';
+            line_len -= 1;
+        }
+
+        const std::string_view line_view{line, (size_t)line_len};
+        if(starts_with(line_view, "gsr error: ")) {
+            //show_notification(line + 11, notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), recording_status_to_notification_type(recording_status), nullptr, NotificationLevel::ERROR);
+            if(replay_recording && ends_with(line_view, "recording")) {
+                std::string dummy;
+                on_stop_recording(1, dummy);
+            } else if(recording_status == RecordingStatus::REPLAY && ends_with(line_view, "replay")) {
+                show_notification(TR("Failed to save replay, make sure the replay save directory is mounted and writable"), notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::REPLAY, nullptr, NotificationLevel::ERROR);
+                replay_save_show_notification = false;
+            }
+            return;
+        }
+
+        const std::string video_filepath = filepath_get_filename(line);
+        if(starts_with(video_filepath, "Video_")) {
+            record_filepath = line;
+            on_stop_recording(0, record_filepath);
+            return;
+        }
+
+        switch(recording_status) {
+            case RecordingStatus::NONE:
+                break;
+            case RecordingStatus::REPLAY:
+                on_replay_saved(line);
+                break;
+            case RecordingStatus::RECORD:
+                break;
+            case RecordingStatus::STREAM:
+                break;
         }
     }
 
@@ -2649,6 +2235,7 @@ namespace gsr {
             switch(notification_type) {
                 case NotificationType::NONE:
                 case NotificationType::NOTICE:
+                case NotificationType::VIDEO_EDITOR:
                     break;
                 case NotificationType::SCREENSHOT:
                     prefix = TR("Failed to take a screenshot");
@@ -2680,6 +2267,7 @@ namespace gsr {
             return;
         }
 
+        process_remaining_replay_recording_output();
         close_gpu_screen_recorder_output();
 
         int exit_code = -1;
@@ -2747,11 +2335,13 @@ namespace gsr {
             exit_code = WEXITSTATUS(status);
 
         if(exit_code == 0) {
-            const bool saved_in_game_folder = config.screenshot_config.save_screenshot_to_disk
-                && organize_captured_file(screenshot_filepath, config.screenshot_config.organize_into_folders, config.screenshot_config.name_after_captured_application, NotificationType::SCREENSHOT);
+            const ScreenshotConfig &screenshot_config = config.screenshot_config;
+            const bool saved_in_game_folder = screenshot_config.save_screenshot_to_disk
+                && organizes_captured_files(screenshot_config.organize_into_folders, screenshot_config.name_after_captured_application)
+                && organize_captured_file(screenshot_filepath, get_captured_application(), screenshot_config.organize_into_folders, screenshot_config.name_after_captured_application, NotificationType::SCREENSHOT);
             if(!saved_in_game_folder && config.screenshot_config.show_notifications) {
                 char msg[512];
-                snprintf(msg, sizeof(msg), TR("Saved a screenshot of %s"), capture_target_get_notification_name(x11_dpy, screenshot_capture_target.c_str(), true).c_str());
+                snprintf(msg, sizeof(msg), TR("Saved a screenshot of %s"), capture_target_get_notification_name(screenshot_capture_target.c_str(), true).c_str());
                 show_notification(msg, notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::SCREENSHOT, screenshot_capture_target.c_str());
             }
 
@@ -2761,13 +2351,7 @@ namespace gsr {
             if(led_indicator && config.screenshot_config.use_led_indicator)
                 led_indicator->blink();
 
-            if(!strip(config.screenshot_config.custom_script).empty()) {
-                std::stringstream ss;
-                ss << config.screenshot_config.custom_script << " " << std::quoted(screenshot_filepath);
-                const std::string command = ss.str();
-                const char *args[] = { "/bin/sh", "-c", command.c_str(), nullptr };
-                exec_program_on_host_daemonized(args);
-            }
+            run_custom_script(config.screenshot_config.custom_script, { screenshot_filepath.c_str() });
         } else {
             fprintf(stderr, "Warning: sgsr (%d) exited with exit status %d\n", (int)gpu_screen_recorder_screenshot_process, exit_code);
             show_notification(TR("Failed to take a screenshot. Verify if settings are correct"), notification_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::SCREENSHOT, nullptr, NotificationLevel::ERROR);
@@ -2777,10 +2361,11 @@ namespace gsr {
     }
 
     void Overlay::replay_status_update_status() {
-        if(replay_status_update_clock.get_elapsed_time_seconds() < replay_status_update_check_timeout_seconds)
+        const double frame_start_time_seconds = gsr::get_frame_start_time_seconds();
+        if(frame_start_time_seconds - replay_status_update_time < replay_status_update_check_timeout_seconds)
             return;
 
-        replay_status_update_clock.restart();
+        replay_status_update_time = frame_start_time_seconds;
         update_power_supply_status();
         update_replay_program_startup_status();
     }
@@ -2829,6 +2414,9 @@ namespace gsr {
         if(replay_startup_mode != ReplayStartupMode::TURN_ON_AT_GAME_LAUNCH)
             return;
 
+        if(gsr::get_frame_start_time_seconds() - game_tracker_status_updated_start_time < game_tracker_status_check_timeout_seconds)
+            return;
+
         const bool power_supply_allows_start = !config.replay_config.only_start_replay_if_power_supply_connected || power_supply_connected;
         const bool power_supply_disconnected = config.replay_config.only_start_replay_if_power_supply_connected && !power_supply_connected;
 
@@ -2845,18 +2433,19 @@ namespace gsr {
     }
 
     void Overlay::on_stop_recording(int exit_code, std::string &video_filepath) {
-        if(recording_status != RecordingStatus::RECORD && recording_status != RecordingStatus::REPLAY)
+        if(recording_status == RecordingStatus::NONE)
             return;
 
         if(exit_code == 0) {
-            const bool saved_in_game_folder = organize_captured_file(video_filepath, config.record_config.organize_into_folders, config.record_config.name_after_captured_application, NotificationType::RECORD);
+            const RecordedVideoType video_type = recording_status == RecordingStatus::STREAM ? RecordedVideoType::STREAM : RecordedVideoType::REGULAR;
+            const bool saved_in_game_folder = save_recorded_video(video_filepath, video_type, config.record_config.organize_into_folders, config.record_config.name_after_captured_application, NotificationType::RECORD);
             if(!saved_in_game_folder && config.record_config.record_options.show_notifications) {
-                const std::string duration_str = to_duration_string(recording_duration_clock.get_elapsed_time_seconds() - paused_total_time_seconds - (paused ? paused_clock.get_elapsed_time_seconds() : 0.0));
+                const std::string duration_str = to_duration_string(get_recording_duration_seconds());
 
                 char msg[512];
                 snprintf(msg, sizeof(msg), TR("Saved a %s recording of %s"),
                     duration_str.c_str(),
-                    capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), true).c_str());
+                    capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str());
                 show_notification(msg, notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::RECORD, recording_capture_target.c_str());
             }
 
@@ -2868,6 +2457,8 @@ namespace gsr {
                 else if(config.record_config.record_options.use_led_indicator)
                     led_indicator->blink();
             }
+
+            run_custom_script(config.record_config.custom_script, { video_filepath.c_str(), "regular" });
         } else {
             on_gsr_process_error(exit_code, NotificationType::RECORD);
         }
@@ -3026,7 +2617,7 @@ namespace gsr {
     }
 
     void Overlay::add_region_command(std::vector<const char*> &args, char *region_str, int region_str_size) {
-        Region region = region_selector->get_region_selection(x11_dpy, wayland_dpy);
+        Region region = region_selector ? region_selector->get_region_selection(wayland_dpy) : Region{};
         if(region.size.x <= 32 && region.size.y <= 32) {
             region.size.x = 0;
             region.size.y = 0;
@@ -3148,21 +2739,9 @@ namespace gsr {
 
     std::string Overlay::get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options) {
         if(capture_target == "window") {
-            return std::to_string(region_selector->get_window_selection());
+            return "portal";
         } else if(capture_target == "focused_monitor") {
-            std::optional<CursorInfo> cursor_info;
-            if(cursor_tracker) {
-                cursor_tracker->update();
-                cursor_info = cursor_tracker->get_latest_cursor_info();
-            }
-
-            std::string focused_monitor_name;
-            if(cursor_info) {
-                focused_monitor_name = std::move(cursor_info->monitor_name);
-            } else {
-                Display *display = x11_dpy;
-                focused_monitor_name = get_focused_monitor_by_cursor(x11_dpy, cursor_tracker.get(), gsr_info, get_monitors(display));
-            }
+            std::string focused_monitor_name = get_focused_monitor_by_cursor(cursor_tracker.get());
 
             focused_monitor_name = get_valid_capture_target(focused_monitor_name, capture_options);
             if(!focused_monitor_name.empty())
@@ -3195,7 +2774,7 @@ namespace gsr {
 
         replay_save_duration_min = 0;
         replay_save_show_notification = true;
-        replay_save_clock.restart();
+        replay_save_time = gsr::get_frame_start_time_seconds();
         replay_saved_duration_sec = replay_duration_clock.get_elapsed_time_seconds();
         if(replay_restart_on_save)
             replay_duration_clock.restart();
@@ -3216,7 +2795,7 @@ namespace gsr {
 
         replay_save_duration_min = 1;
         replay_save_show_notification = true;
-        replay_save_clock.restart();
+        replay_save_time = gsr::get_frame_start_time_seconds();
         replay_saved_duration_sec = replay_duration_clock.get_elapsed_time_seconds();
         kill(gpu_screen_recorder_process, SIGRTMIN+3);
     }
@@ -3230,7 +2809,7 @@ namespace gsr {
 
         replay_save_duration_min = 10;
         replay_save_show_notification = true;
-        replay_save_clock.restart();
+        replay_save_time = gsr::get_frame_start_time_seconds();
         replay_saved_duration_sec = replay_duration_clock.get_elapsed_time_seconds();
         kill(gpu_screen_recorder_process, SIGRTMIN+5);
     }
@@ -3444,6 +3023,7 @@ namespace gsr {
             "-ac", config.replay_config.record_options.audio_codec.c_str(),
             "-cursor", config.replay_config.record_options.record_cursor ? "yes" : "no",
             "-cr", config.replay_config.record_options.color_range.c_str(),
+            "-pixfmt", config.replay_config.record_options.pixel_format.c_str(),
             "-fm", framerate_mode.c_str(),
             "-k", video_codec,
             "-encoder", encoder,
@@ -3500,7 +3080,7 @@ namespace gsr {
         // to see when the program has exit.
         if(!disable_notification && config.replay_config.record_options.show_notifications) {
             char msg[256];
-            snprintf(msg, sizeof(msg), TR("Started replaying %s"), capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), false).c_str());
+            snprintf(msg, sizeof(msg), TR("Started replaying %s"), capture_target_get_notification_name(recording_capture_target.c_str(), false).c_str());
             show_notification(msg, short_notification_timeout_seconds, get_color_theme().tint_color, get_color_theme().tint_color, NotificationType::REPLAY, recording_capture_target.c_str());
         }
 
@@ -3608,7 +3188,7 @@ namespace gsr {
                 record_area_option = "region";
                 break;
             case RecordForceType::WINDOW:
-                record_area_option = gsr_info.system_info.display_server == DisplayServer::X11 ? "window" : "portal";
+                record_area_option = "portal";
                 break;
         }
 
@@ -3666,6 +3246,7 @@ namespace gsr {
             "-ac", config.record_config.record_options.audio_codec.c_str(),
             "-cursor", config.record_config.record_options.record_cursor ? "yes" : "no",
             "-cr", config.record_config.record_options.color_range.c_str(),
+            "-pixfmt", config.record_config.record_options.pixel_format.c_str(),
             "-fm", framerate_mode.c_str(),
             "-k", video_codec,
             "-encoder", encoder,
@@ -3713,7 +3294,7 @@ namespace gsr {
         // 1...
         if(config.record_config.record_options.show_notifications) {
             char msg[256];
-            snprintf(msg, sizeof(msg), TR("Started recording %s"), capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), false).c_str());
+            snprintf(msg, sizeof(msg), TR("Started recording %s"), capture_target_get_notification_name(recording_capture_target.c_str(), false).c_str());
             show_notification(msg, short_notification_timeout_seconds, get_color_theme().tint_color, get_color_theme().tint_color, NotificationType::RECORD, recording_capture_target.c_str());
         }
 
@@ -3941,6 +3522,7 @@ namespace gsr {
             "-ac", audio_codec,
             "-cursor", config.streaming_config.record_options.record_cursor ? "yes" : "no",
             "-cr", config.streaming_config.record_options.color_range.c_str(),
+            "-pixfmt", config.streaming_config.record_options.pixel_format.c_str(),
             "-fm", framerate_mode.c_str(),
             "-k", video_codec,
             "-encoder", encoder,
@@ -3977,6 +3559,7 @@ namespace gsr {
             return;
         } else {
             recording_status = RecordingStatus::STREAM;
+            streaming_duration_clock.restart();
             update_ui_streaming_started();
 
             if(led_indicator && config.streaming_config.record_options.use_led_indicator)
@@ -3996,7 +3579,7 @@ namespace gsr {
         // to see when the program has exit.
         if(config.streaming_config.record_options.show_notifications) {
             char msg[256];
-            snprintf(msg, sizeof(msg), TR("Started streaming %s"), capture_target_get_notification_name(x11_dpy, recording_capture_target.c_str(), false).c_str());
+            snprintf(msg, sizeof(msg), TR("Started streaming %s"), capture_target_get_notification_name(recording_capture_target.c_str(), false).c_str());
             show_notification(msg, short_notification_timeout_seconds, get_color_theme().tint_color, get_color_theme().tint_color, NotificationType::STREAM, recording_capture_target.c_str());
         }
 
@@ -4022,7 +3605,7 @@ namespace gsr {
                 record_area_option = "region";
                 break;
             case ScreenshotForceType::WINDOW:
-                record_area_option = gsr_info.system_info.display_server == DisplayServer::X11 ? "window" : "portal";
+                record_area_option = "portal";
                 break;
         }
 
@@ -4076,7 +3659,16 @@ namespace gsr {
             args.push_back(size);
         }
 
-        if(config.screenshot_config.restore_portal_session && force_type != ScreenshotForceType::WINDOW) {
+        if(!config.record_config.record_options.scaler_mode.empty()) {
+            args.push_back("-scaler");
+            args.push_back(config.record_config.record_options.scaler_mode.c_str());
+        }
+        char cas_buf[16];
+        snprintf(cas_buf, sizeof(cas_buf), "%d", config.record_config.record_options.cas_sharpness);
+        args.push_back("-sharpen");
+        args.push_back(cas_buf);
+
+        if(force_type != ScreenshotForceType::WINDOW) {
             args.push_back("-restore-portal-session");
             args.push_back("yes");
         }
@@ -4102,60 +3694,6 @@ namespace gsr {
         gpu_screen_recorder_screenshot_process = exec_program(args.data(), nullptr);
         if(gpu_screen_recorder_screenshot_process == -1) {
             show_notification(TR("Failed to launch sgsr to take a screenshot"), notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::SCREENSHOT, nullptr, NotificationLevel::ERROR);
-        }
-    }
-
-    bool Overlay::update_compositor_texture(const Monitor &monitor) {
-        window_texture_deinit(&window_texture);
-        window_texture_sprite.set_texture(nullptr);
-        screenshot_texture.clear();
-        screenshot_sprite.set_texture(nullptr);
-
-        if(gsr_info.system_info.display_server != DisplayServer::X11 || wayland_native_overlay)
-            return false;
-
-        Display *display = (Display*)mgl_get_context()->connection;
-        if(is_compositor_running(display, 0))
-            return false;
-
-        bool window_texture_loaded = false;
-        Window focused_window = get_focused_window(display, WindowCaptureType::CURSOR);
-        if(!focused_window)
-            focused_window = get_focused_window(display, WindowCaptureType::FOCUSED);
-        if(focused_window && is_window_fullscreen_on_monitor(display, focused_window, monitor))
-            window_texture_loaded = window_texture_init(&window_texture, display, mgl_window_get_egl_display(window->internal_window()), focused_window, egl_funcs) == 0;
-
-        if(window_texture_loaded && window_texture.texture_id) {
-            window_texture_texture = mgl::Texture(window_texture.texture_id, MGL_TEXTURE_FORMAT_RGB);
-            window_texture_sprite.set_texture(&window_texture_texture);
-        } else {
-            XImage *img = XGetImage(display, DefaultRootWindow(display), monitor.position.x, monitor.position.y, monitor.size.x, monitor.size.y, AllPlanes, ZPixmap);
-            if(!img)
-                fprintf(stderr, "Error: failed to take a screenshot\n");
-
-            if(img) {
-                screenshot_texture = texture_from_ximage(img);
-                if(screenshot_texture.is_valid())
-                    screenshot_sprite.set_texture(&screenshot_texture);
-                XDestroyImage(img);
-                img = NULL;
-            }
-        }
-
-        return true;
-    }
-
-    void Overlay::force_window_on_top() {
-        if(wayland_native_overlay)
-            return;
-
-        if(force_window_on_top_clock.get_elapsed_time_seconds() >= force_window_on_top_timeout_seconds) {
-            force_window_on_top_clock.restart();
-
-            // The mgl window is on mgl's X11 connection, not x11_dpy.
-            Display *mgl_display = (Display*)mgl_get_context()->connection;
-            XRaiseWindow(mgl_display, (Window)window->get_system_handle());
-            XFlush(mgl_display);
         }
     }
 }

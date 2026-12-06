@@ -5,9 +5,11 @@
 #include "defs.h"
 #include "vec2.h"
 #include <stdbool.h>
+#include <stdint.h>
 
 #define GSR_COLOR_CONVERSION_MAX_GRAPHICS_SHADERS 18
 #define GSR_COLOR_CONVERSION_MAX_FRAMEBUFFERS 2
+#define GSR_COLOR_CONVERSION_MAX_DESTINATION_TEXTURES 3
 
 typedef enum {
     GSR_COLOR_MATRIX_TRANSFER_PQ           = 1,
@@ -22,10 +24,21 @@ typedef enum {
 } gsr_source_color;
 
 typedef enum {
-    GSR_DESTINATION_COLOR_NV12, /* YUV420, BT709, 8-bit */
-    GSR_DESTINATION_COLOR_P010, /* YUV420, BT2020, 10-bit */
+    GSR_DESTINATION_COLOR_NV12,      /* YUV420, 8-bit */
+    GSR_DESTINATION_COLOR_P010,      /* YUV420, 10-bit */
+    GSR_DESTINATION_COLOR_NV24,      /* YUV444 semi-planar, 8-bit */
+    GSR_DESTINATION_COLOR_P410,      /* YUV444 semi-planar, 10-bit */
+    GSR_DESTINATION_COLOR_YUV444P,   /* YUV444 planar, 8-bit */
+    GSR_DESTINATION_COLOR_YUV444P16, /* YUV444 planar, 10-bit */
+    GSR_DESTINATION_COLOR_VUYX,      /* YUV444 packed, 8-bit */
+    GSR_DESTINATION_COLOR_XV30,      /* YUV444 packed, 10-bit */
     GSR_DESTINATION_COLOR_RGB
 } gsr_destination_color;
+
+typedef enum {
+    GSR_YUV_MATRIX_BT709,
+    GSR_YUV_MATRIX_BT2020
+} gsr_yuv_matrix;
 
 typedef enum {
     GSR_ROT_0,
@@ -43,9 +56,8 @@ typedef enum {
 typedef struct {
     int rotation_matrix;
     int offset;
-    int hdr_source_max_pq;
-    int hdr_sdr_white_pq;
     int hdr_sdr_white_scale;
+    int hdr_relative_peak_luminance;
     int gamma_lut_enabled;
     int color_matrix_transfer;
     int color_matrix;
@@ -53,6 +65,8 @@ typedef struct {
     int cas_sharpness;
     int source_size;
     int dest_size;
+    int source_bounds_min;
+    int source_bounds_max;
 } gsr_color_graphics_uniforms;
 
 typedef struct {
@@ -60,11 +74,12 @@ typedef struct {
 
     gsr_destination_color destination_color;
 
-    unsigned int destination_textures[2];
-    vec2i destination_textures_size[2];
+    unsigned int destination_textures[GSR_COLOR_CONVERSION_MAX_DESTINATION_TEXTURES];
+    vec2i destination_textures_size[GSR_COLOR_CONVERSION_MAX_DESTINATION_TEXTURES];
     int num_destination_textures;
 
     gsr_color_range color_range;
+    gsr_yuv_matrix yuv_matrix;
     bool load_external_image_shader;
     int scaler_mode;
     float cas_sharpness;
@@ -72,6 +87,7 @@ typedef struct {
 
 typedef struct {
     gsr_color_conversion_params params;
+    float rgb_to_yuv_matrix[16];
 
     gsr_color_graphics_uniforms graphics_uniforms[GSR_COLOR_CONVERSION_MAX_GRAPHICS_SHADERS];
     gsr_shader graphics_shaders[GSR_COLOR_CONVERSION_MAX_GRAPHICS_SHADERS];
@@ -82,9 +98,9 @@ typedef struct {
     unsigned int vertex_buffer_object_id;
 
     bool schedule_clear;
-    float hdr_source_max_pq;
-    float hdr_sdr_white_pq;
+    uint64_t clear_generation;
     float hdr_sdr_white_scale;
+    float hdr_relative_peak_luminance;
     unsigned int gamma_lut_texture_id;
     bool gamma_lut_apply;
     int color_matrix_transfer;
@@ -98,6 +114,7 @@ void gsr_color_conversion_deinit(gsr_color_conversion *self);
 
 void gsr_color_conversion_draw(gsr_color_conversion *self, unsigned int texture_id, vec2i destination_pos, vec2i destination_size, vec2i source_pos, vec2i source_size, vec2i texture_size, gsr_rotation rotation, gsr_flip flip, gsr_source_color source_color, bool external_texture);
 void gsr_color_conversion_clear(gsr_color_conversion *self);
+void gsr_color_conversion_set_destination_textures(gsr_color_conversion *self, const unsigned int *destination_textures, uint64_t *destination_clear_generation);
 void gsr_color_conversion_set_hdr_to_sdr_tone_mapping(gsr_color_conversion *self, bool enable, float hdr_peak_luminance, float sdr_white_luminance);
 void gsr_color_conversion_set_gamma_lut(gsr_color_conversion *self, const float *rgb_values, int num_entries);
 void gsr_color_conversion_enable_gamma_lut(gsr_color_conversion *self, bool enable);

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
+#include <mutex>
+#include <queue>
 #include <string>
 #include <thread>
 
@@ -23,6 +26,10 @@ namespace gsr {
         bool start();
         void stop();
         bool is_running() const;
+
+        void set_command_callback(std::function<void(const std::string &)> cb);
+        void poll_commands();
+        void enqueue_command(const char *cmd);
     private:
         void thread_main();
     private:
@@ -30,5 +37,9 @@ namespace gsr {
         std::atomic<bool> running{false};
         std::atomic<bool> started{false};
         std::atomic<bool> settled{false};
+        std::atomic<void *> native_hwnd{nullptr};
+        std::mutex cmd_mutex;
+        std::queue<std::string> pending_commands;
+        std::function<void(const std::string &)> on_command;
     };
 }

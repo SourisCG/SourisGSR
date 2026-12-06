@@ -23,9 +23,7 @@ namespace gsr {
         void handle_event(void *native_event) override;
         bool take_selection() override;
         bool take_canceled() override;
-        Region get_region_selection(Display *x11_dpy, struct wl_display *wayland_dpy) const override;
-        // Always returns None on Wayland; window enumeration is not part of core Wayland.
-        Window get_window_selection() const override;
+        Region get_region_selection(struct wl_display *wayland_dpy) const override;
 
         SelectionType get_selection_type() const override;
 

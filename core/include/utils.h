@@ -50,20 +50,17 @@ bool generate_random_characters(char *buffer, int buffer_size, const char *alpha
 bool generate_random_characters_standard_alphabet(char *buffer, int buffer_size);
 
 typedef void (*active_monitor_callback)(const gsr_monitor *monitor, void *userdata);
-#ifndef _WIN32
-void for_each_active_monitor_output_x11_not_cached(Display *display, active_monitor_callback callback, void *userdata);
-#endif
 
 /* |card_path| is only used when |connection_type| is |GSR_CONNECTION_DRM|. Every gpu is used when |card_path| is NULL or empty */
-void for_each_active_monitor_output(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, active_monitor_callback callback, void *userdata);
+void for_each_active_monitor_output(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, active_monitor_callback callback, void *userdata);
 
-bool get_monitor_by_name(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, const char *name, gsr_monitor *monitor);
+bool get_monitor_by_name(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, const char *name, gsr_monitor *monitor);
 
 /*
     Returns true if the monitor with the name @name was found and disabled.
     If the monitor was not found or if the monitor is not disabled then false is returned.
 */
-bool monitor_is_disabled(const gsr_egl *egl, gsr_connection_type connection_type, const char *card_path, const char *name);
+bool monitor_is_disabled(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, const char *name);
 
 /*
     A match is found if the string inside |sub_str_array| is equal to |str| or if the string inside |sub_str_array| ends with "-" and is the prefix to |str|.

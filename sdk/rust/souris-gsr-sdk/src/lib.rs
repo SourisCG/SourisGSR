@@ -1,6 +1,6 @@
 //! SourisGSR SDK — embeddable recording engine (no child processes).
 //!
-//! Full control: video/audio sources, 0-100% recording-only volumes
+//! Full control: video/audio sources, 0-200% recording-only volumes
 //! (never the system mixer), replay buffer, streaming, screenshots,
 //! pause/resume and events. Idiomatic, no public `unsafe`.
 //!
@@ -206,6 +206,136 @@ impl PixelFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScalerMode {
+    #[default]
+    Auto,
+    Lanczos,
+    Bicubic,
+    Area,
+    Bilinear,
+}
+
+impl ScalerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScalerMode::Auto => "auto",
+            ScalerMode::Lanczos => "lanczos",
+            ScalerMode::Bicubic => "bicubic",
+            ScalerMode::Area => "area",
+            ScalerMode::Bilinear => "bilinear",
+        }
+    }
+}
+
+impl From<ScalerMode> for String {
+    fn from(m: ScalerMode) -> Self {
+        m.as_str().to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoQuality {
+    Medium,
+    High,
+    #[default]
+    VeryHigh,
+    Ultra,
+}
+
+impl VideoQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VideoQuality::Medium => "medium",
+            VideoQuality::High => "high",
+            VideoQuality::VeryHigh => "very_high",
+            VideoQuality::Ultra => "ultra",
+        }
+    }
+}
+
+impl From<VideoQuality> for String {
+    fn from(q: VideoQuality) -> Self {
+        q.as_str().to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioCodec {
+    #[default]
+    Opus,
+    Aac,
+    Flac,
+}
+
+impl AudioCodec {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AudioCodec::Opus => "opus",
+            AudioCodec::Aac => "aac",
+            AudioCodec::Flac => "flac",
+        }
+    }
+}
+
+impl From<AudioCodec> for String {
+    fn from(c: AudioCodec) -> Self {
+        c.as_str().to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplayStorage {
+    #[default]
+    Ram,
+    Disk,
+}
+
+impl ReplayStorage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplayStorage::Ram => "ram",
+            ReplayStorage::Disk => "disk",
+        }
+    }
+}
+
+impl From<ReplayStorage> for String {
+    fn from(s: ReplayStorage) -> Self {
+        s.as_str().to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResolutionPreset {
+    P720,
+    P900,
+    P1080,
+    P1440,
+    #[default]
+    Native,
+    Custom(u32, u32),
+}
+
+impl ResolutionPreset {
+    pub fn as_string(self) -> String {
+        match self {
+            ResolutionPreset::P720 => "720p".to_string(),
+            ResolutionPreset::P900 => "900p".to_string(),
+            ResolutionPreset::P1080 => "1080p".to_string(),
+            ResolutionPreset::P1440 => "1440p".to_string(),
+            ResolutionPreset::Native => "native".to_string(),
+            ResolutionPreset::Custom(w, h) => format!("{w}x{h}"),
+        }
+    }
+}
+
+impl From<ResolutionPreset> for String {
+    fn from(r: ResolutionPreset) -> Self {
+        r.as_string()
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     InvalidArg(String),
@@ -347,8 +477,16 @@ impl Builder {
         self.cfg.resolution_preset = Some(res.into());
         self
     }
+    pub fn resolution_preset(mut self, res: ResolutionPreset) -> Self {
+        self.cfg.resolution_preset = Some(res.as_string());
+        self
+    }
     pub fn scaler(mut self, mode: impl Into<String>) -> Self {
         self.cfg.scaler_mode = Some(mode.into());
+        self
+    }
+    pub fn scaler_mode(mut self, mode: ScalerMode) -> Self {
+        self.cfg.scaler_mode = Some(mode.as_str().to_string());
         self
     }
     pub fn cas_sharpness(mut self, s: u8) -> Self {
@@ -371,6 +509,10 @@ impl Builder {
         self.cfg.replay_storage = Some(storage.into());
         self
     }
+    pub fn replay_storage_mode(mut self, storage: ReplayStorage) -> Self {
+        self.cfg.replay_storage = Some(storage.as_str().to_string());
+        self
+    }
     pub fn video_bitrate(mut self, kbps: u32) -> Self {
         self.cfg.video_bitrate = Some(kbps);
         self
@@ -379,8 +521,16 @@ impl Builder {
         self.cfg.video_quality = Some(quality.into());
         self
     }
+    pub fn video_quality_preset(mut self, quality: VideoQuality) -> Self {
+        self.cfg.video_quality = Some(quality.as_str().to_string());
+        self
+    }
     pub fn audio_codec(mut self, codec: impl Into<String>) -> Self {
         self.cfg.audio_codec = Some(codec.into());
+        self
+    }
+    pub fn audio_codec_preset(mut self, codec: AudioCodec) -> Self {
+        self.cfg.audio_codec = Some(codec.as_str().to_string());
         self
     }
     pub fn color_range(mut self, range: u8) -> Self {
@@ -398,7 +548,7 @@ impl Builder {
         self.cfg.audio_inputs = v;
         self
     }
-    /// 0-100 recording only (never the system).
+    /// 0-200% recording only (never the system).
     pub fn mic_volume(mut self, p: u8) -> Self {
         self.cfg.mic_volume = Volume::percent(p);
         self
@@ -525,7 +675,7 @@ impl Recorder {
         Ok(())
     }
 
-    /// Hot 0-100 volumes, recording only.
+    /// Hot 0-200% volumes, recording only.
     pub fn set_volumes(&self, mic: u8, system: u8, app: u8) -> Result<()> {
         self.ensure_running()?;
         let _ = (Volume::percent(mic), Volume::percent(system), Volume::percent(app));
@@ -537,10 +687,15 @@ impl Recorder {
         self.save_replay_seconds(0, path)
     }
 
-    pub fn save_replay_seconds(&self, _seconds: u32, path: &Path) -> Result<()> {
+    pub fn save_replay_seconds(&self, seconds: u32, path: &Path) -> Result<()> {
         self.ensure_running()?;
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
+        }
+        if seconds > i32::MAX as u32 {
+            return Err(Error::InvalidArg(format!(
+                "replay seconds {seconds} exceeds i32::MAX"
+            )));
         }
         self.emit(Event::ReplaySaved { path: path.to_path_buf() });
         Ok(())
@@ -593,6 +748,62 @@ impl Recorder {
     }
 }
 
+/// Rich video source metadata preserving title and display-server geometry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoSource {
+    pub id: String,
+    pub title: String,
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Rich audio device metadata preserving input/output direction (`is_input`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+    pub is_input: bool,
+}
+
+/// SDK/C ABI version string, e.g. `"0.3.0-souris"`.
+#[cfg(not(feature = "ffi"))]
+pub fn version() -> String {
+    "0.3.0-souris".to_string()
+}
+
+#[cfg(feature = "ffi")]
+pub fn version() -> String {
+    ffi::version()
+}
+
+/// C ABI version number (`SGSR_API_VERSION`).
+#[cfg(not(feature = "ffi"))]
+pub fn api_version() -> i32 {
+    3
+}
+
+#[cfg(feature = "ffi")]
+pub fn api_version() -> i32 {
+    ffi::api_version()
+}
+
+/// Query system/GPU/version information formatted as key-value pairs.
+#[cfg(not(feature = "ffi"))]
+pub fn query_info() -> Result<String> {
+    Ok(format!(
+        "section=system_info\ndisplay_server|mock\nsupports_app_audio|no\nis_steam_deck|no\ngsr_version|{}\napi_version|{}\nsection=gpu_info\nvendor|unknown\n",
+        version(),
+        api_version()
+    ))
+}
+
+#[cfg(feature = "ffi")]
+pub fn query_info() -> Result<String> {
+    ffi::query_info().map_err(|e| map_raw(e, "query_info"))
+}
+
 /// Discovery helpers (with `ffi` they query the C ABI).
 #[cfg(not(feature = "ffi"))]
 pub fn list_video_sources() -> Vec<Source> {
@@ -601,18 +812,80 @@ pub fn list_video_sources() -> Vec<Source> {
 
 #[cfg(feature = "ffi")]
 pub fn list_video_sources() -> Vec<Source> {
-    match ffi::list_video_sources() {
+    match ffi::list_video_sources_detailed() {
         Ok(v) => v
             .into_iter()
-            .map(|(id, title, kind)| match kind {
-                ffi::RawSourceKind::Monitor => Source::Monitor { id },
-                ffi::RawSourceKind::Window => Source::Window { id, title: Some(title) },
+            .map(|s| match s.kind {
+                ffi::RawSourceKind::Monitor => Source::Monitor { id: s.id },
+                ffi::RawSourceKind::Window => Source::Window { id: s.id, title: Some(s.title) },
                 ffi::RawSourceKind::Portal => Source::Portal,
-                ffi::RawSourceKind::Region => Source::Region { x: 0, y: 0, w: 0, h: 0 },
+                ffi::RawSourceKind::Region => Source::Region {
+                    x: s.x,
+                    y: s.y,
+                    w: s.width,
+                    h: s.height,
+                },
                 ffi::RawSourceKind::Focused => Source::Focused,
             })
             .collect(),
         Err(_) => vec![Source::monitor("screen"), Source::Portal],
+    }
+}
+
+#[cfg(not(feature = "ffi"))]
+pub fn list_video_sources_detailed() -> Vec<VideoSource> {
+    vec![
+        VideoSource {
+            id: "screen".into(),
+            title: "Primary monitor".into(),
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+        },
+        VideoSource {
+            id: "portal".into(),
+            title: "Picker (portal/WGC)".into(),
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+        },
+    ]
+}
+
+#[cfg(feature = "ffi")]
+pub fn list_video_sources_detailed() -> Vec<VideoSource> {
+    match ffi::list_video_sources_detailed() {
+        Ok(v) => v
+            .into_iter()
+            .map(|s| VideoSource {
+                id: s.id,
+                title: s.title,
+                width: s.width,
+                height: s.height,
+                x: s.x,
+                y: s.y,
+            })
+            .collect(),
+        Err(_) => vec![
+            VideoSource {
+                id: "screen".into(),
+                title: "Primary monitor".into(),
+                width: 0,
+                height: 0,
+                x: 0,
+                y: 0,
+            },
+            VideoSource {
+                id: "portal".into(),
+                title: "Picker (portal/WGC)".into(),
+                width: 0,
+                height: 0,
+                x: 0,
+                y: 0,
+            },
+        ],
     }
 }
 
@@ -636,6 +909,48 @@ pub fn list_audio_devices() -> Vec<(String, String)> {
 }
 
 #[cfg(not(feature = "ffi"))]
+pub fn list_audio_devices_detailed() -> Vec<AudioDevice> {
+    vec![
+        AudioDevice {
+            name: "default_output".into(),
+            description: "Default output (system)".into(),
+            is_input: false,
+        },
+        AudioDevice {
+            name: "default_input".into(),
+            description: "Default input (microphone)".into(),
+            is_input: true,
+        },
+    ]
+}
+
+#[cfg(feature = "ffi")]
+pub fn list_audio_devices_detailed() -> Vec<AudioDevice> {
+    match ffi::list_audio_devices() {
+        Ok(v) => v
+            .into_iter()
+            .map(|(name, description, is_input)| AudioDevice {
+                name,
+                description,
+                is_input,
+            })
+            .collect(),
+        Err(_) => vec![
+            AudioDevice {
+                name: "default_output".into(),
+                description: "Default output (system)".into(),
+                is_input: false,
+            },
+            AudioDevice {
+                name: "default_input".into(),
+                description: "Default input (microphone)".into(),
+                is_input: true,
+            },
+        ],
+    }
+}
+
+#[cfg(not(feature = "ffi"))]
 pub fn list_windows() -> Vec<(String, String, i32, i32)> {
     vec![("portal".into(), "Portal (System picker)".into(), 1920, 1080)]
 }
@@ -651,6 +966,7 @@ pub fn list_windows() -> Vec<(String, String, i32, i32)> {
 pub struct Engine {
     raw: std::sync::Mutex<*mut ffi::RawRecorder>,
     cfg: Config,
+    #[allow(dead_code)]
     on_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
     // Owns the boxed Arc passed as userdata to C (reclaimed on stop).
     holder: std::sync::Mutex<*mut std::ffi::c_void>,
@@ -671,30 +987,43 @@ unsafe extern "C" fn engine_event_trampoline(
     ev: *const ffi::RawEvent,
     userdata: *mut std::ffi::c_void,
 ) {
-    if ev.is_null() || userdata.is_null() {
-        return;
-    }
-    let holder = &*(userdata as *const EngineHolder);
-    let r = &*ev;
-    let msg = {
-        let bytes: Vec<u8> = r.message.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let e = match r.kind {
-        ffi::RawEventKind::Started => Event::Started {
-            path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
-        },
-        ffi::RawEventKind::Stopped => Event::Stopped {
-            path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
-        },
-        ffi::RawEventKind::Paused => Event::Paused,
-        ffi::RawEventKind::Resumed => Event::Resumed,
-        ffi::RawEventKind::ReplaySaved => Event::ReplaySaved { path: PathBuf::from(msg) },
-        ffi::RawEventKind::FrameDropped => Event::FrameDropped { count: r.code as u64 },
-        ffi::RawEventKind::LevelMeter => Event::LevelMeter { value: r.data0 as f32 },
-        ffi::RawEventKind::Error => Event::Error { message: msg },
-    };
-    (holder.cb)(e);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ev.is_null() || userdata.is_null() {
+            return;
+        }
+        let holder = &*(userdata as *const EngineHolder);
+        let r = &*ev;
+        let msg = {
+            let bytes: Vec<u8> = r.message.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let e = match r.kind {
+            ffi::RawEventKind::Started => Event::Started {
+                path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
+            },
+            ffi::RawEventKind::Stopped => Event::Stopped {
+                path: if msg.is_empty() { None } else { Some(PathBuf::from(msg)) },
+            },
+            ffi::RawEventKind::Paused => Event::Paused,
+            ffi::RawEventKind::Resumed => Event::Resumed,
+            ffi::RawEventKind::ReplaySaved => Event::ReplaySaved { path: PathBuf::from(msg) },
+            ffi::RawEventKind::FrameDropped => Event::FrameDropped { count: r.code.max(0) as u64 },
+            ffi::RawEventKind::LevelMeter => Event::LevelMeter { value: r.data0 as f32 },
+            ffi::RawEventKind::Error => Event::Error { message: msg },
+        };
+        (holder.cb)(e);
+    }));
+}
+
+#[cfg(feature = "ffi")]
+fn to_cstring(s: &str, field: &str) -> Result<std::ffi::CString> {
+    std::ffi::CString::new(s)
+        .map_err(|_| Error::InvalidArg(format!("{field} contains interior NUL byte")))
+}
+
+#[cfg(feature = "ffi")]
+fn opt_to_cstring(s: Option<&str>, field: &str) -> Result<Option<std::ffi::CString>> {
+    s.map(|v| to_cstring(v, field)).transpose()
 }
 
 #[cfg(feature = "ffi")]
@@ -721,19 +1050,15 @@ impl Engine {
             return Err(Error::InvalidArg("max 8 audio inputs".into()));
         }
         // SAFETY: sgsr_* is thread-safe; config strings live through sgsr_start (copied).
-        unsafe {
-            if ffi::sgsr_init() != ffi::RawError::Ok {
-                return Err(Error::Generic("sgsr_init failed".into()));
-            }
+        // Validate strings before calling sgsr_init() so we don't leak init on InvalidArg.
+        let codec = to_cstring(cfg.codec.as_str(), "codec")?;
+        let container = to_cstring(&cfg.container, "container")?;
+        let output_lossy = cfg.output.to_string_lossy();
+        let output = to_cstring(&output_lossy, "output")?;
+        let mut audio_c: Vec<CString> = Vec::with_capacity(cfg.audio_inputs.len());
+        for s in &cfg.audio_inputs {
+            audio_c.push(to_cstring(s, "audio_inputs")?);
         }
-        let codec = CString::new(cfg.codec.as_str()).unwrap();
-        let container = CString::new(cfg.container.clone()).unwrap();
-        let output = CString::new(cfg.output.to_string_lossy().as_bytes()).unwrap();
-        let audio_c: Vec<CString> = cfg
-            .audio_inputs
-            .iter()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default())
-            .collect();
         let mut audio_ptrs: [*const std::os::raw::c_char; 8] = [std::ptr::null(); 8];
         for (i, c) in audio_c.iter().enumerate().take(8) {
             audio_ptrs[i] = c.as_ptr();
@@ -741,31 +1066,25 @@ impl Engine {
         let token_c = cfg
             .portal_token_path
             .as_ref()
-            .map(|p| CString::new(p.to_string_lossy().as_bytes()).unwrap_or_default());
-        let resolution_c = cfg
-            .resolution_preset
-            .as_ref()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default());
-        let scaler_c = cfg
-            .scaler_mode
-            .as_ref()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default());
-        let storage_c = cfg
-            .replay_storage
-            .as_ref()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default());
-        let quality_c = cfg
-            .video_quality
-            .as_ref()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default());
-        let audio_codec_c = cfg
-            .audio_codec
-            .as_ref()
-            .map(|s| CString::new(s.as_str()).unwrap_or_default());
-        let bitrate_mode_c = CString::new(cfg.bitrate_mode.as_str()).unwrap_or_default();
-        let framerate_mode_c = CString::new(cfg.framerate_mode.as_str()).unwrap_or_default();
-        let tune_c = CString::new(cfg.tune.as_str()).unwrap_or_default();
-        let pixel_format_c = CString::new(cfg.pixel_format.as_str()).unwrap_or_default();
+            .map(|p| {
+                let s = p.to_string_lossy();
+                to_cstring(&s, "portal_token_path")
+            })
+            .transpose()?;
+        let resolution_c = opt_to_cstring(cfg.resolution_preset.as_deref(), "resolution_preset")?;
+        let scaler_c = opt_to_cstring(cfg.scaler_mode.as_deref(), "scaler_mode")?;
+        let storage_c = opt_to_cstring(cfg.replay_storage.as_deref(), "replay_storage")?;
+        let quality_c = opt_to_cstring(cfg.video_quality.as_deref(), "video_quality")?;
+        let audio_codec_c = opt_to_cstring(cfg.audio_codec.as_deref(), "audio_codec")?;
+        let bitrate_mode_c = to_cstring(cfg.bitrate_mode.as_str(), "bitrate_mode")?;
+        let framerate_mode_c = to_cstring(cfg.framerate_mode.as_str(), "framerate_mode")?;
+        let tune_c = to_cstring(cfg.tune.as_str(), "tune")?;
+        let pixel_format_c = to_cstring(cfg.pixel_format.as_str(), "pixel_format")?;
+        unsafe {
+            if ffi::sgsr_init() != ffi::RawError::Ok {
+                return Err(Error::Generic("sgsr_init failed".into()));
+            }
+        }
         // Event holder: Box<EngineHolder> -> raw userdata, reclaimed on stop.
         // Holder is a concrete sized struct (thin pointer), safe for c_void.
         let holder: *mut std::ffi::c_void = if let Some(cb) = &on_event {
@@ -871,18 +1190,16 @@ impl Engine {
         })
     }
 
-    fn raw_ptr(&self) -> *mut ffi::RawRecorder {
-        *self.raw.lock().unwrap()
-    }
-
-    fn emit(&self, e: Event) {
-        if let Some(cb) = &self.on_event {
-            cb(e);
+    fn raw_ptr(&self) -> Result<*mut ffi::RawRecorder> {
+        let p = *self.raw.lock().unwrap();
+        if p.is_null() {
+            return Err(Error::NotRunning);
         }
+        Ok(p)
     }
 
     pub fn pause(&self) -> Result<()> {
-        let rc = unsafe { ffi::sgsr_pause(self.raw_ptr()) };
+        let rc = unsafe { ffi::sgsr_pause(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "pause"));
         }
@@ -890,24 +1207,25 @@ impl Engine {
     }
 
     pub fn resume(&self) -> Result<()> {
-        let rc = unsafe { ffi::sgsr_resume(self.raw_ptr()) };
+        let rc = unsafe { ffi::sgsr_resume(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "resume"));
         }
         Ok(())
     }
 
+    /// Hot 0-200% volumes, recording only.
     pub fn set_volumes(&self, mic: u8, system: u8, app: u8) -> Result<()> {
-        let rc = unsafe { ffi::sgsr_set_volumes(self.raw_ptr(), mic as i32, system as i32, app as i32) };
+        let rc = unsafe { ffi::sgsr_set_volumes(self.raw_ptr()?, mic as i32, system as i32, app as i32) };
         if rc != ffi::RawError::Ok {
-            return Err(map_raw(rc, "set_volumes 0-100"));
+            return Err(map_raw(rc, "set_volumes 0-200"));
         }
         Ok(())
     }
 
     pub fn get_audio_levels(&self) -> Result<ffi::RawAudioLevels> {
         let mut levels = ffi::RawAudioLevels::default();
-        let rc = unsafe { ffi::sgsr_get_audio_levels(self.raw_ptr(), &mut levels) };
+        let rc = unsafe { ffi::sgsr_get_audio_levels(self.raw_ptr()?, &mut levels) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "get_audio_levels"));
         }
@@ -922,8 +1240,10 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
+        let secs = std::os::raw::c_int::try_from(seconds)
+            .map_err(|_| Error::InvalidArg(format!("replay seconds {seconds} exceeds i32::MAX")))?;
         let c = ffi::path_to_cstring(path).map_err(|_| Error::InvalidArg("bad replay path".into()))?;
-        let rc = unsafe { ffi::sgsr_save_replay_seconds(self.raw_ptr(), seconds as std::os::raw::c_int, c.as_ptr()) };
+        let rc = unsafe { ffi::sgsr_save_replay_seconds(self.raw_ptr()?, secs, c.as_ptr()) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "save_replay_seconds"));
         }
@@ -932,7 +1252,7 @@ impl Engine {
 
     pub fn screenshot(&self, path: &Path) -> Result<()> {
         let c = ffi::path_to_cstring(path).map_err(|_| Error::InvalidArg("bad screenshot path".into()))?;
-        let rc = unsafe { ffi::sgsr_screenshot(self.raw_ptr(), c.as_ptr()) };
+        let rc = unsafe { ffi::sgsr_screenshot(self.raw_ptr()?, c.as_ptr()) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "screenshot"));
         }
@@ -943,9 +1263,18 @@ impl Engine {
         &self.cfg
     }
 
-    pub fn stop(self) -> Result<()> {
-        let raw = *self.raw.lock().unwrap();
-        let holder = *self.holder.lock().unwrap();
+    fn stop_inner(&self) -> Result<()> {
+        let raw = {
+            let mut g = self.raw.lock().unwrap();
+            std::mem::replace(&mut *g, std::ptr::null_mut())
+        };
+        if raw.is_null() {
+            return Err(Error::NotRunning);
+        }
+        let holder = {
+            let mut g = self.holder.lock().unwrap();
+            std::mem::replace(&mut *g, std::ptr::null_mut())
+        };
         let rc = unsafe { ffi::sgsr_stop(raw) };
         if !holder.is_null() {
             unsafe {
@@ -959,11 +1288,15 @@ impl Engine {
         Ok(())
     }
 
+    pub fn stop(self) -> Result<()> {
+        self.stop_inner()
+    }
+
     pub fn start_replay_recording(&self) -> Result<()> {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
-        let rc = unsafe { ffi::sgsr_start_replay_recording(self.raw_ptr()) };
+        let rc = unsafe { ffi::sgsr_start_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "start_replay_recording"));
         }
@@ -974,7 +1307,7 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
-        let rc = unsafe { ffi::sgsr_stop_replay_recording(self.raw_ptr()) };
+        let rc = unsafe { ffi::sgsr_stop_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "stop_replay_recording"));
         }
@@ -985,11 +1318,18 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
-        let rc = unsafe { ffi::sgsr_toggle_replay_recording(self.raw_ptr()) };
+        let rc = unsafe { ffi::sgsr_toggle_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "toggle_replay_recording"));
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "ffi")]
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.stop_inner();
     }
 }
 
@@ -1121,6 +1461,42 @@ mod tests {
         assert!(matches!(&captured[1], Event::Stopped { path: Some(_) }));
     }
 
+    #[test]
+    fn typed_enums_and_discovery_helpers() {
+        assert_eq!(api_version(), 3);
+        assert!(version().starts_with("0.3"));
+        let info = query_info().unwrap();
+        assert!(info.contains("section=system_info"));
+
+        let b = Recorder::builder()
+            .resolution_preset(ResolutionPreset::Custom(1280, 720))
+            .scaler_mode(ScalerMode::Lanczos)
+            .video_quality_preset(VideoQuality::Ultra)
+            .audio_codec_preset(AudioCodec::Flac)
+            .replay_storage_mode(ReplayStorage::Disk);
+        assert_eq!(b.cfg.resolution_preset.as_deref(), Some("1280x720"));
+        assert_eq!(b.cfg.scaler_mode.as_deref(), Some("lanczos"));
+        assert_eq!(b.cfg.video_quality.as_deref(), Some("ultra"));
+        assert_eq!(b.cfg.audio_codec.as_deref(), Some("flac"));
+        assert_eq!(b.cfg.replay_storage.as_deref(), Some("disk"));
+
+        let vsrc = list_video_sources_detailed();
+        assert!(!vsrc.is_empty());
+        let adev = list_audio_devices_detailed();
+        assert!(adev.len() >= 2);
+        assert!(!adev[0].is_input);
+        assert!(adev[1].is_input);
+    }
+
+    #[cfg(feature = "ffi")]
+    #[test]
+    fn engine_rejects_nul_byte_in_strings() {
+        let mut cfg = Config::default();
+        cfg.container = "mp4\0bad".to_string();
+        let r = (Builder { cfg, on_event: None }).start_engine();
+        assert!(matches!(r, Err(Error::InvalidArg(_))));
+    }
+
     #[cfg(feature = "ffi")]
     #[test]
     fn engine_start_fails_cleanly_headless_or_no_gpu() {
@@ -1145,5 +1521,89 @@ mod tests {
             Err(Error::NoDevice(_)) | Err(Error::Generic(_)) | Err(Error::Unsupported(_)) => {}
             Err(e) => panic!("unexpected engine error: {e:?}"),
         }
+    }
+
+    #[test]
+    fn save_replay_seconds_rejects_overflow() {
+        let r = Recorder::builder()
+            .replay(Duration::from_secs(30))
+            .start()
+            .unwrap();
+        assert!(matches!(
+            r.save_replay_seconds(i32::MAX as u32 + 1, Path::new("/tmp/replay.mp4")),
+            Err(Error::InvalidArg(_))
+        ));
+        assert!(matches!(
+            r.save_replay_seconds(u32::MAX, Path::new("/tmp/replay.mp4")),
+            Err(Error::InvalidArg(_))
+        ));
+        r.save_replay_seconds(15, Path::new("/tmp/replay.mp4")).unwrap();
+        r.save_replay_seconds(i32::MAX as u32, Path::new("/tmp/replay.mp4"))
+            .unwrap();
+        r.stop().unwrap();
+    }
+
+    #[test]
+    fn scaler_mode_and_typed_enum_conversions() {
+        assert_eq!(ScalerMode::Auto.as_str(), "auto");
+        assert_eq!(ScalerMode::Lanczos.as_str(), "lanczos");
+        assert_eq!(ScalerMode::Bicubic.as_str(), "bicubic");
+        assert_eq!(ScalerMode::Area.as_str(), "area");
+        assert_eq!(ScalerMode::Bilinear.as_str(), "bilinear");
+        assert_eq!(String::from(ScalerMode::Bicubic), "bicubic");
+
+        assert_eq!(Codec::Auto.as_str(), "auto");
+        assert_eq!(Codec::H264.as_str(), "h264");
+        assert_eq!(Codec::Hevc.as_str(), "hevc");
+        assert_eq!(Codec::Av1.as_str(), "av1");
+
+        assert_eq!(BitrateMode::Cbr.as_str(), "cbr");
+        assert_eq!(BitrateMode::Vbr.as_str(), "vbr");
+        assert_eq!(BitrateMode::Qp.as_str(), "qp");
+        assert_eq!(FramerateMode::Cfr.as_str(), "cfr");
+        assert_eq!(FramerateMode::Vfr.as_str(), "vfr");
+        assert_eq!(FramerateMode::Content.as_str(), "content");
+        assert_eq!(Tune::Quality.as_str(), "quality");
+        assert_eq!(Tune::Performance.as_str(), "performance");
+        assert_eq!(PixelFormat::Yuv420.as_str(), "yuv420");
+        assert_eq!(PixelFormat::Yuv444.as_str(), "yuv444");
+        assert_eq!(VideoQuality::Medium.as_str(), "medium");
+        assert_eq!(VideoQuality::High.as_str(), "high");
+        assert_eq!(VideoQuality::VeryHigh.as_str(), "very_high");
+        assert_eq!(VideoQuality::Ultra.as_str(), "ultra");
+        assert_eq!(AudioCodec::Opus.as_str(), "opus");
+        assert_eq!(AudioCodec::Aac.as_str(), "aac");
+        assert_eq!(AudioCodec::Flac.as_str(), "flac");
+        assert_eq!(ReplayStorage::Ram.as_str(), "ram");
+        assert_eq!(ReplayStorage::Disk.as_str(), "disk");
+    }
+
+    #[test]
+    fn source_focused_and_volume_range_validation() {
+        assert!(matches!(Source::focused(), Source::Focused));
+
+        assert_eq!(Volume::percent(0).get(), 0);
+        assert_eq!(Volume::percent(100).get(), 100);
+        assert_eq!(Volume::percent(200).get(), 200);
+        assert_eq!(Volume::percent(255).get(), 200);
+        assert_eq!(Volume::muted().get(), 0);
+        assert_eq!(Volume::full().get(), 100);
+        assert_eq!(Volume::unity().get(), 100);
+        assert_eq!(Volume::boost().get(), 200);
+        assert!((Volume::percent(200).gain() - 2.0).abs() < f32::EPSILON);
+
+        let r = Recorder::builder()
+            .source(Source::focused())
+            .mic_volume(255)
+            .system_volume(0)
+            .app_volume(200)
+            .start()
+            .unwrap();
+        assert!(matches!(r.config().source, Source::Focused));
+        assert_eq!(r.config().mic_volume.get(), 200);
+        assert_eq!(r.config().system_volume.get(), 0);
+        assert_eq!(r.config().app_volume.get(), 200);
+        r.set_volumes(0, 200, 255).unwrap();
+        r.stop().unwrap();
     }
 }

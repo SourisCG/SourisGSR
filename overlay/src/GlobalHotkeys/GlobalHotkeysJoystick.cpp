@@ -4,10 +4,39 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <time.h>
+#include <limits.h>
 #include <sys/eventfd.h>
 
 namespace gsr {
-    static constexpr int button_pressed = 1;
+    static double get_monotonic_time_seconds() {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (double)ts.tv_sec + (double)ts.tv_nsec * 0.000000001;
+    }
+
+    // Returns ControllerButton::COUNT if the key is not a controller button that can be used in hotkeys
+    static ControllerButton key_code_to_controller_button(uint16_t code) {
+        switch(code) {
+            case BTN_MODE:       return ControllerButton::GUIDE;
+            case BTN_START:      return ControllerButton::MENU;
+            case BTN_SELECT:     return ControllerButton::VIEW;
+            case KEY_RECORD:     return ControllerButton::SHARE; // The share button on xbox series controllers
+            case BTN_SOUTH:      return ControllerButton::A;
+            case BTN_EAST:       return ControllerButton::B;
+            case BTN_WEST:       return ControllerButton::X;
+            case BTN_NORTH:      return ControllerButton::Y;
+            case BTN_TL:         return ControllerButton::LEFT_BUMPER;
+            case BTN_TR:         return ControllerButton::RIGHT_BUMPER;
+            case BTN_THUMBL:     return ControllerButton::LEFT_STICK;
+            case BTN_THUMBR:     return ControllerButton::RIGHT_STICK;
+            case BTN_DPAD_UP:    return ControllerButton::DPAD_UP;
+            case BTN_DPAD_DOWN:  return ControllerButton::DPAD_DOWN;
+            case BTN_DPAD_LEFT:  return ControllerButton::DPAD_LEFT;
+            case BTN_DPAD_RIGHT: return ControllerButton::DPAD_RIGHT;
+            default:             return ControllerButton::COUNT;
+        }
+    }
 
     // Returns -1 on error
     static int get_dev_input_event_id_from_filepath(const char *dev_input_filepath) {
@@ -31,6 +60,46 @@ namespace gsr {
                 return true;
         }
         return false;
+    }
+
+    static bool device_supports_key(int input_fd, unsigned int key) {
+        unsigned char key_bits[KEY_MAX/8 + 1];
+        memset(key_bits, 0, sizeof(key_bits));
+        ioctl(input_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), &key_bits);
+        return supports_key(key_bits, key);
+    }
+
+    static bool device_supports_abs(int input_fd, unsigned int abs) {
+        unsigned char abs_bits[ABS_MAX/8 + 1];
+        memset(abs_bits, 0, sizeof(abs_bits));
+        ioctl(input_fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), &abs_bits);
+        return supports_key(abs_bits, abs);
+    }
+
+    // Xbox controller drivers (and controllers that emulate an xbox controller, such as the steam virtual gamepad) report
+    // the X button as BTN_X and the Y button as BTN_Y. BTN_X is the same code as BTN_NORTH and BTN_Y is the same code as BTN_WEST,
+    // so the buttons are swapped compared to other controllers (such as playstation controllers) that use BTN_NORTH for the top button.
+    static bool device_reports_xbox_x_y_buttons(int dev_input_id, int input_fd) {
+        char driver_link_path[256];
+        snprintf(driver_link_path, sizeof(driver_link_path), "/sys/class/input/event%d/device/device/driver", dev_input_id);
+        char driver_path[PATH_MAX];
+        const ssize_t driver_path_len = readlink(driver_link_path, driver_path, sizeof(driver_path) - 1);
+        if(driver_path_len > 0) {
+            driver_path[driver_path_len] = '\0';
+            const char *driver_name = strrchr(driver_path, '/');
+            driver_name = driver_name ? driver_name + 1 : driver_path;
+            if(strcmp(driver_name, "xpad") == 0 || strcmp(driver_name, "xone-gip-gamepad") == 0)
+                return true;
+        }
+
+        struct input_id device_id;
+        memset(&device_id, 0, sizeof(device_id));
+        if(ioctl(input_fd, EVIOCGID, &device_id) == -1)
+            return false;
+
+        constexpr uint16_t vendor_microsoft = 0x045e;
+        constexpr uint16_t vendor_valve = 0x28de;
+        return device_id.vendor == vendor_microsoft || device_id.vendor == vendor_valve;
     }
 
     static bool is_input_device_joystick(int input_fd) {
@@ -87,13 +156,12 @@ namespace gsr {
             POLLIN,
             0
         };
-        extra_data[num_poll_fd] = {
-            -1
-        };
+        extra_data[num_poll_fd] = ExtraData{};
+        extra_data[num_poll_fd].dev_input_id = -1;
         ++num_poll_fd;
 
         if(!hotplug.start()) {
-            fprintf(stderr, "Warning: failed to setup hotplugging\n");
+            fprintf(stderr, "Warning: failed to setup joystick hotplugging\n");
         } else {
             hotplug_poll_index = num_poll_fd;
             poll_fd[num_poll_fd] = {
@@ -101,9 +169,8 @@ namespace gsr {
                 POLLIN,
                 0
             };
-            extra_data[num_poll_fd] = {
-                -1
-            };
+            extra_data[num_poll_fd] = ExtraData{};
+            extra_data[num_poll_fd].dev_input_id = -1;
             ++num_poll_fd;
         }
 
@@ -114,64 +181,60 @@ namespace gsr {
         return true;
     }
 
+    void GlobalHotkeysJoystick::unbind_all_keys() {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        matcher.set_bindings({});
+    }
+
     bool GlobalHotkeysJoystick::bind_action(const std::string &id, GlobalHotkeyCallback callback) {
         if(num_poll_fd == 0)
             return false;
         return bound_actions_by_id.insert(std::make_pair(id, std::move(callback))).second;
     }
 
+    void GlobalHotkeysJoystick::set_bindings(std::vector<ControllerHotkeyBinding> bindings) {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        matcher.set_bindings(std::move(bindings));
+    }
+
     void GlobalHotkeysJoystick::poll_events() {
-        if(num_poll_fd == 0)
-            return;
-
-        if(save_replay) {
-            save_replay = false;
-            auto it = bound_actions_by_id.find("save_replay");
-            if(it != bound_actions_by_id.end())
-                it->second("save_replay");
+        std::vector<std::string> current_triggered_actions;
+        {
+            std::lock_guard<std::mutex> lock(matcher_mutex);
+            current_triggered_actions = std::move(triggered_actions);
+            triggered_actions.clear();
         }
 
-        if(save_1_min_replay) {
-            save_1_min_replay = false;
-            auto it = bound_actions_by_id.find("save_1_min_replay");
+        for(const std::string &action_id : current_triggered_actions) {
+            auto it = bound_actions_by_id.find(action_id);
             if(it != bound_actions_by_id.end())
-                it->second("save_1_min_replay");
+                it->second(action_id);
         }
+    }
 
-        if(save_10_min_replay) {
-            save_10_min_replay = false;
-            auto it = bound_actions_by_id.find("save_10_min_replay");
-            if(it != bound_actions_by_id.end())
-                it->second("save_10_min_replay");
-        }
+    void GlobalHotkeysJoystick::start_capture() {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        matcher.start_capture();
+        triggered_actions.clear();
+        capture_result = ControllerCaptureResult{};
+    }
 
-        if(take_screenshot) {
-            take_screenshot = false;
-            auto it = bound_actions_by_id.find("take_screenshot");
-            if(it != bound_actions_by_id.end())
-                it->second("take_screenshot");
-        }
+    void GlobalHotkeysJoystick::stop_capture() {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        matcher.stop_capture();
+        capture_result = ControllerCaptureResult{};
+    }
 
-        if(toggle_record) {
-            toggle_record = false;
-            auto it = bound_actions_by_id.find("toggle_record");
-            if(it != bound_actions_by_id.end())
-                it->second("toggle_record");
-        }
+    uint32_t GlobalHotkeysJoystick::get_capture_buttons() {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        return matcher.get_capture_buttons();
+    }
 
-        if(toggle_replay) {
-            toggle_replay = false;
-            auto it = bound_actions_by_id.find("toggle_replay");
-            if(it != bound_actions_by_id.end())
-                it->second("toggle_replay");
-        }
-
-        if(toggle_show) {
-            toggle_show = false;
-            auto it = bound_actions_by_id.find("toggle_show");
-            if(it != bound_actions_by_id.end())
-                it->second("toggle_show");
-        }
+    ControllerCaptureResult GlobalHotkeysJoystick::take_capture_result() {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        const ControllerCaptureResult result = capture_result;
+        capture_result = ControllerCaptureResult{};
+        return result;
     }
 
     // Retarded linux takes very long time to close /dev/input/eventN files, even though they are virtual and opened read-only
@@ -198,7 +261,31 @@ namespace gsr {
 
     void GlobalHotkeysJoystick::read_events() {
         input_event event;
-        while(poll(poll_fd, num_poll_fd, -1) > 0) {
+        for(;;) {
+            int timeout_ms = -1;
+            {
+                std::lock_guard<std::mutex> lock(matcher_mutex);
+                const double seconds_until_next_update = matcher.get_seconds_until_next_update(get_monotonic_time_seconds());
+                if(seconds_until_next_update >= 0.0)
+                    timeout_ms = (int)(seconds_until_next_update * 1000.0) + 1;
+            }
+
+            const int poll_result = poll(poll_fd, num_poll_fd, timeout_ms);
+            if(poll_result < 0) {
+                if(errno == EINTR)
+                    continue;
+                break;
+            }
+
+            const double time_seconds = get_monotonic_time_seconds();
+            {
+                std::lock_guard<std::mutex> lock(matcher_mutex);
+                matcher.update(time_seconds, triggered_actions);
+            }
+
+            if(poll_result == 0)
+                continue;
+
             for(int i = 0; i < num_poll_fd; ++i) {
                 if(poll_fd[i].revents & (POLLHUP|POLLERR|POLLNVAL)) {
                     if(i == event_index)
@@ -235,7 +322,7 @@ namespace gsr {
                         }
                     });
                 } else {
-                    process_input_event(poll_fd[i].fd, event);
+                    process_input_event(i, event, time_seconds);
                 }
 
                 poll_fd[i].revents = 0;
@@ -246,54 +333,85 @@ namespace gsr {
         ;
     }
 
-    void GlobalHotkeysJoystick::process_input_event(int fd, input_event &event) {
-        if(read(fd, &event, sizeof(event)) != sizeof(event))
+    void GlobalHotkeysJoystick::on_button(int poll_fd_index, ControllerButton button, bool pressed, double time_seconds) {
+        std::lock_guard<std::mutex> lock(matcher_mutex);
+        matcher.on_button(extra_data[poll_fd_index].dev_input_id, button, pressed, time_seconds, triggered_actions);
+        const ControllerCaptureResult result = matcher.take_capture_result();
+        if(result.type != ControllerCaptureResultType::NONE)
+            capture_result = result;
+    }
+
+    void GlobalHotkeysJoystick::process_input_event(int poll_fd_index, input_event &event, double time_seconds) {
+        if(read(poll_fd[poll_fd_index].fd, &event, sizeof(event)) != sizeof(event))
             return;
 
+        ExtraData &device = extra_data[poll_fd_index];
         if(event.type == EV_KEY) {
-            switch(event.code) {
-                case BTN_MODE: {
-                    playstation_button_pressed = (event.value == button_pressed);
-                    break;
-                }
-                case BTN_START: {
-                    if(playstation_button_pressed && event.value == button_pressed)
-                        toggle_show = true;
-                    break;
-                }
-                case BTN_SOUTH: {
-                    if(playstation_button_pressed && event.value == button_pressed)
-                        save_1_min_replay = true;
-                    break;
-                }
-                case BTN_NORTH: {
-                    if(playstation_button_pressed && event.value == button_pressed)
-                        save_10_min_replay = true;
-                    break;
-                }
-            }
-        } else if(event.type == EV_ABS && playstation_button_pressed) {
-            const bool prev_up_pressed = up_pressed;
-            const bool prev_down_pressed = down_pressed;
-            const bool prev_left_pressed = left_pressed;
-            const bool prev_right_pressed = right_pressed;
+            // value 2 is key repeat, which doesn't change the pressed state
+            if(event.value == 2)
+                return;
 
-            if(event.code == ABS_HAT0Y) {
-                up_pressed = event.value == -1;
-                down_pressed = event.value == 1;
-            } else if(event.code == ABS_HAT0X) {
-                left_pressed = event.value == -1;
-                right_pressed = event.value == 1;
+            const bool pressed = event.value != 0;
+            if(event.code == BTN_TL2 || event.code == BTN_TR2) {
+                // Some controllers report the trigger as both a button and an axis
+                const bool left = event.code == BTN_TL2;
+                bool &trigger_button = left ? device.left_trigger_button : device.right_trigger_button;
+                const bool trigger_axis = left ? device.left_trigger_axis : device.right_trigger_axis;
+                const bool prev_pressed = trigger_button || trigger_axis;
+                trigger_button = pressed;
+                if((trigger_button || trigger_axis) != prev_pressed)
+                    on_button(poll_fd_index, left ? ControllerButton::LEFT_TRIGGER : ControllerButton::RIGHT_TRIGGER, !prev_pressed, time_seconds);
+                return;
             }
 
-            if(up_pressed && !prev_up_pressed)
-                take_screenshot = true;
-            else if(down_pressed && !prev_down_pressed)
-                save_replay = true;
-            else if(left_pressed && !prev_left_pressed)
-                toggle_record = true;
-            else if(right_pressed && !prev_right_pressed)
-                toggle_replay = true;
+            ControllerButton button = key_code_to_controller_button(event.code);
+            if(device.xbox_x_y_buttons) {
+                if(button == ControllerButton::X)
+                    button = ControllerButton::Y;
+                else if(button == ControllerButton::Y)
+                    button = ControllerButton::X;
+            }
+
+            if(button != ControllerButton::COUNT)
+                on_button(poll_fd_index, button, pressed, time_seconds);
+        } else if(event.type == EV_ABS) {
+            if(event.code == ABS_HAT0X || event.code == ABS_HAT0Y) {
+                const bool x_axis = event.code == ABS_HAT0X;
+                int &hat_value = x_axis ? device.hat_x : device.hat_y;
+                const int new_hat_value = event.value < 0 ? -1 : (event.value > 0 ? 1 : 0);
+                if(new_hat_value == hat_value)
+                    return;
+
+                const ControllerButton negative_button = x_axis ? ControllerButton::DPAD_LEFT : ControllerButton::DPAD_UP;
+                const ControllerButton positive_button = x_axis ? ControllerButton::DPAD_RIGHT : ControllerButton::DPAD_DOWN;
+                // Release before press, so that rolling from one direction to the other doesn't look like both are held
+                if(hat_value == -1)
+                    on_button(poll_fd_index, negative_button, false, time_seconds);
+                else if(hat_value == 1)
+                    on_button(poll_fd_index, positive_button, false, time_seconds);
+
+                hat_value = new_hat_value;
+                if(hat_value == -1)
+                    on_button(poll_fd_index, negative_button, true, time_seconds);
+                else if(hat_value == 1)
+                    on_button(poll_fd_index, positive_button, true, time_seconds);
+            } else if(event.code == ABS_Z || event.code == ABS_RZ) {
+                const bool left = event.code == ABS_Z;
+                const TriggerAxis &trigger = left ? device.left_trigger : device.right_trigger;
+                if(!trigger.enabled)
+                    return;
+
+                bool &trigger_axis = left ? device.left_trigger_axis : device.right_trigger_axis;
+                const bool trigger_button = left ? device.left_trigger_button : device.right_trigger_button;
+                const bool prev_pressed = trigger_button || trigger_axis;
+                if(!trigger_axis && event.value >= trigger.press_threshold)
+                    trigger_axis = true;
+                else if(trigger_axis && event.value <= trigger.release_threshold)
+                    trigger_axis = false;
+
+                if((trigger_button || trigger_axis) != prev_pressed)
+                    on_button(poll_fd_index, left ? ControllerButton::LEFT_TRIGGER : ControllerButton::RIGHT_TRIGGER, !prev_pressed, time_seconds);
+            }
         }
     }
 
@@ -352,9 +470,32 @@ namespace gsr {
             0
         };
 
-        extra_data[num_poll_fd] = {
-            dev_input_id
+        extra_data[num_poll_fd] = ExtraData{};
+        extra_data[num_poll_fd].dev_input_id = dev_input_id;
+        extra_data[num_poll_fd].xbox_x_y_buttons = device_reports_xbox_x_y_buttons(dev_input_id, fd);
+
+        // Some controllers (such as xbox controllers) only report the triggers as an axis and not as a button.
+        // Generic controllers can use ABS_Z/ABS_RZ for the right stick, but those controllers report the triggers as buttons
+        // and don't use ABS_RX for the right stick, so the trigger axis is only used when there is no trigger button and ABS_RX exists.
+        const bool has_right_stick_rx = device_supports_abs(fd, ABS_RX);
+        auto get_trigger_axis = [&](unsigned int trigger_button, unsigned int trigger_abs) {
+            TriggerAxis trigger_axis;
+            if(!has_right_stick_rx || device_supports_key(fd, trigger_button) || !device_supports_abs(fd, trigger_abs))
+                return trigger_axis;
+
+            struct input_absinfo abs_info;
+            memset(&abs_info, 0, sizeof(abs_info));
+            if(ioctl(fd, EVIOCGABS(trigger_abs), &abs_info) == -1 || abs_info.maximum <= abs_info.minimum)
+                return trigger_axis;
+
+            const int range = abs_info.maximum - abs_info.minimum;
+            trigger_axis.enabled = true;
+            trigger_axis.press_threshold = abs_info.minimum + range / 2;
+            trigger_axis.release_threshold = abs_info.minimum + range * 3 / 10;
+            return trigger_axis;
         };
+        extra_data[num_poll_fd].left_trigger = get_trigger_axis(BTN_TL2, ABS_Z);
+        extra_data[num_poll_fd].right_trigger = get_trigger_axis(BTN_TR2, ABS_RZ);
 
         //const DeviceId device_id = joystick_get_device_id(dev_input_filepath);
 
@@ -386,6 +527,11 @@ namespace gsr {
                 fds_to_close.push_back(poll_fd[index].fd);
             }
             close_fd_cv.notify_one();
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(matcher_mutex);
+            matcher.on_device_removed(extra_data[index].dev_input_id);
         }
 
         for(int i = index + 1; i < num_poll_fd; ++i) {

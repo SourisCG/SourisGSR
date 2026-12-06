@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <linux/types.h>
 #include <linux/netlink.h>
+#include <stdio.h>
 
 namespace gsr {
     Hotplug::~Hotplug() {
@@ -19,15 +20,18 @@ namespace gsr {
         struct sockaddr_nl nls = {
             AF_NETLINK,
             0,
-            (unsigned int)getpid(),
+            0,
             (unsigned int)-1
         };
 
-        fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT);
-        if(fd == -1)
-            return false; /* Not root user */
+        fd = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+        if(fd == -1) {
+            perror("Error: Hotplug::start: socket");
+            return false;
+        }
 
         if(bind(fd, (const struct sockaddr*)&nls, sizeof(struct sockaddr_nl))) {
+            perror("Error: Hotplug::start: bind");
             close(fd);
             fd = -1;
             return false;

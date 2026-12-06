@@ -34,7 +34,7 @@ else
     exit 1
   fi
   LIBDIR=$(dirname "$OBJ")/../..
-  find "$BUILD_DIR" -name '*.o' ! -name 'main.c.o' -print0 | xargs -0 ar rcs "$OUT_DIR/libsouris_gsr.a"
+  find "$BUILD_DIR" -name '*.o' ! -name 'main.c.o' ! -name 'test_*.o' ! -name 'kms_server.o' ! -name 'kms_server.c.o' -print0 | xargs -0 ar rcs "$OUT_DIR/libsouris_gsr.a"
   echo "archived $OUT_DIR/libsouris_gsr.a (libdir hint $LIBDIR)"
 fi
 ls -lh "$OUT_DIR"/libsouris_gsr.a

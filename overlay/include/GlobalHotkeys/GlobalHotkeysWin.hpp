@@ -20,6 +20,11 @@ namespace gsr {
 
         HWND get_hwnd() const { return message_hwnd; }
 
+        // Converts an X11/XKB keysym (or Win32 VK) to a Win32 virtual-key code.
+        static UINT keysym_to_vk(uint32_t keysym);
+        // Converts HotkeyModifier bitmask to Win32 RegisterHotKey MOD_* flags.
+        static UINT modifiers_to_win32(uint32_t mod);
+
     private:
         struct BoundKey {
             int hotkey_id;

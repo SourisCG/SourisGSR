@@ -1,11 +1,11 @@
 [workspace]
 members = [
     "souris-gsr-sdk",
-    "tauri-plugin-souris-gsr",
     "examples/embed_basic",
     "examples/embed_replay",
     "examples/embed_stream",
     "examples/embed_volumes",
     "examples/embed_list"
 ]
+exclude = ["tauri-plugin-souris-gsr"]
 resolver = "2"

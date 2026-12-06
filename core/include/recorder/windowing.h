@@ -5,22 +5,14 @@
 #include "../defs.h"
 #include "../egl.h"
 
-#ifndef _WIN32
-#include <X11/Xlib.h>
-#else
-typedef struct _XDisplay Display;
-#endif
-
 typedef struct {
     bool monitor_capture;
     bool gl_debug;
-    bool listen_to_x11_events;
     /* The name of the monitor to capture, or NULL. Used to capture and encode on the gpu that the monitor is connected to */
     const char *monitor_to_capture;
 } gsr_windowing_params;
 
 typedef struct {
-    Display *display;
     gsr_window *window;
     gsr_egl egl;
     bool egl_loaded;

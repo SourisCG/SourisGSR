@@ -36,6 +36,7 @@ Started recording %s=已开始录制%s
 Saved a %s recording of %s to "%s"=已将%s的%s录制保存到"%s"
 Saved a %s recording of %s=已保存%s的录制在%s上
 Failed to start/save recording=开始/保存录制失败
+Recording settings have been modified. You may need to restart recording to apply the changes.=录制设置已修改。您可能需要重新开始录制才能应用更改。
 
 # Notifications - Replay
 Replay stopped=回放已停止
@@ -57,6 +58,9 @@ Streaming settings have been modified. You may need to restart streaming to appl
 Saved a screenshot of %s to "%s"=已将%s的截图保存到"%s"
 Saved a screenshot of %s=已保存%s的截图
 Failed to take a screenshot=截图失败
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=已重置门户选择。下次使用门户时将询问您要录制的内容。
 
 # Error messages
 Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=GPU Screen Recorder UI 已在运行中。按 %s 打开界面。
@@ -112,7 +116,7 @@ GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install 
 Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=Wayland 不完全支持 GPU Screen Recorder UI，部分功能可能无法正常使用。如遇到问题请使用 X11。
 
 # CPU encoding warning
-Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers.=您的系统仅支持 CPU 编码。可能是您的系统不支持 GPU 编码，或者您尚未安装正确的视频编码驱动程序。
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=您的系统仅支持 CPU 编码。可能是您的系统不支持 GPU 编码，或者您尚未安装正确的视频编码驱动程序。如果您在 NVIDIA 上使用此软件的 flatpak 版本，请尝试运行 "flatpak update"，然后重启电脑。
 
 # Hotkey conflicts
 Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=你系统上的某些键盘映射软件与 GPU Screen Recorder 冲突。\n键盘已被释放，应用程序现在将接收到你按下的热键。
@@ -137,6 +141,7 @@ portal=门户
 
 # Global Settings Page UI elements
 Accent color=强调色
+Use rounded corners=使用圆角
 Red=红色
 Green=绿色
 Blue=蓝色
@@ -170,10 +175,13 @@ Clear hotkeys=清除热键
 Reset hotkeys to default=重置热键为默认
 
 Enable controller hotkeys?=启用手柄热键？
+Controller button icons=手柄按钮图标
+Generic=通用
 Press=按下
-and=和
+Hold=长按
 
 Notification speed:=通知速度：
+Slow=慢速
 Normal=正常
 Fast=快速
 
@@ -203,7 +211,11 @@ GPU vendor: %s=GPU厂商：%s
 
 # Hotkey configuration dialog
 Press a key combination to use for the hotkey: "%s"=请按下要用作热键的按键组合："%s"
-Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc to cancel or Backspace to remove the hotkey.=字母数字键不能单独用作热键，必须与以下一个或多个键组合使用：Alt、Ctrl、Shift 和 Super。\n按 Esc 取消，按退格键删除热键。
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=字母数字键不能单独用作热键，必须与以下一个或多个键组合使用：Alt、Ctrl、Shift 和 Super。\n按 Esc 或点击取消，按退格键删除热键。
+Press a controller button combination to use for the hotkey: "%s"=请按下要用作热键的手柄按钮组合："%s"
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=使用一个按钮或同时按下两个按钮。只有 home、select、share 和 view 按钮可以单独使用。\n按 Esc 或点击取消，按退格键删除热键。
+This button can't be used alone, press it together with another button.=此按钮不能单独使用，请与另一个按钮一起按下。
+Failed to read controller input=无法读取手柄输入
 
 # Hotkey action names (without colons - these appear in the dialog)
 Show/hide UI=显示/隐藏界面
@@ -222,17 +234,9 @@ Take a screenshot of a region=区域截图
 Take a screenshot of a window=窗口截图
 Take a screenshot with desktop portal=通过桌面门户截图
 
-# Controller hotkey descriptions
-to show/hide the UI=显示/隐藏界面
-to take a screenshot=截图
-to save a replay=保存回放
-to start/stop recording=开始/停止录制
-to turn replay on/off=开启/关闭回放
-to save a 1 minute replay=保存1分钟回放
-to save a 10 minute replay=保存10分钟回放
-
 # Error message for duplicate hotkey
 The hotkey %s is already used for something else=热键%s已被其他功能使用
+The hotkey conflicts with the hotkey for "%s"=该热键与"%s"的热键冲突
 
 
 # Screenshot settings page
@@ -242,7 +246,6 @@ Image=图像
 File info=文件信息
 General=常规
 Screenshot indicator=截图指示器
-Script=脚本
 File=文件
 
 Back=返回
@@ -258,7 +261,7 @@ Screen=屏幕
 
 Image resolution limit:=图像分辨率限制：
 Change image resolution=更改图像分辨率
-Restore portal session=恢复门户会话
+Reset selection=重置选择
 
 Image quality:=图像质量：
 Medium=中
@@ -326,6 +329,7 @@ Custom...=自定义...
 
 Organize videos into folders:=将视频整理到文件夹中：
 Name the video file after the captured application:=以捕获的应用程序名称命名视频文件：
+Command to run on the saved video:=对保存的视频运行的命令：
 Yes, but only for videos of games=是，但仅限游戏视频
 
 Add audio track=添加音轨
@@ -368,6 +372,7 @@ Sync to content (Only X11 or desktop portal capture)=同步到内容（仅限 X1
 
 # Color range
 Color range:=色彩范围：
+Compress colors?=压缩颜色？
 Limited=有限
 Full=完整
 
@@ -395,7 +400,7 @@ Audio track #%d=音轨 #%d
 Track title:=音轨标题：
 Output device=输出设备
 Input device:   =输入设备：
-Estimated video file size per minute (excluding audio): %.2fMB=预估每分钟视频文件大小（不含音频）：%.2fMB
+Estimated video file size per minute (excluding audio): %s=预估每分钟视频文件大小（不含音频）：%s
 
 # Replay settings
 Directory to save replays:=回放保存目录：
@@ -412,7 +417,7 @@ Turn on replay when this program starts=此程序启动时开启回放
 Only turn on replay if a power supply is connected=仅在接入电源时开启回放
 Don't turn on replay automatically=不要自动开启回放
 Restart replay on save=保存后重新开始回放
-Estimated video max file size %s: %.2fMB.\nChange video bitrate or replay duration to change file size.=预估视频最大文件大小%s：%.2fMB。\n更改视频比特率或回放时长以调整文件大小。
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=预估视频最大文件大小%s：%s。\n更改视频比特率或回放时长以调整文件大小。
 
 # Streaming settings
 Stream service:=直播平台：
@@ -427,3 +432,70 @@ Stream key:=直播密钥：
 Bearer token (optional):=Bearer 令牌（可选）：
 Streaming info=直播信息
 Streaming indicator=直播指示器
+
+# System tray
+Show the UI=显示界面
+Quit=退出
+Show system tray icon=在系统托盘中显示图标
+
+# Video editor
+No videos have been recorded yet=尚未录制任何视频
+Video editor=视频编辑器
+Failed to play the video=播放视频失败
+Insert section=插入片段
+Set start=设置起点
+Set end=设置终点
+Remove section=移除片段
+Remove all sections=移除所有片段
+Only play sections=仅播放片段
+Audio tracks=音轨
+Merge audio tracks=合并音轨
+Precise cutting (slightly slower)=精确剪切 (稍慢)
+Target file size (MiB)=目标文件大小 (MiB)
+Resolution=分辨率
+(software)=(软件)
+Source file size: %s=源文件大小: %s
+Render=渲染
+Open folder=打开文件夹
+Failed to open the folder=无法打开文件夹
+Render jobs=渲染任务
+Cancel all=全部取消
+No active render jobs=没有正在进行的渲染任务
+Source video: %s=源视频: %s
+Duration: %s=时长: %s
+Video: fast cutting=视频: 快速剪切
+Video: precise cutting=视频: 精确剪切
+Video: re-encoding=视频: 重新编码
+%sMiB=%sMiB
+Audio tracks: %d=音轨: %d
+Audio tracks: %d (merged)=音轨: %d (已合并)
+File size: %s=文件大小: %s
+Delete video=删除视频
+Delete=删除
+Are you sure you want to delete this video? This can't be undone.=确定要删除此视频吗？此操作无法撤销。
+Failed to delete the video=删除视频失败
+Re-encode=重新编码
+Enable re-encoding=启用重新编码
+Source=源
+Tonemap to SDR=色调映射到 SDR
+Compress colors (Y'UV 4:2:0)=压缩颜色 (Y'UV 4:2:0)
+Preset:=预设：
+Device to process the video with:=处理视频的设备：
+Auto=自动
+CPU=CPU
+4chan (no audio)=4chan (无音频)
+Save in the same directory as the video=保存到视频所在目录
+Rendering the edited video, this might take some time=正在渲染编辑后的视频，可能需要一些时间
+Finished rendering the edited video=编辑后的视频已渲染完成
+Failed to render the edited video=渲染编辑后的视频失败
+All=全部
+Games=游戏
+Other=其他
+%d video=%d个视频
+%d videos=%d个视频
+No videos of games have been recorded yet=尚未录制任何游戏视频
+No videos outside of games have been recorded yet=尚未录制任何非游戏视频
+See hotkeys:=查看快捷键:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=空格: 暂停或继续播放视频\nF: 切换全屏\nEscape: 退出全屏\n.: 暂停并前进一帧\n,: 暂停并后退一帧\n右方向键: 快进 5 秒\n左方向键: 快退 5 秒\nInsert: 在当前位置插入片段 (如果位置在片段内则将该片段分割)\nHome: 将片段的起点设为当前位置\nEnd: 将片段的终点设为当前位置\nDelete: 移除当前位置的片段\n在播放条上右键拖动: 创建片段\n左键拖动片段的边缘: 移动边缘
+Estimated size of the sections: %s=片段的预估大小: %s
+Combined length of the sections: %s=片段的总时长: %s

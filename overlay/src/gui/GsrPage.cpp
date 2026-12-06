@@ -1,16 +1,19 @@
 #include "../../include/gui/GsrPage.hpp"
+#include "../../include/gui/Utils.hpp"
 #include "../../include/Theme.hpp"
 
-#include <mglpp/graphics/Rectangle.hpp>
 #include <mglpp/graphics/Sprite.hpp>
 #include <mglpp/window/Window.hpp>
+
+#include <cmath>
 
 namespace gsr {
     static const float button_spacing_scale = 0.015f;
 
     GsrPage::GsrPage(const char *top_text, const char *bottom_text) :
         top_text(top_text, get_theme().title_font_desc.c_str()),
-        bottom_text(bottom_text, get_theme().title_font_desc.c_str())
+        bottom_text(bottom_text, get_theme().title_font_desc.c_str()),
+        icon_texture(&get_theme().settings_texture)
     {
         const float margin = 0.02f;
         set_margins(margin, margin, margin, margin);
@@ -55,15 +58,7 @@ namespace gsr {
         const mgl::vec2f content_page_position = get_content_position();
         const mgl::vec2f content_page_size = get_size();
 
-        mgl::Rectangle background(content_page_size);
-        background.set_position(content_page_position);
-        background.set_color(get_color_theme().page_bg_color);
-        window.draw(background);
-
-        mgl::Rectangle border(mgl::vec2f(content_page_size.x, get_border_size()).floor());
-        border.set_position(content_page_position);
-        border.set_color(get_color_theme().tint_color);
-        window.draw(border);
+        draw_rectangle_with_top_accent(window, content_page_position, content_page_size, get_color_theme().page_bg_color, get_color_theme().tint_color, get_border_size());
 
         draw_page_label(window, content_page_position);
         draw_buttons(window, content_page_position, content_page_size);
@@ -76,22 +71,21 @@ namespace gsr {
     void GsrPage::draw_page_label(mgl::Window &window, mgl::vec2f body_pos) {
         const mgl::vec2f window_size = mgl::vec2f(get_theme().window_width, get_theme().window_height).floor();
 
-        mgl::Rectangle background(mgl::vec2f(window_size.x / 10, window_size.x / 10).floor());
-        background.set_position(body_pos.floor() - mgl::vec2f(background.get_size().x + get_horizontal_spacing(), 0.0f).floor());
-        background.set_color(mgl::Color(0, 0, 0, 255));
-        window.draw(background);
+        const mgl::vec2f background_size = mgl::vec2f(window_size.x / 10, window_size.x / 10).floor();
+        const mgl::vec2f background_pos = body_pos.floor() - mgl::vec2f(background_size.x + get_horizontal_spacing(), 0.0f).floor();
+        draw_rectangle(window, background_pos, background_size, mgl::Color(0, 0, 0, 255));
 
-        const int text_margin = background.get_size().y * 0.085;
+        const int text_margin = background_size.y * 0.085;
 
-        top_text.set_position((background.get_position() + mgl::vec2f(background.get_size().x * 0.5f - top_text.get_bounds().size.x * 0.5f, text_margin)).floor());
+        top_text.set_position((background_pos + mgl::vec2f(background_size.x * 0.5f - top_text.get_bounds().size.x * 0.5f, text_margin)).floor());
         window.draw(top_text);
 
-        mgl::Sprite icon(&get_theme().settings_texture);
-        icon.set_height((int)(background.get_size().y * 0.5f));
-        icon.set_position((background.get_position() + background.get_size() * 0.5f - icon.get_size() * 0.5f).floor());
+        mgl::Sprite icon(icon_texture);
+        icon.set_height((int)(background_size.y * 0.5f));
+        icon.set_position((background_pos + background_size * 0.5f - icon.get_size() * 0.5f).floor());
         window.draw(icon);
 
-        bottom_text.set_position((background.get_position() + mgl::vec2f(background.get_size().x * 0.5f - bottom_text.get_bounds().size.x * 0.5f, background.get_size().y - bottom_text.get_bounds().size.y - text_margin)).floor());
+        bottom_text.set_position((background_pos + mgl::vec2f(background_size.x * 0.5f - bottom_text.get_bounds().size.x * 0.5f, background_size.y - bottom_text.get_bounds().size.y - text_margin)).floor());
         window.draw(bottom_text);
     }
 
@@ -99,6 +93,9 @@ namespace gsr {
         float offset_y = 0.0f;
         for(size_t i = 0; i < buttons.size(); ++i) {
             ButtonItem &button_item = buttons[i];
+            if(!button_item.button->is_visible())
+                continue;
+
             button_item.button->set_position(body_pos + mgl::vec2f(body_size.x + get_horizontal_spacing(), offset_y).floor());
             button_item.button->draw(window, mgl::vec2f(0.0f, 0.0f));
             offset_y +=  button_item.button->get_size().y + (button_spacing_scale * get_theme().window_height);
@@ -127,8 +124,10 @@ namespace gsr {
         if(!visible)
             return {0.0f, 0.0f};
 
-        const mgl::vec2f window_size = mgl::vec2f(get_theme().window_width, get_theme().window_height).floor();
-        const mgl::vec2f content_page_size = (window_size * mgl::vec2f(0.3333f, 0.7f)).floor();
+        const mgl::vec2f content_scale = mgl::vec2f(get_theme().window_height, get_theme().window_height).floor();
+        mgl::vec2f content_page_size = (content_scale * mgl::vec2f(0.6310f, 0.7f)).floor();
+        if(width > 0.0f)
+            content_page_size.x = std::floor(width);
         return content_page_size;
     }
 
@@ -150,6 +149,10 @@ namespace gsr {
         margin_right_scale = right;
     }
 
+    void GsrPage::set_width(float width) {
+        this->width = width;
+    }
+
     void GsrPage::add_button(const std::string &text, const std::string &id, mgl::Color color) {
         auto button = std::make_unique<Button>(get_theme().title_font_desc.c_str(), text.c_str(),
             mgl::vec2f(get_theme().window_width / 10, get_theme().window_height / 15).floor(), color);
@@ -159,6 +162,17 @@ namespace gsr {
                 on_click(id);
         };
         buttons.push_back({ std::move(button), id });
+    }
+
+    void GsrPage::set_button_visible(const std::string &id, bool visible) {
+        for(ButtonItem &button_item : buttons) {
+            if(button_item.id == id)
+                button_item.button->set_visible(visible);
+        }
+    }
+
+    void GsrPage::set_icon(mgl::Texture *texture) {
+        icon_texture = texture;
     }
 
     float GsrPage::get_border_size() const {

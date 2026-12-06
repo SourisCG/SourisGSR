@@ -1,7 +1,6 @@
 #include "../../include/gui/DropdownButton.hpp"
 #include "../../include/gui/Utils.hpp"
 #include "../../include/Theme.hpp"
-#include <mglpp/graphics/Rectangle.hpp>
 #include <mglpp/graphics/Texture.hpp>
 #include <mglpp/window/Window.hpp>
 #include <mglpp/window/Event.hpp>
@@ -14,13 +13,15 @@ namespace gsr {
     static const float padding_right_scale = 0.009259f;
     static const float icon_spacing_scale = 0.008f;
     static const float border_scale = 0.003f;
+    static const mgl::Color text_above_background_color(0, 0, 0, 180);
 
     DropdownButton::DropdownButton(const char *title_font_desc, const char *description_font_desc, const char *title, const char *description, mgl::Texture *icon_texture, mgl::vec2f size) :
         title_font_desc(title_font_desc),
         description_font_desc(description_font_desc),
         size(size),
         title(title, title_font_desc),
-        description(description, description_font_desc)
+        description(description, description_font_desc),
+        text_above("", description_font_desc)
     {
         if(icon_texture && icon_texture->is_valid()) {
             icon_sprite.set_texture(icon_texture);
@@ -78,40 +79,12 @@ namespace gsr {
         const int border_size = border_scale * get_theme().window_height;
 
         if(show_dropdown) {
-            // Background
-            {
-                mgl::Rectangle rect(size);
-                rect.set_position(draw_pos);
-                rect.set_color(mgl::Color(0, 0, 0, 255));
-                window.draw(rect);
-            }
-
-            const mgl::Color border_color = get_color_theme().tint_color;
-
-            // Green line at top
-            {
-                mgl::Rectangle rect({ size.x, (float)border_size });
-                rect.set_position(draw_pos);
-                rect.set_color(border_color);
-                window.draw(rect);
-            }
+            draw_rectangle_with_top_accent(window, draw_pos, size + mgl::vec2f(0.0f, max_size.y), mgl::Color(0, 0, 0, 255), get_color_theme().tint_color, border_size);
         } else if(mouse_inside) {
-            // Background
-            {
-                mgl::Rectangle rect(size);
-                rect.set_position(draw_pos);
-                rect.set_color(mgl::Color(0, 0, 0, 255));
-                window.draw(rect);
-            }
-
-            const mgl::Color border_color = get_color_theme().tint_color;
-            draw_rectangle_outline(window, draw_pos, size, border_color, border_size);
+            draw_rectangle(window, draw_pos, size, mgl::Color(0, 0, 0, 255));
+            draw_rectangle_outline(window, draw_pos, size, get_color_theme().tint_color, border_size);
         } else {
-            // Background
-            mgl::Rectangle rect(size);
-            rect.set_position(draw_pos);
-            rect.set_color(mgl::Color(0, 0, 0, 180));
-            window.draw(rect);
+            draw_rectangle(window, draw_pos, size, mgl::Color(0, 0, 0, 180));
         }
 
         if(activated) {
@@ -137,16 +110,14 @@ namespace gsr {
             window.draw(icon_sprite);
         }
 
+        if(!text_above.get_string().empty())
+            draw_text_above(window, draw_pos);
+
         mouse_inside_item = -1;
         if(show_dropdown) {
             const mgl::vec2i mouse_pos = window.get_mouse_position();
 
-            mgl::Rectangle dropdown_bg(max_size);
-            dropdown_bg.set_position(draw_pos + mgl::vec2f(0.0f, size.y));
-            dropdown_bg.set_color(mgl::Color(0, 0, 0));
-            window.draw(dropdown_bg);
-
-            mgl::vec2f item_position = dropdown_bg.get_position();
+            mgl::vec2f item_position = draw_pos + mgl::vec2f(0.0f, size.y);
             for(size_t i = 0; i < items.size(); ++i) {
                 auto &item = items[i];
                 const auto text_bounds = item.text.get_bounds();
@@ -155,9 +126,7 @@ namespace gsr {
 
                 if(i > 0) {
                     const float separator_height = std::max(1.0f, item_size.y * 0.05f);
-                    mgl::Rectangle separator((item_position - mgl::vec2f(0.0f, separator_height * 0.5f)).floor(), mgl::vec2f(item_size.x, separator_height).floor());
-                    separator.set_color(get_color_theme().page_bg_color);
-                    window.draw(separator);
+                    draw_rectangle(window, item_position - mgl::vec2f(0.0f, separator_height * 0.5f), mgl::vec2f(item_size.x, separator_height), get_color_theme().page_bg_color);
                 }
 
                 if(mouse_inside_item == -1 && item.enabled) {
@@ -248,6 +217,11 @@ namespace gsr {
         this->activated = activated;
     }
 
+    void DropdownButton::set_text_above(std::string_view text) {
+        if(text_above.get_string() != text)
+            text_above.set_string(text);
+    }
+
     void DropdownButton::update_if_dirty() {
         if(!dirty)
             return;
@@ -261,6 +235,16 @@ namespace gsr {
             max_size.y += bounds.y + padding_top + padding_bottom;
         }
         dirty = false;
+    }
+
+    void DropdownButton::draw_text_above(mgl::Window &window, mgl::vec2f draw_pos) {
+        const mgl::vec2f text_size = text_above.get_bounds().size;
+        const mgl::vec2f padding = mgl::vec2f(text_size.y * 0.4f, text_size.y * 0.15f).floor();
+        const mgl::vec2f background_size = (text_size + padding * 2.0f).floor();
+        const mgl::vec2f background_pos = (draw_pos + mgl::vec2f(size.x * 0.5f - background_size.x * 0.5f, -background_size.y - padding.y)).floor();
+        draw_rectangle(window, background_pos, background_size, text_above_background_color);
+        text_above.set_position(background_pos + padding);
+        window.draw(text_above);
     }
 
     mgl::vec2f DropdownButton::get_size() {

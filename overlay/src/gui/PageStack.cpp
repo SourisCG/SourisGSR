@@ -21,6 +21,11 @@ namespace gsr {
         if(!visible)
             return;
 
+        widget_stack.for_each([](std::unique_ptr<Page> &page) {
+            page->update();
+            return true;
+        });
+
         offset = position + offset;
         std::unique_ptr<Page> *top_page = widget_stack.back();
         if(top_page)

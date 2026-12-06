@@ -1,4 +1,4 @@
-project('sgsr-ui', ['c', 'cpp'], version : '1.14.0', default_options : ['warning_level=2', 'cpp_std=c++17'], subproject_dir : 'depends')
+project('sgsr-ui', ['c', 'cpp'], version : '2.0.1', default_options : ['warning_level=2', 'cpp_std=c++17'], subproject_dir : 'depends')
 
 add_project_arguments('-D_FILE_OFFSET_BITS=64', language : ['c', 'cpp'])
 
@@ -8,13 +8,67 @@ elif get_option('buildtype') == 'release'
     add_project_arguments('-DNDEBUG', language : ['c', 'cpp'])
 endif
 
+is_windows = host_machine.system() == 'windows'
+
+if is_windows
+    cpp = meson.get_compiler('cpp')
+    win_inc = include_directories('include', 'depends/mglpp/include', 'depends/mglpp/depends/mgl/include')
+
+    win_deps = [
+        cpp.find_library('user32'),
+        cpp.find_library('gdi32'),
+        cpp.find_library('shell32'),
+        cpp.find_library('ole32'),
+        cpp.find_library('gdiplus'),
+        cpp.find_library('dwmapi'),
+    ]
+
+    win_cpp_args = ['-DSOURIS_OVERLAY_WIN_MAIN', '-D_CRT_SECURE_NO_WARNINGS']
+    angle_egl_dep = cpp.find_library('libEGL', required : false)
+    angle_gles_dep = cpp.find_library('libGLESv2', required : false)
+    if angle_egl_dep.found() and angle_gles_dep.found()
+        win_deps += [angle_egl_dep, angle_gles_dep]
+        win_cpp_args += ['-DSOURIS_HAS_ANGLE']
+    endif
+
+    win_src = [
+        'src/OverlayWin.cpp',
+        'src/NotificationPopupWin.cpp',
+        'src/GlobalHotkeys/GlobalHotkeysWin.cpp',
+        'src/TrayIconWin.cpp',
+    ]
+
+    executable(
+        meson.project_name(),
+        win_src,
+        include_directories : win_inc,
+        dependencies : win_deps,
+        cpp_args : win_cpp_args,
+        install : true,
+    )
+
+    test_overlay_win = executable(
+        'test_overlay_win',
+        [
+            'tests/test_overlay_win.cpp',
+            'src/GlobalHotkeys/GlobalHotkeysWin.cpp',
+            'src/TrayIconWin.cpp',
+        ],
+        include_directories : win_inc,
+        dependencies : win_deps,
+        cpp_args : ['-D_CRT_SECURE_NO_WARNINGS'],
+        install : false,
+    )
+    test('windows shadowplay overlay tests', test_overlay_win)
+else
+
 src = [
-    'src/window_texture.c',
     'src/Theme.cpp',
     'src/AudioMeter.cpp',
     'src/gui/Widget.cpp',
     'src/gui/ScrollablePage.cpp',
     'src/gui/Button.cpp',
+    'src/gui/ControllerHotkeyButton.cpp',
     'src/gui/RadioButton.cpp',
     'src/gui/Entry.cpp',
     'src/gui/CheckBox.cpp',
@@ -31,24 +85,34 @@ src = [
     'src/gui/LineSeparator.cpp',
     'src/gui/CustomRendererWidget.cpp',
     'src/gui/FileChooser.cpp',
+    'src/gui/NavigationBar.cpp',
     'src/gui/SettingsPage.cpp',
     'src/gui/ScreenshotSettingsPage.cpp',
     'src/gui/GlobalSettingsPage.cpp',
+    'src/gui/VideoEditorPage.cpp',
+    'src/gui/VideoEncodingOptions.cpp',
+    'src/gui/VideoPlayerView.cpp',
+    'src/gui/VideoSectionsTimeline.cpp',
+    'src/gui/DirectoryButton.cpp',
+    'src/gui/VolumeSlider.cpp',
+    'src/gui/RecordedVideosPage.cpp',
+    'src/gui/RenderJobsPage.cpp',
+    'src/gui/RecordedVideoGrid.cpp',
+    'src/gui/PlaybackBar.cpp',
+    'src/gui/MediaControls.cpp',
+    'src/gui/VolumeControl.cpp',
     'src/gui/GsrPage.cpp',
     'src/gui/Subsection.cpp',
     'src/gui/Tooltip.cpp',
     'src/TrayIcon.cpp',
-    'src/GlobalHotkeys/GlobalHotkeysX11.cpp',
     'src/GlobalHotkeys/GlobalHotkeysLinux.cpp',
     'src/GlobalHotkeys/GlobalHotkeysJoystick.cpp',
-    'src/CursorTracker/CursorTrackerX11.cpp',
+    'src/GlobalHotkeys/ControllerHotkeys.cpp',
     'src/CursorTracker/CursorTrackerDrm.cpp',
     'src/CursorTracker/CursorTrackerHyprland.cpp',
     'src/CursorTracker/CursorTrackerNiri.cpp',
     'src/CursorTracker/CursorTrackerSway.cpp',
-    'src/RegionSelector/RegionSelectorX11.cpp',
     'src/RegionSelector/RegionSelectorWayland.cpp',
-    'src/DesktopEnvironment/DesktopEnvironmentX11.cpp',
     'src/DesktopEnvironment/DesktopEnvironmentWlroots.cpp',
     'src/DesktopEnvironment/DesktopEnvironmentKde.cpp',
     'src/DesktopEnvironment/DesktopEnvironmentGnome.cpp',
@@ -56,17 +120,25 @@ src = [
     'src/WindowUtils.cpp',
     'src/WaylandHostBridge.cpp',
     'src/Clipboard/ClipboardTransfer.cpp',
-    'src/Clipboard/ClipboardX11.cpp',
     'src/Clipboard/ClipboardWayland.cpp',
     'src/Config.cpp',
     'src/GsrInfo.cpp',
     'src/Process.cpp',
+    'src/RecordedVideos.cpp',
+    'src/VideoPlayerProcess.cpp',
+    'src/VideoThumbnails.cpp',
+    'src/VideoEditorJobs.cpp',
+    'src/VideoEditState.cpp',
+    'src/VideoMetadata.cpp',
+    'src/Sha256.cpp',
     'src/Overlay.cpp',
+    'src/NotificationPopup.cpp',
     'src/AudioPlayer.cpp',
     'src/Hotplug.cpp',
-    'src/ClipboardFile.cpp',
     'src/LedIndicator.cpp',
     'src/Rpc.cpp',
+    'src/Tray/Tray.cpp',
+    'src/Tray/TraySni.cpp',
     'src/Translation.cpp',
     'src/main.cpp',
 ]
@@ -80,10 +152,15 @@ mglpp_dep = mglpp_proj.get_variable('mglpp_dep')
 prefix = get_option('prefix')
 datadir = get_option('datadir')
 gsr_ui_resources_path = join_paths(prefix, datadir, 'sgsr-ui')
+
+libexecdir = get_option('libexecdir')
+gsr_ui_tools_install_path = join_paths(libexecdir, 'sgsr-ui')
+gsr_ui_tools_path = join_paths(prefix, gsr_ui_tools_install_path)
+licenses_path = join_paths(prefix, datadir, 'licenses', 'gpu-screen-recorder-ui')
 icons_path = join_paths(prefix, datadir, 'icons')
 
 add_project_arguments('-DGSR_UI_VERSION="' + meson.project_version() + '"', language: ['c', 'cpp'])
-add_project_arguments('-DGSR_FLATPAK_VERSION="6.1.4"', language: ['c', 'cpp'])
+add_project_arguments('-DGSR_FLATPAK_VERSION="6.2.1"', language: ['c', 'cpp'])
 
 add_project_arguments('-DKWIN_HELPER_SCRIPT_PATH="' + gsr_ui_resources_path + '/gsrkwinhelper.js"', language: ['c', 'cpp'])
 add_project_arguments('-DGNOME_EXTENSION_SOURCE_DIR="' + gsr_ui_resources_path + '/gnome-extension"', language: ['c', 'cpp'])
@@ -95,19 +172,18 @@ executable(
     dependencies : [
         mglpp_dep,
         dependency('threads'),
-        dependency('xcomposite'),
-        dependency('xfixes'),
-        dependency('xext'),
-        dependency('xi'),
-        dependency('xcursor'),
-        dependency('xrandr'),
         dependency('libpulse-simple'),
         dependency('libdrm'),
         dependency('dbus-1'),
         dependency('gio-2.0'),
         dependency('wayland-client'),
+        dependency('xkbcommon'),
+        dependency('pangoft2'),
     ],
-    cpp_args : '-DGSR_UI_RESOURCES_PATH="' + gsr_ui_resources_path + '"',
+    cpp_args : [
+        '-DGSR_UI_RESOURCES_PATH="' + gsr_ui_resources_path + '"',
+        '-DGSR_UI_TOOLS_PATH="' + gsr_ui_tools_path + '"',
+    ],
 )
 
 executable(
@@ -140,28 +216,6 @@ executable(
 )
 
 executable(
-    'sgsr-kwin-helper',
-    [
-        'tools/gsr-kwin-helper/main.cpp'
-    ],
-    install : true,
-    dependencies: [
-        dependency('dbus-1'),
-    ]
-)
-
-executable(
-    'sgsr-gnome-helper',
-    [
-        'tools/gsr-gnome-helper/main.cpp'
-    ],
-    install : true,
-    dependencies: [
-        dependency('dbus-1'),
-    ]
-)
-
-executable(
     'sgsr-game-tracker',
     [
         'tools/gsr-game-tracker/native_games.c',
@@ -171,20 +225,41 @@ executable(
     install : true
 )
 
-install_data(
-    'tools/gsr-kwin-helper/gsrkwinhelper.js',
-    install_dir: gsr_ui_resources_path,
-    install_mode: 'rwxr-xr-x'
-)
+cc = meson.get_compiler('c')
 
-install_data(
-    'tools/gsr-gnome-helper/extension/metadata.json',
-    'tools/gsr-gnome-helper/extension/extension.js',
-    install_dir: join_paths(gsr_ui_resources_path, 'gnome-extension'),
-    install_mode: 'rw-r--r--'
-)
+fs = import('fs')
+gsr_ffmpeg_libs = ['libavformat', 'libavcodec', 'libavfilter', 'libavutil', 'libswresample', 'libswscale']
+gsr_ffmpeg_pkgconfig_dir = prefix / get_option('libdir') / 'gpu-screen-recorder' / 'ffmpeg' / 'lib' / 'pkgconfig'
+
+use_gsr_ffmpeg = true
+foreach lib : gsr_ffmpeg_libs
+    use_gsr_ffmpeg = use_gsr_ffmpeg and fs.exists(gsr_ffmpeg_pkgconfig_dir / lib + '.pc')
+endforeach
+
+if use_gsr_ffmpeg
+    message('Using the ffmpeg build from GPU Screen Recorder in ' + gsr_ffmpeg_pkgconfig_dir)
+    pkgconfig = find_program('pkg-config')
+    pkgconfig_env = environment({'PKG_CONFIG_PATH' : gsr_ffmpeg_pkgconfig_dir})
+    foreach lib : gsr_ffmpeg_libs
+        lib_version = run_command(pkgconfig, '--modversion', lib, env : pkgconfig_env, check : true).stdout().strip()
+        lib_cflags = run_command(pkgconfig, '--cflags', lib, env : pkgconfig_env, check : true).stdout().split()
+        lib_ldflags = run_command(pkgconfig, '--libs', lib, env : pkgconfig_env, check : true).stdout().split()
+        meson.override_dependency(lib, declare_dependency(compile_args : lib_cflags, link_args : lib_ldflags, version : lib_version))
+    endforeach
+endif
+
+subdir('tools/common')
+subdir('tools/gsr-video-player')
+subdir('tools/gsr-video-thumbnailer')
+subdir('tools/gsr-video-metadata')
+subdir('tools/gsr-video-editor')
+subdir('tools/gsr-kwin-helper')
+subdir('tools/gsr-gnome-helper')
 
 install_subdir('images', install_dir : gsr_ui_resources_path)
+install_data('LICENSE', install_dir : licenses_path)
+install_subdir('external_licenses', install_dir : licenses_path, strip_directory : true)
+install_subdir('shaders', install_dir : gsr_ui_resources_path)
 install_subdir('translations', install_dir : gsr_ui_resources_path)
 install_man('sgsr-ui.1', 'sgsr-ui-cli.1')
 
@@ -199,3 +274,5 @@ endif
 if get_option('capabilities') == true
     meson.add_install_script('meson_post_install.sh')
 endif
+
+endif # is_windows

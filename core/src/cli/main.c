@@ -616,7 +616,6 @@ static int run(args_parser *arg_parser) {
     gsr_windowing_params windowing_params;
     windowing_params.monitor_capture = gsr_capture_sources_has_monitor_or_region(&capture_sources);
     windowing_params.gl_debug = arg_parser->settings.gl_debug;
-    windowing_params.listen_to_x11_events = true;
     windowing_params.monitor_to_capture = monitor_to_capture;
     if(gsr_windowing_init(&windowing, &windowing_params) != GSR_ERROR_OK) {
         exit_code = 1;

@@ -67,6 +67,10 @@ namespace gsr {
         return false;
     }
 
+    const std::string& Translation::get_current_language() const {
+        return current_language;
+    }
+
     bool Translation::load_language(std::string_view lang) {
         translations.clear();
 
@@ -141,55 +145,67 @@ namespace gsr {
         load_language(initial_language == nullptr ? "" : initial_language);
     }
 
-    bool Translation::plural_numbers_are_complex() {
-        if (
-            current_language == "ru" ||
-            current_language == "uk" ||
-            current_language == "pl" ||
-            current_language == "cs" ||
-            current_language == "sk" ||
-            current_language == "hr" ||
-            current_language == "sl"
-        ) {
-            return true;
-        }
+    enum class PluralRule {
+        SIMPLE,
+        EAST_SLAVIC_CROATIAN,
+        POLISH,
+        CZECH_SLOVAK,
+        SLOVENIAN
+    };
 
-        return false;
-        //return current_language != "en";
+    static PluralRule get_plural_rule(const std::string &language) {
+        if(language == "ru" || language == "uk" || language == "hr")
+            return PluralRule::EAST_SLAVIC_CROATIAN;
+        else if(language == "pl")
+            return PluralRule::POLISH;
+        else if(language == "cs" || language == "sk")
+            return PluralRule::CZECH_SLOVAK;
+        else if(language == "sl")
+            return PluralRule::SLOVENIAN;
+        else
+            return PluralRule::SIMPLE;
+    }
+
+    static bool is_few_slavic(int number) {
+        const int mod10 = number % 10;
+        const int mod100 = number % 100;
+        return mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14);
+    }
+
+    static const char* get_plural_suffix(PluralRule rule, int number) {
+        const int mod10 = number % 10;
+        const int mod100 = number % 100;
+        switch(rule) {
+            case PluralRule::SIMPLE:
+                return "";
+            case PluralRule::EAST_SLAVIC_CROATIAN:
+                if(mod10 == 1 && mod100 != 11)
+                    return "_one";
+                return is_few_slavic(number) ? "_few" : "_many";
+            case PluralRule::POLISH:
+                if(number == 1)
+                    return "_one";
+                return is_few_slavic(number) ? "_few" : "_many";
+            case PluralRule::CZECH_SLOVAK:
+                if(number == 1)
+                    return "_one";
+                return number >= 2 && number <= 4 ? "_few" : "_many";
+            case PluralRule::SLOVENIAN:
+                if(mod100 == 1)
+                    return "_one";
+                if(mod100 == 2)
+                    return "_two";
+                return mod100 == 3 || mod100 == 4 ? "_few" : "_many";
+        }
+        return "";
+    }
+
+    bool Translation::plural_numbers_are_complex() {
+        return get_plural_rule(current_language) != PluralRule::SIMPLE;
     }
 
     std::string Translation::get_complex_plural_number_key(const char* key, int number) {
-        std::string s_key = key;
-        if (current_language == "ru" || current_language == "uk") {
-            int n = number % 100;
-            if (n >= 11 && n <= 14) {
-                return s_key + "_many";
-            }
-            n = number % 10;
-            if (n == 1) {
-                return s_key + "_one";
-            }
-            if (n >= 2 && n <= 4) {
-                return s_key + "_few";
-            }
-            return s_key + "_many";
-        } else if (current_language == "pl") {
-            int n = number % 100;
-            if (n >= 12 && n <= 14) {
-                return s_key + "_many";
-            }
-            n = number % 10;
-            if (n == 1) {
-                return s_key + "_one";
-            }
-            if (n >= 2 && n <= 4) {
-                return s_key + "_few";
-            }
-            return s_key + "_many";
-        }
-        // Add more languages as needed
-
-        return key; // default fallback
+        return std::string(key) + get_plural_suffix(get_plural_rule(current_language), number);
     }
 
     const char* Translation::translate(const char* key) {

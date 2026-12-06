@@ -137,9 +137,32 @@ void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
         return nullptr;
     }
     resource->Release();
-    s->last_frame = texture;
+
+    D3D11_TEXTURE2D_DESC desc;
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+
+    ID3D11Texture2D *copy_tex = nullptr;
+    if(SUCCEEDED(s->device->CreateTexture2D(&desc, nullptr, &copy_tex))) {
+        s->context->CopyResource(copy_tex, texture);
+        texture->Release();
+        s->last_frame = copy_tex;
+    } else {
+        s->last_frame = texture;
+    }
     s->duplication->ReleaseFrame();
-    return texture;
+    return s->last_frame;
+}
+
+void* souris_dxgi_session_get_device(souris_dxgi_session *s) {
+    return s ? s->device : nullptr;
+}
+
+void* souris_dxgi_session_get_context(souris_dxgi_session *s) {
+    return s ? s->context : nullptr;
 }
 
 void souris_dxgi_frame_release(void *texture) {

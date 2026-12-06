@@ -23,16 +23,38 @@ fn main() {
     println!("cargo::rustc-link-lib=static=souris_gsr");
 
     if target_os == "windows" {
-        println!("cargo::rustc-link-lib=ole32");
-        println!("cargo::rustc-link-lib=user32");
-        println!("cargo::rustc-link-lib=gdi32");
-        println!("cargo::rustc-link-lib=shell32");
-        println!("cargo::rustc-link-lib=ws2_32");
-        println!("cargo::rustc-link-lib=bcrypt");
-        println!("cargo::rustc-link-lib=d3d11");
-        println!("cargo::rustc-link-lib=dxgi");
-        println!("cargo::rustc-link-lib=avrt");
-        println!("cargo::rustc-link-lib=windowsapp");
+        let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+        // FFmpeg libraries
+        for lib in ["avcodec", "avformat", "avutil", "swresample", "avfilter"] {
+            println!("cargo::rustc-link-lib={lib}");
+        }
+        // C++ runtime (WGC/DXGI/WASAPI C++ translation units)
+        if target_env == "gnu" {
+            println!("cargo::rustc-link-lib=stdc++");
+        }
+        // Win32 / D3D11 / DXGI / WASAPI / WinRT system libraries
+        for lib in [
+            "ole32",
+            "oleaut32",
+            "user32",
+            "gdi32",
+            "shell32",
+            "ws2_32",
+            "bcrypt",
+            "d3d11",
+            "dxgi",
+            "dxguid",
+            "mmdevapi",
+            "avrt",
+            "winmm",
+            "ksuser",
+            "mfplat",
+            "mfuuid",
+            "strmiids",
+            "windowsapp",
+        ] {
+            println!("cargo::rustc-link-lib={lib}");
+        }
         return;
     }
 
@@ -55,11 +77,6 @@ fn main() {
         "libavcodec",
         "libavformat",
         "libavutil",
-        "x11",
-        "xcomposite",
-        "xrandr",
-        "xfixes",
-        "xdamage",
         "libpulse",
         "libswresample",
         "libavfilter",
@@ -73,18 +90,20 @@ fn main() {
         "libpipewire-0.3",
         "libspa-0.2",
     ];
-    let out = std::process::Command::new("pkg-config")
-        .env("PKG_CONFIG_PATH", &pkg_path)
-        .arg("--libs")
-        .args(libs)
-        .output();
-    if let Ok(out) = out {
-        if out.status.success() {
-            for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
-                if let Some(lib) = token.strip_prefix("-l") {
-                    println!("cargo::rustc-link-lib={lib}");
-                } else if let Some(path) = token.strip_prefix("-L") {
-                    println!("cargo::rustc-link-search=native={path}");
+    for pkg in libs {
+        let out = std::process::Command::new("pkg-config")
+            .env("PKG_CONFIG_PATH", &pkg_path)
+            .arg("--libs")
+            .arg(pkg)
+            .output();
+        if let Ok(out) = out {
+            if out.status.success() {
+                for token in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+                    if let Some(lib) = token.strip_prefix("-l") {
+                        println!("cargo::rustc-link-lib={lib}");
+                    } else if let Some(path) = token.strip_prefix("-L") {
+                        println!("cargo::rustc-link-search=native={path}");
+                    }
                 }
             }
         }

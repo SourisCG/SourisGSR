@@ -8,19 +8,18 @@ on:
 
 jobs:
   linux-core:
-    name: Linux core CLI (Wayland priority)
+    name: Linux core CLI (Wayland-only)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install meson
         run: pip install meson
-      - name: Install dependencies
+      - name: Install dependencies (Wayland-only, zero X11)
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             ninja-build pkg-config gcc \
-            libx11-dev libxcomposite-dev libxrandr-dev libxfixes-dev \
-            libxdamage-dev libpulse-dev libva-dev libdrm-dev \
+            libpulse-dev libva-dev libdrm-dev \
             libcap-dev libwayland-dev wayland-protocols \
             libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev \
             libavcodec-dev libavformat-dev libavutil-dev \
@@ -31,7 +30,7 @@ jobs:
         run: meson setup /tmp/build-core -Dcapabilities=false -Dsystemd=false
       - name: Build
         run: meson compile -C /tmp/build-core
-      - name: Unit tests (gain)
+      - name: Run all core test suites
         run: meson test -C /tmp/build-core --print-errorlogs
       - name: Smoke test CLI flags
         run: |
@@ -50,7 +49,7 @@ jobs:
           ./tools/test_volumes_e2e.sh || echo "E2E volumes not runnable here (see SKIP above)"
 
   linux-overlay:
-    name: Linux overlay UI
+    name: Linux overlay UI (Wayland-only)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -61,10 +60,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
+          # Note: libx11-dev, libxrandr-dev, libxrender-dev are required only by the
+          # upstream mgl subproject's meson.build; sgsr-ui itself has zero X11 deps
+          # and runs Wayland-only.
           sudo apt-get install -y \
-            ninja-build pkg-config g++ wayland-protocols \
-            libx11-dev libxrandr-dev libxrender-dev libxcomposite-dev \
-            libxfixes-dev libxext-dev libxi-dev libxcursor-dev \
+            ninja-build pkg-config g++ wayland-protocols libwayland-dev libxkbcommon-dev \
+            libx11-dev libxrandr-dev libxrender-dev \
             libglvnd-dev libpulse-dev libdrm-dev libdbus-1-dev \
             libcap-dev libpango1.0-dev
       - name: Configure and build
@@ -78,40 +79,92 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install meson + core deps (for libsouris_gsr link)
+      - name: Install meson + core deps (Wayland-only, for libsouris_gsr link)
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             ninja-build pkg-config gcc meson \
-            libx11-dev libxcomposite-dev libxrandr-dev libxfixes-dev \
-            libxdamage-dev libpulse-dev libva-dev libdrm-dev \
+            libpulse-dev libva-dev libdrm-dev \
             libcap-dev libwayland-dev wayland-protocols \
             libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev \
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libavfilter-dev \
             libglvnd-dev linux-libc-dev
       - name: Unit tests (no engine link)
-        working-directory: sdk/rust
-        run: cargo test -p souris-gsr-sdk
+        run: cargo test --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
       - name: FFI typecheck (no linking)
-        working-directory: sdk/rust
-        run: cargo check --features ffi -p souris-gsr-sdk
+        run: cargo check --features ffi --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
       - name: FFI link + engine tests (libsouris_gsr)
         run: |
           ./tools/archive_libsouris.sh /tmp/build-sdk-core /tmp/sgsr-native
-          SOURIS_GSR_LIB_DIR=/tmp/sgsr-native cargo test --features ffi -p souris-gsr-sdk --manifest-path sdk/rust/Cargo.toml
+          SOURIS_GSR_LIB_DIR=/tmp/sgsr-native cargo test --features ffi --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
 
   windows-core:
-    name: Windows core (WGC/WASAPI base)
+    name: Windows core (WGC/DXGI/WASAPI)
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
-      - name: Install meson
-        run: pip install meson
-      - name: Configure (vcpkg toolchain provides FFmpeg + C++/WinRT)
+      - name: Install meson & ninja
+        run: pip install meson ninja
+      - name: Install vcpkg manifest dependencies (ffmpeg, cppwinrt, angle)
+        shell: pwsh
+        run: |
+          $vcpkgExe = "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
+          if (-not (Test-Path $vcpkgExe)) { $vcpkgExe = "C:\vcpkg\vcpkg.exe" }
+          & $vcpkgExe install --triplet x64-windows
+          "PKG_CONFIG_PATH=$($PWD.Path)\vcpkg_installed\x64-windows\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          echo "LIB=$($PWD.Path)\vcpkg_installed\x64-windows\lib;$env:LIB" >> $env:GITHUB_ENV
+          echo "INCLUDE=$($PWD.Path)\vcpkg_installed\x64-windows\include;$env:INCLUDE" >> $env:GITHUB_ENV
+      - name: Configure core (sgsr.exe, sgsr-cli.exe, libsouris_gsr)
         working-directory: core
         run: meson setup C:/sgsr-build --vsenv -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
-        env:
-          CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/../vcpkg/scripts/buildsystems/vcpkg.cmake
-      - name: Build
+      - name: Build core
         run: meson compile -C C:/sgsr-build
+      - name: Run Windows core test suites
+        run: meson test -C C:/sgsr-build --print-errorlogs
+
+  windows-overlay:
+    name: Windows overlay (ShadowPlay HUD)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install meson & ninja
+        run: pip install meson ninja
+      - name: Fetch mglpp + mgl headers
+        run: |
+          git clone --depth 1 https://repo.dec05eba.com/mglpp overlay/depends/mglpp
+          git clone --depth 1 https://repo.dec05eba.com/mgl overlay/depends/mglpp/depends/mgl
+      - name: Configure overlay (sgsr-ui.exe + test_overlay_win)
+        run: meson setup C:/sgsr-overlay-build overlay --vsenv
+      - name: Build sgsr-ui.exe and test_overlay_win
+        run: meson compile -C C:/sgsr-overlay-build
+      - name: Run Windows overlay tests
+        run: meson test -C C:/sgsr-overlay-build --print-errorlogs
+
+  windows-rust-sdk:
+    name: Windows Rust SDK (FFI)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install meson & ninja
+        run: pip install meson ninja
+      - name: Install vcpkg manifest dependencies
+        shell: pwsh
+        run: |
+          $vcpkgExe = "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
+          if (-not (Test-Path $vcpkgExe)) { $vcpkgExe = "C:\vcpkg\vcpkg.exe" }
+          & $vcpkgExe install --triplet x64-windows
+          echo "PKG_CONFIG_PATH=$($PWD.Path)\vcpkg_installed\x64-windows\lib\pkgconfig" >> $env:GITHUB_ENV
+          echo "LIB=$($PWD.Path)\vcpkg_installed\x64-windows\lib;$env:LIB" >> $env:GITHUB_ENV
+          echo "INCLUDE=$($PWD.Path)\vcpkg_installed\x64-windows\include;$env:INCLUDE" >> $env:GITHUB_ENV
+      - name: Build Windows libsouris_gsr
+        working-directory: core
+        run: |
+          meson setup C:/sgsr-sdk-core --vsenv -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
+          meson compile -C C:/sgsr-sdk-core souris_gsr
+      - name: Build and test souris-gsr-sdk (--features ffi)
+        shell: pwsh
+        run: |
+          $env:SOURIS_GSR_LIB_DIR = "C:/sgsr-sdk-core"
+          cargo test --features ffi --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml

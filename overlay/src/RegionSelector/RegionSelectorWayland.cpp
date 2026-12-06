@@ -913,16 +913,10 @@ namespace gsr {
         return r;
     }
 
-    Region RegionSelectorWayland::get_region_selection(Display *x11_dpy, struct wl_display *wayland_dpy) const {
-        (void)x11_dpy;
+    Region RegionSelectorWayland::get_region_selection(struct wl_display *wayland_dpy) const {
         (void)wayland_dpy;
         assert(impl->s.selection_type == SelectionType::REGION);
         return impl->s.region;
-    }
-
-    Window RegionSelectorWayland::get_window_selection() const {
-        assert(impl->s.selection_type == SelectionType::WINDOW);
-        return None;
     }
 
     RegionSelector::SelectionType RegionSelectorWayland::get_selection_type() const {

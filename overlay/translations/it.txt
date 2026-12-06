@@ -1,0 +1,512 @@
+# GPU Screen Recorder UI - Italian translation
+
+Press %s to open the GPU Screen Recorder UI=Premi %s per aprire l'interfaccia di GPU Screen Recorder
+
+# General UI
+Record=Registra
+Instant Replay=Replay istantaneo
+Livestream=Diretta
+Settings=Impostazioni
+
+# Status messages
+Off=Off
+On=On
+Not recording=Non stai registrando
+Recording=Registrazione in corso
+Not streaming=Non in diretta
+Streaming=In diretta
+Paused=In pausa
+
+# Button labels
+Start=Avvia
+Stop=Ferma
+Stop and save=Ferma e salva
+Pause=Pausa
+Unpause=Riprendi
+Save=Salva
+Save 1 min=Salva 1 min
+Save 10 min=Salva 10 min
+Turn on=Attiva
+Turn off=Disattiva
+
+# Notifications - Recording
+Recording has been paused=Registrazione in pausa
+Recording has been unpaused=Registrazione ripresa
+Started recording %s=Avviata registrazione di %s
+Saved a %s recording of %s to "%s"=Salvata registrazione di %s di %s in "%s"
+Saved a %s recording of %s=Salvata registrazione di %s di %s
+Failed to start/save recording=Impossibile avviare/salvare la registrazione
+Recording settings have been modified. You may need to restart recording to apply the changes.=Le impostazioni di registrazione sono state modificate. Potrebbe essere necessario riavviare la registrazione per applicare le modifiche.
+
+# Notifications - Replay
+Replay stopped=Replay fermato
+Started replaying %s=Avviato replay di %s
+Saving replay, this might take some time=Salvataggio replay in corso, potrebbe richiedere del tempo
+Saved a %s replay of %s to "%s"=Salvato replay di %s di %s in "%s"
+Saved a %s replay of %s=Salvato replay di %s di %s
+Replay stopped because of an error=Replay interrotto a causa di un errore
+Replay settings have been modified. You may need to restart replay to apply the changes.=Le impostazioni del replay sono state modificate. Potrebbe essere necessario riavviare il replay per applicare le modifiche.
+Failed to save replay, make sure the replay save directory is mounted and writable=Impossibile salvare il replay, assicurati che la cartella di salvataggio sia montata e scrivibile
+
+# Notifications - Streaming
+Streaming has stopped=Diretta interrotta
+Started streaming %s=Avviata diretta di %s
+Streaming stopped because of an error=Diretta interrotta a causa di un errore
+Streaming settings have been modified. You may need to restart streaming to apply the changes.=Le impostazioni di diretta sono state modificate. Potrebbe essere necessario riavviare la diretta per applicare le modifiche.
+
+# Notifications - Screenshot
+Saved a screenshot of %s to "%s"=Salvato screenshot di %s in %s
+Saved a screenshot of %s=Salvato screenshot di %s
+Failed to take a screenshot=Impossibile acquisire screenshot
+
+# Notifications - Portal
+Portal selection reset. The portal will ask what you want to record the next time you use it.=Selezione portale reimpostata. Il portale ti chiederà cosa desideri registrare al prossimo utilizzo.
+
+# Error messages
+Another instance of GPU Screen Recorder UI is already running. Press %s to open the UI.=Un'altra istanza di GPU Screen Recorder UI è già in esecuzione. Premi %s per aprire l'interfaccia.
+GPU Screen Recorder is already running in another process. Please close it before using GPU Screen Recorder UI.=GPU Screen Recorder è già in esecuzione in un altro processo. Chiudilo prima di utilizzare GPU Screen Recorder UI.
+Failed to start replay, capture target "%s" is invalid. Please change capture target in settings=Impossibile avviare il replay, l'obiettivo di acquisizione "%s" non è valido. Modifica l'obiettivo di acquisizione nelle impostazioni
+Failed to start recording, capture target "%s" is invalid. Please change capture target in settings=Impossibile avviare la registrazione, l'obiettivo di acquisizione "%s" non è valido. Modifica l'obiettivo di acquisizione nelle impostazioni
+Failed to start streaming, capture target "%s" is invalid. Please change capture target in settings=Impossibile avviare la diretta, l'obiettivo di acquisizione "%s" non è valido. Modifica l'obiettivo di acquisizione nelle impostazioni
+Failed to take a screenshot, capture target "%s" is invalid. Please change capture target in settings=Impossibile acquisire lo screenshot, l'obiettivo di acquisizione "%s" non è valido. Modifica l'obiettivo di acquisizione nelle impostazioni
+Failed to start streaming, WHIP streaming requires GPU Screen Recorder built with FFmpeg 8.0 or later=Impossibile avviare la diretta, la stream WHIP richiede GPU Screen Recorder compilato con FFmpeg 8.0 o successivo
+Failed to start streaming, the WHIP stream URL is empty. Please set a stream URL in settings=Impossibile avviare la diretta, l'URL della stream WHIP è vuoto. Imposta un URL della stream nelle impostazioni
+Failed to start streaming, the WHIP stream URL should start with http:// or https://=Impossibile avviare la diretta, l'URL della stream WHIP deve iniziare con http:// o https://
+
+Unable to start recording when replay is turned on. Turn off replay before starting recording.=Impossibile avviare la registrazione mentre il replay è attivo. Disattiva il replay prima di avviare la registrazione.
+Unable to start streaming when replay is turned on. Turn off replay before starting streaming.=Impossibile avviare la diretta mentre il replay è attivo. Disattiva il replay prima di avviare la diretta.
+Unable to start streaming when recording. Stop recording before starting streaming.=Impossibile avviare la diretta durante una registrazione. Ferma la registrazione prima di avviare la diretta.
+Unable to start recording when streaming. Stop streaming before starting recording.=Impossibile avviare la registrazione durante la diretta. Ferma la diretta prima di avviare la registrazione.
+Unable to start replay when recording. Stop recording before starting replay.=Impossibile avviare il replay durante una registrazione. Ferma la registrazione prima di avviare il replay.
+Unable to start replay when streaming. Stop streaming before starting replay.=Impossibile avviare il replay durante la diretta. Ferma la diretta prima di avviare il replay.
+
+Started recording in the replay session=Registrazione avviata nella sessione di replay
+Started recording in the streaming session=Registrazione avviata nella sessione di diretta
+
+Failed to start region capture=Impossibile avviare l'acquisizione dell'area
+Failed to start window capture=Impossibile avviare l'acquisizione della finestra
+No window selected=Nessuna finestra selezionata
+
+Streaming stopped because of an error. Verify if settings are correct=Diretta interrotta a causa di un errore. Verifica che le impostazioni siano corrette
+%s. Verify if settings are correct=%s. Verifica che le impostazioni siano corrette
+
+# GPU Screen Recorder errors
+Desktop portal capture failed. Either you canceled the desktop portal or your Wayland compositor doesn't support desktop portal capture or it's incorrectly setup on your system.=Acquisizione tramite portale desktop non riuscita. Hai annullato il portale desktop, oppure il tuo compositore Wayland non supporta l'acquisizione tramite portale desktop o non è configurato correttamente sul sistema.
+Monitor capture failed. The monitor you are trying to capture is invalid. Please validate your capture settings.=Acquisizione dello schermo non riuscita. Lo schermo che stai cercando di acquisire non è valido. Controlla le impostazioni di acquisizione.
+Capture failed. Neither H264, HEVC nor AV1 video codecs are supported on your system or you are trying to capture at a resolution higher than your system supports for each video codec.=Acquisizione non riuscita. I codec video H264, HEVC e AV1 non sono supportati dal sistema, oppure stai cercando di acquisire a una risoluzione superiore a quella supportata dal sistema per ciascun codec video.
+Capture failed. Your system doesn't support the resolution you are trying to record at with the video codec you have chosen. Change capture resolution or video codec and try again. Note: AV1 supports the highest resolution, then HEVC and then H264.=Acquisizione non riuscita. Il sistema non supporta la risoluzione di registrazione scelta con il codec video selezionato. Cambia la risoluzione di acquisizione o il codec video e riprova. Nota: AV1 supporta la risoluzione più alta, seguito da HEVC e infine H264.
+Capture failed. Your system doesn't support the video codec you have chosen. Change video codec and try again.=Acquisizione non riuscita. Il sistema non supporta il codec video selezionato. Cambia il codec video e riprova.
+Stopped capture because the user canceled the desktop portal=Acquisizione interrotta perché l'utente ha annullato il portale desktop
+Failed to take a screenshot. Verify if settings are correct=Impossibile acquisire lo screenshot. Verifica che le impostazioni siano corrette
+
+# Launch errors
+Failed to launch gpu-screen-recorder to start replay=Impossibile avviare gpu-screen-recorder per iniziare il replay
+Failed to launch gpu-screen-recorder to start recording=Impossibile avviare gpu-screen-recorder per iniziare la registrazione
+Failed to launch gpu-screen-recorder to start streaming=Impossibile avviare gpu-screen-recorder per iniziare la diretta
+Failed to launch gpu-screen-recorder to take a screenshot=Impossibile avviare gpu-screen-recorder per acquisire uno screenshot
+
+# System startup notifications
+Failed to add GPU Screen Recorder to system startup=Impossibile aggiungere GPU Screen Recorder all'avvio del sistema
+Failed to remove GPU Screen Recorder from system startup=Impossibile rimuovere GPU Screen Recorder dall'avvio del sistema
+To enable autorun: install and configure 'dex' (recommended), or manually add '%s' to your desktop autostart entries.=Per abilitare l'avvio automatico: installa e configura 'dex' (consigliato), oppure aggiungi manualmente '%s' alle voci di avvio automatico del tuo ambiente desktop.
+GPU Screen Recorder UI startup has been switched from systemd service to XDG autostart.=L'avvio di GPU Screen Recorder UI è stato convertito da servizio systemd ad avvio automatico XDG.
+GPU Screen Recorder UI autostart via systemd is deprecated. To migrate: install and configure 'dex' (recommended), or manually add '%s' to your desktop autostart entries.=L'avvio automatico di GPU Screen Recorder UI tramite systemd è deprecato. Per migrare: installa e configura 'dex' (consigliato), oppure aggiungi manualmente '%s' alle voci di avvio automatico del tuo ambiente desktop.
+
+# Wayland warning
+Wayland doesn't support GPU Screen Recorder UI properly, things may not work as expected. Use X11 if you experience issues.=Wayland non supporta correttamente la UI di GPU Screen Recorder, alcune funzioni potrebbero non comportarsi come previsto. Usa X11 se riscontri problemi.
+
+# CPU encoding warning
+Only CPU encoding is available on your system. Either your system doesn't support GPU encoding or you haven't installed the proper video encoding drivers. If you're using the flatpak version of this software on NVIDIA then try running "flatpak update" and then reboot your computer.=Sul tuo sistema è disponibile solo la codifica tramite CPU. Il tuo sistema non supporta la codifica tramite GPU oppure non hai installato i driver di codifica video appropriati. Se stai usando la versione flatpak di questo software con NVIDIA, prova a eseguire "flatpak update" e poi riavvia il computer.
+
+# Hotkey conflicts
+Some keyboard remapping software conflicts with GPU Screen Recorder on your system.\nKeyboards have been ungrabbed, applications will now receive the hotkeys you press.=Alcuni software di rimappatura della tastiera vanno in conflitto con GPU Screen Recorder sul tuo sistema.\nL'acquisizione esclusiva delle tastiere è stata disattivata; le applicazioni ora riceveranno le scorciatoie che premi.
+
+# Capture targets
+this monitor=questo schermo
+window=finestra
+window "%s"=finestra "%s"
+window %s=finestra %s
+focused=in primo piano
+region=area
+portal=portale
+
+# Time durations (used in recording/replay saved notifications, remember to use %d for numbers)
+# if you have complex plural forms in your language, please use the following format:
+# %d second_one=
+# %d second_few=
+# %d second_many=
+# %d minute_one=
+# %d minute_few=
+# %d minute_many=
+# %d hour_one=
+# %d hour_few=
+# %d hour_many=
+# if your language has simple plural forms, you can just use:
+%d second=%d secondo
+%d minute=%d minuto
+%d hour=%d ora
+%d seconds=%d secondi
+%d minutes=%d minuti
+%d hours=%d ore
+
+
+# Global Settings Page UI elements
+Accent color=Colore d'accento
+Use rounded corners=Usa angoli arrotondati
+Red=Rosso
+Green=Verde
+Blue=Blu
+
+Start program on system startup?=Avviare il programma all'avvio del sistema?
+Yes=Sì
+No=No
+
+Enable keyboard hotkeys?=Abilitare scorciatoie da tastiera?
+Yes, but only grab virtual devices (supports some input remapping software)=Sì, ma acquisisci solo dispositivi virtuali (supporta alcuni software di rimappatura input)
+Yes, but don't grab devices (supports all input remapping software)=Sì, ma non acquisire i dispositivi (supporta tutti i software di rimappatura input)
+
+Show/hide UI:=Mostra/nascondi interfaccia:
+Turn replay on/off:=Attiva/disattiva replay:
+Save replay:=Salva replay:
+Save 1 minute replay:=Salva replay di 1 minuto:
+Save 10 minute replay:=Salva replay di 10 minuti:
+Start/stop recording:=Avvia/ferma registrazione:
+Pause/unpause recording:=Metti in pausa/riprendi registrazione:
+Start/stop recording a region:=Avvia/ferma registrazione di un'area:
+Start/stop streaming:=Avvia/ferma diretta:
+Take a screenshot:=Acquisisci uno screenshot:
+Take a screenshot of a region:=Acquisisci uno screenshot di un'area:
+Start/stop recording with desktop portal:=Avvia/ferma registrazione con portale desktop:
+Take a screenshot with desktop portal:=Acquisisci uno screenshot con portale desktop:
+Start/stop recording a window:=Avvia/ferma registrazione di una finestra:
+Take a screenshot of a window:=Acquisisci uno screenshot di una finestra:
+Press ESC to go back to the previous page/close the UI.=Premi ESC per tornare alla pagina precedente o chiudere l'interfaccia.
+
+Clear hotkeys=Cancella scorciatoie
+Reset hotkeys to default=Ripristina scorciatoie predefinite
+
+Enable controller hotkeys?=Abilitare scorciatoie da controller?
+Controller button icons=Icone dei pulsanti del controller
+Generic=Generico
+Press=Premi
+Hold=Tenere premuto
+
+Notification speed:=Velocità notifiche:
+Slow=Lenta
+Normal=Normale
+Fast=Veloce
+
+Language:=Lingua:
+System language=Lingua di sistema
+Exclude personal metadata from the video (such as audio track title)=Escludi i metadati personali dal video (come il titolo della traccia audio)
+
+Exit program=Esci dal programma
+Go back to the old UI=Torna alla vecchia interfaccia
+
+# Subsection headers
+Global=Globali
+Back=Indietro
+
+Other settings=Altre impostazioni
+Appearance=Aspetto
+Startup=Avvio
+Keyboard hotkeys=Scorciatoie da tastiera
+Controller hotkeys=Scorciatoie da controller
+Application info=Informazioni sull'applicazione
+
+# Version info strings
+GSR version: %s=Versione GSR: %s
+GSR-UI version: %s=Versione GSR-UI: %s
+Flatpak version: %s=Versione Flatpak: %s
+GPU vendor: %s=Produttore GPU: %s
+
+# Hotkey configuration dialog
+Press a key combination to use for the hotkey: "%s"=Premi una combinazione di tasti da usare per la scorciatoia: "%s"
+Alpha-numerical keys can't be used alone in hotkeys, they have to be used one or more of these keys: Alt, Ctrl, Shift and Super.\nPress Esc or click to cancel or Backspace to remove the hotkey.=I tasti alfanumerici non possono essere usati da soli nelle scorciatoie, devono essere combinati con uno o più di questi tasti: Alt, Ctrl, Maiusc e Super.\nPremi Esc o fai clic per annullare oppure premi Backspace per rimuovere la scorciatoia.
+Press a controller button combination to use for the hotkey: "%s"=Premi una combinazione di pulsanti del controller da usare per la scorciatoia: "%s"
+Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey.=Usa un pulsante o due pulsanti premuti insieme. Solo i pulsanti home, select, share e view possono essere usati da soli.\nPremi Esc o fai clic per annullare oppure premi Backspace per rimuovere la scorciatoia.
+This button can't be used alone, press it together with another button.=Questo pulsante non può essere usato da solo, premilo insieme a un altro pulsante.
+Failed to read controller input=Impossibile leggere l'input del controller
+
+# Hotkey action names (without colons - these appear in the dialog)
+Show/hide UI=Mostra/nascondi interfaccia
+Turn replay on/off=Attiva/disattiva replay
+Save replay=Salva replay
+Save 1 minute replay=Salva replay di 1 minuto
+Save 10 minute replay=Salva replay di 10 minuti
+Start/stop recording=Avvia/ferma registrazione
+Pause/unpause recording=Metti in pausa/riprendi registrazione
+Start/stop recording a region=Avvia/ferma registrazione di un'area
+Start/stop recording a window=Avvia/ferma registrazione di una finestra
+Start/stop recording with desktop portal=Avvia/ferma registrazione con portale desktop
+Start/stop streaming=Avvia/ferma diretta
+Take a screenshot=Acquisisci uno screenshot
+Take a screenshot of a region=Acquisisci uno screenshot di un'area
+Take a screenshot of a window=Acquisisci uno screenshot di una finestra
+Take a screenshot with desktop portal=Acquisisci uno screenshot con portale desktop
+
+# Error message for duplicate hotkey
+The hotkey %s is already used for something else=La scorciatoia %s è già utilizzata per un'altra azione
+The hotkey conflicts with the hotkey for "%s"=La scorciatoia è in conflitto con la scorciatoia per "%s"
+
+
+# Screenshot settings page
+Screenshot=Screenshot
+Capture=Acquisizione
+Image=Immagine
+File info=Informazioni file
+General=Generali
+Screenshot indicator=Indicatore screenshot
+File=File
+
+Back=Indietro
+Save=Salva
+Cancel=Annulla
+
+Capture source:=Sorgente di acquisizione:
+Window=Finestra
+Region=Area
+Desktop portal=Portale desktop
+Monitor %s (%dx%d)=Schermo %s (%dx%d)
+Screen=Schermo
+
+Image resolution limit:=Limite risoluzione immagine:
+Change image resolution=Cambia risoluzione immagine
+Reset selection=Reimposta selezione
+
+Image quality:=Qualità immagine:
+Medium=Media
+High=Alta
+Very high (Recommended)=Molto alta (Consigliato)
+Ultra=Ultra
+
+Record cursor=Registra il cursore
+
+Directory to save screenshots:=Cartella di salvataggio degli screenshot:
+Image format:=Formato immagine:
+
+Organize screenshots into folders:=Organizza screenshot nelle cartelle:
+Name the screenshot file after the captured application:=Nomina il file dello screenshot in base all'applicazione catturata:
+Yes, but only for screenshots of games=Sì, ma solo per gli screenshot dei giochi
+
+Save screenshot to clipboard=Salva screenshot negli appunti
+Save screenshot to clipboard (Not supported properly by Wayland)=Salva screenshot negli appunti (Non supportato correttamente da Wayland)
+Save screenshot to disk=Salva screenshot su disco
+
+Show screenshot notifications=Mostra notifiche per gli screenshot
+Blink scroll lock led when taking a screenshot=Fai lampeggiare il LED Bloc Scorr quando acquisisci uno screenshot
+
+Command to open the screenshot with:=Comando con cui aprire lo screenshot:
+
+
+# Settings Page UI elements - дополнения
+
+# View modes
+Simple view=Vista semplice
+Advanced view=Vista avanzata
+
+# Capture settings
+Follow focused window=Segui la finestra in primo piano
+Focused monitor=Schermo in primo piano
+
+Area size:=Dimensione area:
+Video resolution limit:=Limite risoluzione video:
+Change video resolution=Cambia risoluzione video
+
+# Webcam settings
+Webcam=Webcam
+Webcam source:=Sorgente webcam:
+None=Nessuna
+Video format:=Formato video:
+Auto (recommended)=Auto (consigliato)
+YUYV (Fastest)=YUYV (Più veloce)
+Motion-JPEG (Slower)=Motion-JPEG (Più lento)
+Video setup:=Configurazione video:
+* Right click in the bottom right corner to resize the webcam=* Fai click con tasto destro in basso a destra per ridimensionare la webcam
+Flip camera horizontally=Capovolgi webcam orizzontalmente
+
+# Audio settings
+Audio=Audio
+Audio codec:=Codec audio:
+Opus (Recommended)=Opus (Consigliato)
+AAC=AAC
+
+Directory to save videos:=Cartella di salvataggio dei video:
+Output device:=Dispositivo di uscita:
+Input device: =Dispositivo di ingresso: 
+# yes, these spaces are intentional
+Application:     =Applicazione:     
+Custom...=Personalizzato...
+
+Organize videos into folders:=Organizza video nelle cartelle:
+Name the video file after the captured application:=Nomina il file video in base all'applicazione catturata:
+Command to run on the saved video:=Comando da eseguire sul video salvato:
+Yes, but only for videos of games=Sì, ma solo per video di giochi
+
+Add audio track=Aggiungi traccia audio
+Add input device=Aggiungi dispositivo di ingresso
+Add output device=Aggiungi dispositivo di uscita
+Add application audio=Aggiungi audio applicazione
+Record audio from all applications except the selected ones=Registra l'audio di tutte le applicazioni tranne quelle selezionate
+Recording output devices and application audio may record all output audio, which is likely not what you want to do. Remove the output devices.=La registrazione contemporanea dei dispositivi di uscita e dell'audio delle applicazioni potrebbe registrare tutto l'audio in uscita, il che probabilmente non è ciò che desideri. Rimuovi i dispositivi di uscita.
+
+Video=Video
+
+# Video codec settings
+Video codec:=Codec video:
+H264=H264
+HEVC=HEVC
+HEVC (10 bit, reduces banding)=HEVC (10 bit, riduce il banding)
+HEVC (HDR)=HEVC (HDR)
+AV1=AV1
+AV1 (10 bit, reduces banding)=AV1 (10 bit, riduce il banding)
+AV1 (HDR)=AV1 (HDR)
+VP8=VP8
+VP9=VP9
+H264 Software Encoder (Slow, not recommended)=Encoder software H264 (Lento, sconsigliato)
+
+# Video quality and bitrate
+Video quality:=Qualità video:
+Very high=Molto alta
+Video bitrate (Kbps):=Bitrate video (Kbps):
+Constant bitrate=Bitrate costante
+Constant bitrate (Recommended)=Bitrate costante (Consigliato)
+
+# Frame rate settings
+Frame rate:=Frame rate:
+Frame rate mode:=Modalità frame rate:
+Auto (Recommended)=Auto (Consigliato)
+Constant=Costante
+Variable=Variabile
+Sync to content=Sincronizza con il contenuto
+Sync to content (Only X11 or desktop portal capture)=Sincronizza con il contenuto (Solo X11 o acquisizione con portale desktop)
+
+# Color range
+Color range:=Gamma colori:
+Compress colors?=Comprimere i colori?
+Limited=Limitata
+Full=Completa
+
+# Container format
+Container:=Contenitore:
+
+# Recording settings
+Record in low-power mode=Registra in modalità a basso consumo
+Record cursor=Registra il cursore
+
+Do not force the GPU to go into high performance mode when recording.\nMay affect recording performance, especially when playing a video at the same time.\nIf enabled then it's recommended to use sync to content frame rate mode to reduce power usage when idle.=Non forzare la GPU in modalità ad alte prestazioni durante la registrazione.\nPuò influire sulle prestazioni di registrazione, specialmente durante la riproduzione simultanea di un video.\nSe abilitato, si consiglia di usare la modalità frame rate "Sincronizza con il contenuto" per ridurre il consumo energetico in inattività.
+Use vulkan video encoding instead of VAAPI/NVENC.\nEnabling this may result in better game performance while recording, especially on NVIDIA.\nNote that this option is experimental. There may be GPU driver issues that causes issues when this is enabled.=Usa la codifica video Vulkan invece di VAAPI/NVENC.\nL'attivazione può migliorare le prestazioni di gioco durante la registrazione, specialmente su GPU NVIDIA.\nNota che questa opzione è sperimentale. Potrebbero verificarsi problemi con i driver della GPU quando è attiva.
+Enable vulkan video encoding (experimental)=Abilita codifica video Vulkan (sperimentale)
+
+Show replay notifications=Mostra notifiche di replay
+Show recording notifications=Mostra notifiche di registrazione
+Show streaming notifications=Mostra notifiche della diretta
+Show replay status with scroll lock LED=Mostra stato del replay con il LED Bloc Scorr
+Show recording status with scroll lock LED=Mostra stato della registrazione con il LED Bloc Scorr
+Show streaming status with scroll lock LED=Mostra stato della diretta con il LED Bloc Scorr
+Recording indicator=Indicatore registrazione
+
+Simple=Semplice
+Audio track #%d=Traccia audio #%d
+Track title:=Titolo traccia:
+Output device=Dispositivo di uscita
+Input device:   =Dispositivo di ingresso:   
+Estimated video file size per minute (excluding audio): %s=Dimensione stimata del file video al minuto (escluso l'audio): %s
+
+# Replay settings
+Directory to save replays:=Cartella di salvataggio dei replay:
+Replay indicator=Indicatore replay
+Turn on replay when starting a game=Attiva il replay all'avvio di un gioco
+Autostart=Avvio automatico
+in RAM=nella RAM
+on disk=su disco
+Replay duration in seconds:=Durata del replay in secondi:
+Where should temporary replay data be stored?=Dove devono essere archiviati i dati temporanei del replay?
+RAM=RAM
+Disk (Not recommended on SSDs)=Disco (Sconsigliato su SSD)
+Turn on replay when this program starts=Attiva il replay all'avvio di questo programma
+Only turn on replay if a power supply is connected=Attiva il replay solo se collegato all'alimentazione
+Don't turn on replay automatically=Non attivare il replay automaticamente
+Restart replay on save=Riavvia il replay al salvataggio
+Estimated video max file size %s: %s.\nChange video bitrate or replay duration to change file size.=Dimensione massima stimata del file video %s: %s.\nModifica il bitrate video o la durata del replay per variare la dimensione del file.
+
+# Streaming settings
+Stream service:=Servizio streaming:
+Twitch=Twitch
+YouTube=YouTube
+Kick=Kick
+Rumble=Rumble
+WHIP=WHIP
+Custom=Personalizzato
+Stream URL:=URL Stream:
+Stream key:=Codice streaming:
+Bearer token (optional):=Token Bearer (opzionale):
+Streaming info=Informazioni diretta
+Streaming indicator=Indicatore diretta
+
+# System tray
+Show the UI=Mostra UI
+Quit=Esci
+Show system tray icon=Mostra l'icona nell'area di notifica
+
+# Video editor
+No videos have been recorded yet=Nessun video è stato ancora registrato
+Video editor=Editor video
+Failed to play the video=Impossibile riprodurre il video
+Insert section=Inserisci sezione
+Set start=Imposta inizio
+Set end=Imposta fine
+Remove section=Rimuovi sezione
+Remove all sections=Rimuovi tutte le sezioni
+Only play sections=Riproduci solo le sezioni
+Audio tracks=Tracce audio
+Merge audio tracks=Unisci tracce audio
+Precise cutting (slightly slower)=Taglio preciso (leggermente più lento)
+Target file size (MiB)=Dimensione file di destinazione (MiB)
+Resolution=Risoluzione
+(software)=(software)
+Source file size: %s=Dimensione file originale: %s
+Render=Renderizza
+Open folder=Apri cartella
+Failed to open the folder=Impossibile aprire la cartella
+Render jobs=Rendering in corso
+Cancel all=Annulla tutto
+No active render jobs=Nessun rendering in corso
+Source video: %s=Video originale: %s
+Duration: %s=Durata: %s
+Video: fast cutting=Video: taglio veloce
+Video: precise cutting=Video: taglio preciso
+Video: re-encoding=Video: ricodifica
+%sMiB=%sMiB
+Audio tracks: %d=Tracce audio: %d
+Audio tracks: %d (merged)=Tracce audio: %d (unite)
+File size: %s=Dimensione del file: %s
+Delete video=Elimina video
+Delete=Elimina
+Are you sure you want to delete this video? This can't be undone.=Sei sicuro di voler eliminare questo video? L'operazione non può essere annullata.
+Failed to delete the video=Impossibile eliminare il video
+Re-encode=Ricodifica
+Enable re-encoding=Abilita ricodifica
+Source=Originale
+Tonemap to SDR=Tone mapping in SDR
+Compress colors (Y'UV 4:2:0)=Comprimi colori (Y'UV 4:2:0)
+Preset:=Preimpostazione:
+Device to process the video with:=Dispositivo con cui elaborare il video:
+Auto=Auto
+CPU=CPU
+4chan (no audio)=4chan (senza audio)
+Save in the same directory as the video=Salva nella stessa cartella del video
+Rendering the edited video, this might take some time=Rendering del video modificato in corso, potrebbe richiedere del tempo
+Finished rendering the edited video=Rendering del video modificato completato
+Failed to render the edited video=Impossibile eseguire il rendering del video modificato
+All=Tutti
+Games=Giochi
+Other=Altri
+%d video=%d video
+%d videos=%d video
+No videos of games have been recorded yet=Nessun video di giochi è stato ancora registrato
+No videos outside of games have been recorded yet=Nessun video al di fuori dei giochi è stato ancora registrato
+See hotkeys:=Vedi le scorciatoie:
+Space: Pause or resume the video\nF: Toggle fullscreen\nEscape: Exit fullscreen\n.: Pause and step one frame forward\n,: Pause and step one frame backward\nRight arrow: Seek 5 seconds forward\nLeft arrow: Seek 5 seconds backward\nInsert: Insert a section at the current position, splitting the section the position is in\nHome: Set the start of a section at the current position\nEnd: Set the end of a section at the current position\nDelete: Remove the section at the current position\nRight click and drag in the playback bar: Create a section\nLeft click and drag the edge of a section: Move it=Spazio: Metti in pausa o riprendi il video\nF: Attiva/disattiva lo schermo intero\nEsc: Esci dallo schermo intero\n.: Metti in pausa e avanza di un fotogramma\n,: Metti in pausa e torna indietro di un fotogramma\nFreccia destra: Avanza di 5 secondi\nFreccia sinistra: Torna indietro di 5 secondi\nIns: Inserisci una sezione nella posizione attuale, dividendo la sezione in cui si trova la posizione\nHome: Imposta l'inizio di una sezione nella posizione attuale\nFine: Imposta la fine di una sezione nella posizione attuale\nCanc: Rimuovi la sezione nella posizione attuale\nClic destro e trascina nella barra di riproduzione: Crea una sezione\nClic sinistro e trascina il bordo di una sezione: Spostalo
+Estimated size of the sections: %s=Dimensione stimata delle sezioni: %s
+Combined length of the sections: %s=Durata complessiva delle sezioni: %s

@@ -4,6 +4,7 @@
 #include <string_view>
 #include <map>
 #include <string>
+#include <stdint.h>
 
 namespace gsr {
     struct KeyValue {
@@ -18,9 +19,13 @@ namespace gsr {
     bool starts_with(std::string_view str, std::string_view substr);
     bool ends_with(std::string_view str, const char *substr);
     std::string strip(const std::string &str);
+    std::string truncate_utf8(const std::string &str, size_t max_characters);
 
     std::string get_home_dir();
     std::string get_config_dir();
+    std::string get_state_dir();
+    std::string get_cache_dir();
+    void remove_portal_restore_token();
 
     // Whoever designed xdg-user-dirs is retarded. Why are some XDG variables environment variables
     // while others are in this pseudo shell config file ~/.config/user-dirs.dirs
@@ -33,10 +38,21 @@ namespace gsr {
     int create_directory_recursive(char *path);
     bool file_get_content(const char *filepath, std::string &file_content);
     bool file_overwrite(const char *filepath, const std::string &data);
+    int64_t get_regular_file_size(const char *filepath);
 
     // Returns the path to the parent directory (ignoring trailing /)
     // of "." if there is no parent directory and the directory path is relative
     std::string get_parent_directory(std::string_view directory);
+    std::string filepath_get_filename(const char *filepath);
+    std::string filepath_get_directory(const char *filepath);
+    std::string filepath_get_file_extension(std::string_view filepath);
+    std::string get_date_str(bool with_spaces);
+    std::string format_duration(double duration_seconds);
+    std::string format_minutes_seconds(double duration_seconds);
+    std::string format_decimal_number(double value, int max_decimals);
+    double bytes_to_mebibytes(double bytes);
+    std::string format_mebibytes(double mebibytes, int max_decimals);
+    bool open_directory_in_file_manager(const std::string &directory);
 
     // XDG Autostart helpers — toggle ~/.config/autostart/sgsr-ui.desktop
     bool is_xdg_autostart_enabled();
@@ -48,10 +64,8 @@ namespace gsr {
     bool wait_until_systemd_user_service_available();
     bool is_systemd_service_enabled(const char *service_name);
     bool disable_systemd_service(const char *service_name);
+    void remove_flatpak_systemd_service_file(const char *service_name);
 
-    // True when the current session is a Wayland session running on a compositor
-    // we use the wlr-layer-shell native overlay path on (Hyprland, niri, sway, river).
-    // Decided purely from environment variables so it can be called before any X11
-    // or Wayland connection has been opened.
+    // True when the current session is a Wayland session (unconditionally true on Linux Wayland).
     bool is_wayland_layer_shell_overlay_session();
 }

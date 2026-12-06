@@ -8,14 +8,17 @@ use crate::models::{
     StartRecordingOptions, WindowItem,
 };
 use souris_gsr_sdk::{
-    list_audio_devices as sdk_list_audio_devices,
-    list_video_sources as sdk_list_video_sources,
+    ffi::RawChannelLevels,
+    list_audio_devices_detailed as sdk_list_audio_devices,
+    list_video_sources_detailed as sdk_list_video_sources,
     list_windows as sdk_list_windows,
-    Codec, Recorder, Source,
+    query_info as sdk_query_info,
+    BitrateMode, Codec, Engine, FramerateMode, PixelFormat, Recorder, Source, Tune,
+    VideoSourceInfo,
 };
 
 pub struct PluginStateInner {
-    pub recorder: Option<Recorder>,
+    pub recorder: Option<Engine>,
     pub is_recording: bool,
     pub is_replay: bool,
     pub mic_volume: u8,
@@ -52,39 +55,28 @@ pub fn list_windows() -> Result<Vec<WindowItem>, String> {
         .collect())
 }
 
+fn map_monitor_item(s: VideoSourceInfo) -> MonitorItem {
+    let kind = if s.id == "portal" { "portal" } else { "monitor" };
+    let title = if s.title.is_empty() {
+        format!("Monitor ({})", s.id)
+    } else {
+        s.title
+    };
+    MonitorItem {
+        id: s.id,
+        title,
+        kind: kind.into(),
+        width: s.width,
+        height: s.height,
+        x: s.x,
+        y: s.y,
+    }
+}
+
 #[command]
 pub fn list_monitors() -> Result<Vec<MonitorItem>, String> {
     let raw = sdk_list_video_sources();
-    Ok(raw
-        .into_iter()
-        .map(|s| match s {
-            Source::Monitor { id } => MonitorItem {
-                id: id.clone(),
-                title: format!("Monitor ({id})"),
-                kind: "monitor".into(),
-            },
-            Source::Window { id, title } => MonitorItem {
-                id,
-                title: title.unwrap_or_else(|| "Window".into()),
-                kind: "window".into(),
-            },
-            Source::Portal => MonitorItem {
-                id: "portal".into(),
-                title: "Pantalla / Ventana (Portal Wayland)".into(),
-                kind: "portal".into(),
-            },
-            Source::Region { x, y, w, h } => MonitorItem {
-                id: format!("{x},{y},{w},{h}"),
-                title: format!("Región ({w}x{h})"),
-                kind: "region".into(),
-            },
-            Source::Focused => MonitorItem {
-                id: "focused".into(),
-                title: "Ventana con foco".into(),
-                kind: "focused".into(),
-            },
-        })
-        .collect())
+    Ok(raw.into_iter().map(map_monitor_item).collect())
 }
 
 #[command]
@@ -92,8 +84,80 @@ pub fn list_audio_devices() -> Result<Vec<AudioDeviceItem>, String> {
     let raw = sdk_list_audio_devices();
     Ok(raw
         .into_iter()
-        .map(|(name, description)| AudioDeviceItem { name, description })
+        .map(|d| AudioDeviceItem {
+            name: d.name,
+            description: d.description,
+            is_input: d.is_input,
+        })
         .collect())
+}
+
+fn map_source(opts: &StartRecordingOptions) -> Source {
+    match opts.source_type.as_str() {
+        "window" => {
+            let id = opts.source_id.clone().unwrap_or_else(|| "portal".into());
+            if id == "portal" {
+                Source::portal()
+            } else {
+                Source::window(id)
+            }
+        }
+        "portal" => Source::portal(),
+        "region" => Source::region(
+            opts.region_x.unwrap_or(0),
+            opts.region_y.unwrap_or(0),
+            opts.region_width.unwrap_or(1280),
+            opts.region_height.unwrap_or(720),
+        ),
+        "focused" => Source::focused(),
+        _ => {
+            let id = opts.source_id.clone().unwrap_or_else(|| "screen".into());
+            Source::monitor(id)
+        }
+    }
+}
+
+fn map_codec(codec: Option<&str>) -> Codec {
+    match codec {
+        Some("h264") => Codec::H264,
+        Some("hevc") | Some("h265") => Codec::Hevc,
+        Some("av1") => Codec::Av1,
+        _ => Codec::Auto,
+    }
+}
+
+fn map_bitrate_mode(bm: &str) -> BitrateMode {
+    match bm {
+        "cbr" => BitrateMode::Cbr,
+        "vbr" => BitrateMode::Vbr,
+        "qp" => BitrateMode::Qp,
+        _ => BitrateMode::Auto,
+    }
+}
+
+fn map_framerate_mode(fm: &str) -> FramerateMode {
+    match fm {
+        "cfr" => FramerateMode::Cfr,
+        "vfr" => FramerateMode::Vfr,
+        "content" => FramerateMode::Content,
+        _ => FramerateMode::Auto,
+    }
+}
+
+fn map_tune(t: &str) -> Tune {
+    match t {
+        "quality" => Tune::Quality,
+        "performance" => Tune::Performance,
+        _ => Tune::Auto,
+    }
+}
+
+fn map_pixel_format(pf: &str) -> PixelFormat {
+    match pf {
+        "yuv420" => PixelFormat::Yuv420,
+        "yuv444" => PixelFormat::Yuv444,
+        _ => PixelFormat::Auto,
+    }
 }
 
 #[command]
@@ -102,40 +166,26 @@ pub fn start_recording<R: Runtime>(
     state: State<'_, PluginState>,
     opts: StartRecordingOptions,
 ) -> Result<(), String> {
-    let mut st = state.0.lock().map_err(|e| e.to_string())?;
-    if st.is_recording {
-        return Err("Ya se encuentra una grabación o replay en curso".into());
-    }
-
-    let source = match opts.source_type.as_str() {
-        "window" => {
-            let id = opts.source_id.unwrap_or_else(|| "portal".into());
-            if id == "portal" {
-                Source::portal()
-            } else {
-                Source::window(id)
-            }
+    let (default_mic, default_sys, default_app) = {
+        let st = state.0.lock().map_err(|e| e.to_string())?;
+        if st.is_recording {
+            return Err("Ya se encuentra una grabación o replay en curso".into());
         }
-        "portal" => Source::portal(),
-        _ => {
-            let id = opts.source_id.unwrap_or_else(|| "screen".into());
-            Source::monitor(id)
-        }
+        (st.mic_volume, st.system_volume, st.app_volume)
     };
 
-    let mic_vol = opts.mic_volume.unwrap_or(st.mic_volume);
-    let sys_vol = opts.system_volume.unwrap_or(st.system_volume);
-    let app_vol = opts.app_volume.unwrap_or(st.app_volume);
+    let source = map_source(&opts);
+    let codec = map_codec(opts.codec.as_deref());
 
-    st.mic_volume = mic_vol;
-    st.system_volume = sys_vol;
-    st.app_volume = app_vol;
+    let mic_vol = opts.mic_volume.unwrap_or(default_mic);
+    let sys_vol = opts.system_volume.unwrap_or(default_sys);
+    let app_vol = opts.app_volume.unwrap_or(default_app);
 
     let app_clone = app.clone();
     let mut builder = Recorder::builder()
         .source(source)
         .fps(opts.fps.unwrap_or(60))
-        .codec(Codec::Auto)
+        .codec(codec)
         .output(&opts.output_path)
         .mic_volume(mic_vol)
         .system_volume(sys_vol)
@@ -145,6 +195,12 @@ pub fn start_recording<R: Runtime>(
             let _ = app_clone.emit("sourisgsr://event", format!("{ev:?}"));
         });
 
+    if let Some(container) = opts.container {
+        builder = builder.container(container);
+    }
+    if let Some(audio_inputs) = opts.audio_inputs {
+        builder = builder.audio_inputs(audio_inputs);
+    }
     if let Some(res) = opts.resolution {
         builder = builder.resolution(&res);
     }
@@ -157,11 +213,44 @@ pub fn start_recording<R: Runtime>(
     if opts.separate_audio_tracks.unwrap_or(false) {
         builder = builder.separate_audio_tracks(true);
     }
-    if opts.audio_limiter.unwrap_or(true) {
-        builder = builder.audio_limiter(true);
+    if let Some(lim) = opts.audio_limiter {
+        builder = builder.audio_limiter(lim);
     }
     if opts.mic_noise_suppression.unwrap_or(false) {
         builder = builder.mic_noise_suppression(true);
+    }
+    if let Some(storage) = opts.replay_storage {
+        builder = builder.replay_storage(storage);
+    }
+    if let Some(bitrate) = opts.video_bitrate {
+        builder = builder.video_bitrate(bitrate);
+    }
+    if let Some(quality) = opts.video_quality {
+        builder = builder.video_quality(quality);
+    }
+    if let Some(acodec) = opts.audio_codec {
+        builder = builder.audio_codec(acodec);
+    }
+    if let Some(cr) = opts.color_range {
+        builder = builder.color_range(cr);
+    }
+    if let Some(bm) = opts.bitrate_mode.as_deref() {
+        builder = builder.bitrate_mode(map_bitrate_mode(bm));
+    }
+    if let Some(fm) = opts.framerate_mode.as_deref() {
+        builder = builder.framerate_mode(map_framerate_mode(fm));
+    }
+    if let Some(t) = opts.tune.as_deref() {
+        builder = builder.tune(map_tune(t));
+    }
+    if let Some(pf) = opts.pixel_format.as_deref() {
+        builder = builder.pixel_format(map_pixel_format(pf));
+    }
+    if let Some(token_path) = opts.portal_token_path {
+        builder = builder.portal_token(token_path);
+    }
+    if let Some(restore) = opts.restore_portal {
+        builder = builder.restore_portal(restore);
     }
 
     let is_replay = opts.replay_seconds.unwrap_or(0) > 0;
@@ -169,10 +258,22 @@ pub fn start_recording<R: Runtime>(
         builder = builder.replay(Duration::from_secs(opts.replay_seconds.unwrap_or(60) as u64));
     }
 
-    let rec = builder.start().map_err(|e| e.to_string())?;
-    st.recorder = Some(rec);
-    st.is_recording = true;
-    st.is_replay = is_replay;
+    let rec = builder.start_engine().map_err(|e| e.to_string())?;
+
+    {
+        let mut st = state.0.lock().map_err(|e| e.to_string())?;
+        if st.is_recording {
+            drop(st);
+            let _ = rec.stop();
+            return Err("Ya se encuentra una grabación o replay en curso".into());
+        }
+        st.mic_volume = mic_vol;
+        st.system_volume = sys_vol;
+        st.app_volume = app_vol;
+        st.recorder = Some(rec);
+        st.is_recording = true;
+        st.is_replay = is_replay;
+    }
 
     let _ = app.emit("sourisgsr://started", ());
     Ok(())
@@ -183,16 +284,19 @@ pub fn stop_recording<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PluginState>,
 ) -> Result<(), String> {
-    let mut st = state.0.lock().map_err(|e| e.to_string())?;
-    if !st.is_recording {
-        return Ok(());
-    }
+    let rec = {
+        let mut st = state.0.lock().map_err(|e| e.to_string())?;
+        if !st.is_recording {
+            return Ok(());
+        }
+        st.is_recording = false;
+        st.is_replay = false;
+        st.recorder.take()
+    };
 
-    if let Some(rec) = st.recorder.take() {
+    if let Some(rec) = rec {
         let _ = rec.stop();
     }
-    st.is_recording = false;
-    st.is_replay = false;
 
     let _ = app.emit("sourisgsr://stopped", ());
     Ok(())
@@ -276,48 +380,86 @@ pub fn set_volumes(
     Ok(())
 }
 
+fn map_channel_levels(c: RawChannelLevels) -> ChannelVuLevels {
+    ChannelVuLevels {
+        peak_l: c.peak_l,
+        peak_r: c.peak_r,
+        rms_l: c.rms_l,
+        rms_r: c.rms_r,
+        peak_hold_l: c.peak_hold_l,
+        peak_hold_r: c.peak_hold_r,
+        clip_l: c.clip_l != 0,
+        clip_r: c.clip_r != 0,
+    }
+}
+
 #[command]
 pub fn get_audio_levels(state: State<'_, PluginState>) -> Result<AudioLevels, String> {
     let st = state.0.lock().map_err(|e| e.to_string())?;
-    if st.is_recording {
-        // Return active simulated levels for preview when not directly querying C ABI
-        let mic_scale = st.mic_volume as f32 / 100.0;
-        let sys_scale = st.system_volume as f32 / 100.0;
-        let app_scale = st.app_volume as f32 / 100.0;
+    if let Some(rec) = &st.recorder {
+        let raw = rec.get_audio_levels().map_err(|e| e.to_string())?;
         return Ok(AudioLevels {
-            mic: ChannelVuLevels {
-                peak_l: 0.45 * mic_scale,
-                peak_r: 0.43 * mic_scale,
-                rms_l: 0.38 * mic_scale,
-                rms_r: 0.36 * mic_scale,
-                peak_hold_l: 0.48 * mic_scale,
-                peak_hold_r: 0.46 * mic_scale,
-                clip_l: mic_scale > 1.8,
-                clip_r: mic_scale > 1.8,
-            },
-            system: ChannelVuLevels {
-                peak_l: 0.65 * sys_scale,
-                peak_r: 0.68 * sys_scale,
-                rms_l: 0.55 * sys_scale,
-                rms_r: 0.58 * sys_scale,
-                peak_hold_l: 0.70 * sys_scale,
-                peak_hold_r: 0.72 * sys_scale,
-                clip_l: sys_scale > 1.8,
-                clip_r: sys_scale > 1.8,
-            },
-            app: ChannelVuLevels {
-                peak_l: 0.50 * app_scale,
-                peak_r: 0.52 * app_scale,
-                rms_l: 0.42 * app_scale,
-                rms_r: 0.44 * app_scale,
-                peak_hold_l: 0.55 * app_scale,
-                peak_hold_r: 0.57 * app_scale,
-                clip_l: app_scale > 1.8,
-                clip_r: app_scale > 1.8,
-            },
+            mic: map_channel_levels(raw.mic),
+            system: map_channel_levels(raw.system),
+            app: map_channel_levels(raw.app),
         });
     }
     Ok(AudioLevels::default())
+}
+
+#[command]
+pub fn pause_recording(state: State<'_, PluginState>) -> Result<(), String> {
+    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let rec = st
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "No hay grabación activa".to_string())?;
+    rec.pause().map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn resume_recording(state: State<'_, PluginState>) -> Result<(), String> {
+    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let rec = st
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "No hay grabación activa".to_string())?;
+    rec.resume().map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn start_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
+    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let rec = st
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "No hay grabación activa".to_string())?;
+    rec.start_replay_recording().map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn stop_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
+    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let rec = st
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "No hay grabación activa".to_string())?;
+    rec.stop_replay_recording().map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn toggle_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
+    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let rec = st
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "No hay grabación activa".to_string())?;
+    rec.toggle_replay_recording().map_err(|e| e.to_string())
+}
+
+#[command]
+pub fn query_info() -> Result<String, String> {
+    sdk_query_info().map_err(|e| e.to_string())
 }
 
 #[command]
@@ -326,21 +468,156 @@ pub fn is_recording(state: State<'_, PluginState>) -> Result<bool, String> {
     Ok(st.is_recording)
 }
 
-fn dirs_fallback_videos() -> PathBuf {
-    if let Ok(p) = std::env::var("XDG_VIDEOS_DIR") {
+fn resolve_videos_dir(
+    xdg_videos: Option<&str>,
+    home: Option<&str>,
+    userprofile: Option<&str>,
+) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = userprofile.filter(|s| !s.is_empty()) {
+        return PathBuf::from(profile).join("Videos").join("SourisGSR");
+    }
+
+    if let Some(p) = xdg_videos.filter(|s| !s.is_empty()) {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
-            let sgsr = pb.join("SourisGSR");
-            let _ = std::fs::create_dir_all(&sgsr);
-            return sgsr;
+            return pb.join("SourisGSR");
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let v = PathBuf::from(home).join("Videos").join("SourisGSR");
-        let _ = std::fs::create_dir_all(&v);
-        return v;
+    if let Some(h) = home.filter(|s| !s.is_empty()) {
+        return PathBuf::from(h).join("Videos").join("SourisGSR");
     }
-    let tmp = PathBuf::from("/tmp/SourisGSR");
-    let _ = std::fs::create_dir_all(&tmp);
-    tmp
+    if let Some(profile) = userprofile.filter(|s| !s.is_empty()) {
+        return PathBuf::from(profile).join("Videos").join("SourisGSR");
+    }
+    std::env::temp_dir().join("SourisGSR")
+}
+
+fn dirs_fallback_videos() -> PathBuf {
+    let xdg = std::env::var("XDG_VIDEOS_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    let userprofile = std::env::var("USERPROFILE").ok();
+    let dir = resolve_videos_dir(xdg.as_deref(), home.as_deref(), userprofile.as_deref());
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_opts() -> StartRecordingOptions {
+        StartRecordingOptions {
+            source_type: "monitor".into(),
+            source_id: None,
+            region_x: None,
+            region_y: None,
+            region_width: None,
+            region_height: None,
+            output_path: "out.mp4".into(),
+            fps: None,
+            codec: None,
+            container: None,
+            audio_inputs: None,
+            resolution: None,
+            scaler: None,
+            cas_sharpness: None,
+            mic_volume: None,
+            system_volume: None,
+            app_volume: None,
+            separate_audio_tracks: None,
+            audio_limiter: None,
+            mic_noise_suppression: None,
+            replay_storage: None,
+            video_bitrate: None,
+            video_quality: None,
+            audio_codec: None,
+            color_range: None,
+            bitrate_mode: None,
+            framerate_mode: None,
+            tune: None,
+            pixel_format: None,
+            portal_token_path: None,
+            restore_portal: None,
+            record_cursor: None,
+            replay_seconds: None,
+        }
+    }
+
+    #[test]
+    fn resolve_videos_dir_prefers_xdg_then_home_then_userprofile_then_temp() {
+        let tmp = std::env::temp_dir();
+        let tmp_str = tmp.to_str().unwrap();
+        assert_eq!(
+            resolve_videos_dir(Some(tmp_str), Some("/home/u"), Some("C:\\Users\\u")),
+            tmp.join("SourisGSR")
+        );
+        assert_eq!(
+            resolve_videos_dir(Some("/nonexistent/xdg/dir"), Some("/home/u"), Some("C:\\Users\\u")),
+            PathBuf::from("/home/u").join("Videos").join("SourisGSR")
+        );
+        assert_eq!(
+            resolve_videos_dir(None, None, Some("C:\\Users\\u")),
+            PathBuf::from("C:\\Users\\u").join("Videos").join("SourisGSR")
+        );
+        assert_eq!(
+            resolve_videos_dir(None, None, None),
+            std::env::temp_dir().join("SourisGSR")
+        );
+    }
+
+    #[test]
+    fn map_monitor_item_assigns_kind_and_fallback_title() {
+        let portal = map_monitor_item(VideoSourceInfo {
+            id: "portal".into(),
+            title: "".into(),
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+        });
+        assert_eq!(portal.kind, "portal");
+        assert_eq!(portal.title, "Monitor (portal)");
+
+        let mon = map_monitor_item(VideoSourceInfo {
+            id: "DP-1".into(),
+            title: "Main".into(),
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+        });
+        assert_eq!(mon.kind, "monitor");
+        assert_eq!(mon.title, "Main");
+    }
+
+    #[test]
+    fn map_source_and_enums_cover_variants() {
+        let mut opts = default_opts();
+        opts.source_type = "focused".into();
+        assert!(matches!(map_source(&opts), Source::Focused));
+
+        opts.source_type = "portal".into();
+        assert!(matches!(map_source(&opts), Source::Portal));
+
+        opts.source_type = "region".into();
+        opts.region_x = Some(10);
+        opts.region_y = Some(20);
+        opts.region_width = Some(800);
+        opts.region_height = Some(600);
+        assert!(matches!(
+            map_source(&opts),
+            Source::Region { x: 10, y: 20, w: 800, h: 600 }
+        ));
+
+        assert_eq!(map_codec(Some("h264")), Codec::H264);
+        assert_eq!(map_codec(Some("h265")), Codec::Hevc);
+        assert_eq!(map_codec(Some("av1")), Codec::Av1);
+        assert_eq!(map_codec(None), Codec::Auto);
+
+        assert_eq!(map_bitrate_mode("cbr"), BitrateMode::Cbr);
+        assert_eq!(map_framerate_mode("cfr"), FramerateMode::Cfr);
+        assert_eq!(map_tune("quality"), Tune::Quality);
+        assert_eq!(map_pixel_format("yuv444"), PixelFormat::Yuv444);
+    }
 }

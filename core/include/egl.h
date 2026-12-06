@@ -6,15 +6,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
-#ifndef _WIN32
-#include <X11/X.h>
-#include <X11/Xutil.h>
-#else
+#ifdef _WIN32
 #include <BaseTsd.h>
 typedef SSIZE_T ssize_t;
-typedef int Bool;
-typedef uintptr_t XID;
-typedef struct _XDisplay Display;
+#else
+#include <sys/types.h>
 #endif
 #include "vec2.h"
 #include "defs.h"
@@ -45,10 +41,6 @@ typedef void* EGLImage;
 typedef void* EGLImageKHR;
 typedef void *GLeglImageOES;
 typedef void (*__eglMustCastToProperFunctionPointerType)(void);
-typedef struct __GLXFBConfigRec *GLXFBConfig;
-typedef struct __GLXcontextRec *GLXContext;
-typedef XID GLXDrawable;
-typedef void(*__GLXextFuncPtr)(void);
 
 #define EGL_SUCCESS                             0x3000
 #define EGL_BUFFER_SIZE                         0x3020
@@ -138,6 +130,7 @@ typedef void(*__GLXextFuncPtr)(void);
 #define GL_LINEAR                               0x2601
 #define GL_FRAMEBUFFER                          0x8D40
 #define GL_COLOR_ATTACHMENT0                    0x8CE0
+#define GL_COLOR_ATTACHMENT1                    0x8CE1
 #define GL_FRAMEBUFFER_COMPLETE                 0x8CD5
 #define GL_DYNAMIC_DRAW                         0x88E8
 #define GL_ARRAY_BUFFER                         0x8892
@@ -154,6 +147,9 @@ typedef void(*__GLXextFuncPtr)(void);
 #define GL_ALL_BARRIER_BITS                     0xFFFFFFFF
 #define GL_PIXEL_UNPACK_BUFFER                  0x88EC
 #define GL_MAP_WRITE_BIT                        0x0002
+#define GL_SYNC_GPU_COMMANDS_COMPLETE           0x9117
+#define GL_ALREADY_SIGNALED                     0x911A
+#define GL_CONDITION_SATISFIED                  0x911C
 
 #define GL_VENDOR                               0x1F00
 #define GL_RENDERER                             0x1F01
@@ -169,10 +165,6 @@ typedef void(*__GLXextFuncPtr)(void);
 typedef unsigned int (*FUNC_eglExportDMABUFImageQueryMESA)(EGLDisplay dpy, EGLImageKHR image, int *fourcc, int *num_planes, uint64_t *modifiers);
 typedef unsigned int (*FUNC_eglExportDMABUFImageMESA)(EGLDisplay dpy, EGLImageKHR image, int *fds, int32_t *strides, int32_t *offsets);
 typedef void (*FUNC_glEGLImageTargetTexture2DOES)(unsigned int target, GLeglImageOES image);
-typedef GLXContext (*FUNC_glXCreateContextAttribsARB)(Display *dpy, GLXFBConfig config, GLXContext share_context, Bool direct, const int *attrib_list);
-typedef void (*FUNC_glXSwapIntervalEXT)(Display * dpy, GLXDrawable drawable, int interval);
-typedef int (*FUNC_glXSwapIntervalMESA)(unsigned int interval);
-typedef int (*FUNC_glXSwapIntervalSGI)(int interval);
 typedef void (*GLDEBUGPROC)(unsigned int source, unsigned int type, unsigned int id, unsigned int severity, int length, const char *message, const void *userParam);
 typedef int (*FUNC_eglQueryDisplayAttribEXT)(EGLDisplay dpy, int32_t attribute, intptr_t *value);
 typedef const char* (*FUNC_eglQueryDeviceStringEXT)(void *device, int32_t name);
@@ -187,22 +179,17 @@ typedef void (*FUNC_glBufferStorageMemEXT)(unsigned int target, ssize_t size, un
 typedef void (*FUNC_glNamedBufferStorageMemEXT)(unsigned int buffer, ssize_t size, unsigned int memory, uint64_t offset);
 typedef void (*FUNC_glMemoryObjectParameterivEXT)(unsigned int memoryObject, unsigned int pname, const int *params);
 typedef void (*FUNC_glGenSemaphoresEXT)(int n, unsigned int *semaphores);
+typedef void (*FUNC_glDeleteSemaphoresEXT)(int n, const unsigned int *semaphores);
 typedef void (*FUNC_glImportSemaphoreFdEXT)(unsigned int semaphore, unsigned int handleType, int fd);
 typedef void (*FUNC_glSignalSemaphoreEXT)(unsigned int semaphore, unsigned int numBufferBarriers, const unsigned int *buffers, unsigned int numTextureBarriers, const unsigned int *textures, const unsigned int *dstLayouts);
-
-typedef enum {
-    GSR_GL_CONTEXT_TYPE_EGL,
-    GSR_GL_CONTEXT_TYPE_GLX
-} gsr_gl_context_type;
+typedef void (*FUNC_glWaitSemaphoreEXT)(unsigned int semaphore, unsigned int numBufferBarriers, const unsigned int *buffers, unsigned int numTextureBarriers, const unsigned int *textures, const unsigned int *srcLayouts);
 
 typedef struct gsr_egl gsr_egl;
 struct gsr_egl {
     void *egl_library;
-    void *glx_library;
     void *gl_library;
     void *gbm_library;
 
-    gsr_gl_context_type context_type;
     gsr_window *window;
 
     EGLDisplay egl_display;
@@ -214,9 +201,6 @@ struct gsr_egl {
     int gbm_fd;
     /* True when the egl display was created for a specific gpu instead of from the window, in which case there is no window to render to */
     bool windowless_display;
-
-    void *glx_context;
-    void *glx_fb_config;
 
     gsr_gpu_info gpu_info;
 
@@ -258,22 +242,10 @@ struct gsr_egl {
     FUNC_glNamedBufferStorageMemEXT glNamedBufferStorageMemEXT;
     FUNC_glMemoryObjectParameterivEXT glMemoryObjectParameterivEXT;
     FUNC_glGenSemaphoresEXT glGenSemaphoresEXT;
+    FUNC_glDeleteSemaphoresEXT glDeleteSemaphoresEXT;
     FUNC_glImportSemaphoreFdEXT glImportSemaphoreFdEXT;
     FUNC_glSignalSemaphoreEXT glSignalSemaphoreEXT;
-
-    __GLXextFuncPtr (*glXGetProcAddress)(const unsigned char *procName);
-    GLXFBConfig* (*glXChooseFBConfig)(Display *dpy, int screen, const int *attribList, int *nitems);
-    Bool (*glXMakeContextCurrent)(Display *dpy, GLXDrawable draw, GLXDrawable read, GLXContext ctx);
-    // TODO: Remove
-    GLXContext (*glXCreateNewContext)(Display *dpy, GLXFBConfig config, int renderType, GLXContext shareList, Bool direct);
-    void (*glXDestroyContext)(Display *dpy, GLXContext ctx);
-    void (*glXSwapBuffers)(Display *dpy, GLXDrawable drawable);
-    FUNC_glXCreateContextAttribsARB glXCreateContextAttribsARB;
-
-    /* Optional */
-    FUNC_glXSwapIntervalEXT glXSwapIntervalEXT;
-    FUNC_glXSwapIntervalMESA glXSwapIntervalMESA;
-    FUNC_glXSwapIntervalSGI glXSwapIntervalSGI;
+    FUNC_glWaitSemaphoreEXT glWaitSemaphoreEXT;
 
     unsigned int (*glGetError)(void);
     const unsigned char* (*glGetString)(unsigned int name);
@@ -342,6 +314,10 @@ struct gsr_egl {
     void (*glScissor)(int x, int y, int width, int height);
     void (*glCreateBuffers)(int n, unsigned int *buffers);
     void (*glReadPixels)(int x, int y, int width, int height, unsigned int format, unsigned int type, void *pixels);
+    void (*glReadBuffer)(unsigned int src);
+    void* (*glFenceSync)(unsigned int condition, unsigned int flags);
+    unsigned int (*glClientWaitSync)(void *sync, unsigned int flags, uint64_t timeout);
+    void (*glDeleteSync)(void *sync);
     void* (*glMapBufferRange)(unsigned int target, intptr_t offset, ssize_t length, unsigned int access);
     unsigned char (*glUnmapBuffer)(unsigned int target);
     void (*glGetIntegerv)(unsigned int pname, int *params);
@@ -357,7 +333,7 @@ void gsr_egl_unload(gsr_egl *self);
 /* Returns true if the opengl context runs on the gpu |card_path| */
 bool gsr_egl_uses_card(const gsr_egl *self, const char *card_path);
 
-/* Does opengl swap with egl or glx, depending on which one is active */
+/* Swap buffers / flush OpenGL */
 void gsr_egl_swap_buffers(gsr_egl *self);
 
 #endif /* GSR_EGL_H */

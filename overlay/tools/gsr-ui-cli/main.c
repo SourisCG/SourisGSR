@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -54,6 +55,35 @@ static void file_write_all(int file_fd, const char *str) {
         if(bytes_written > 0)
             offset += bytes_written;
     }
+}
+
+/* Returns false on timeout, error or if the connection was closed before a newline was received */
+static bool file_read_line(int file_fd, char *buffer, size_t buffer_size) {
+    const int timeout_ms = 3000;
+    size_t offset = 0;
+    while(offset < buffer_size - 1) {
+        struct pollfd poll_fd = { file_fd, POLLIN, 0 };
+        if(poll(&poll_fd, 1, timeout_ms) <= 0)
+            return false;
+
+        const ssize_t bytes_read = read(file_fd, buffer + offset, buffer_size - 1 - offset);
+        if(bytes_read == 0)
+            return false;
+
+        if(bytes_read < 0) {
+            if(errno == EINTR || errno == EWOULDBLOCK)
+                continue;
+            return false;
+        }
+
+        const char *newline_p = memchr(buffer + offset, '\n', (size_t)bytes_read);
+        offset += (size_t)bytes_read;
+        if(newline_p) {
+            buffer[newline_p - buffer + 1] = '\0';
+            return true;
+        }
+    }
+    return false;
 }
 
 static void usage(void) {
@@ -105,6 +135,9 @@ static void usage(void) {
     printf("      Close the running sgsr-ui instance.\n");
     printf("  status\n");
     printf("      Prints \"running\" and exits with 0 if sgsr-ui is running, otherwise prints \"not running\" and exits with 1.\n");
+    printf("  recording-status\n");
+    printf("      Prints the active recording types separated by a space, for example \"replay record\". The possible types are \"replay\", \"record\" and \"stream\".\n");
+    printf("      Prints \"idle\" if nothing is running. Prints \"not running\" and exits with 1 if sgsr-ui is not running.\n");
     printf("\n");
     printf("EXAMPLES:\n");
     printf("  sgsr-ui-cli toggle-show\n");
@@ -136,6 +169,7 @@ static bool is_valid_command(const char *command) {
         "reload-config",
         "quit",
         "status",
+        "recording-status",
         NULL
     };
 
@@ -202,6 +236,25 @@ int main(int argc, char **argv) {
 
         close(socket_fd);
         printf("running\n");
+        return 0;
+    }
+
+    if(strcmp(command, "recording-status") == 0) {
+        if(socket_fd == -1) {
+            printf("not running\n");
+            return 1;
+        }
+
+        file_write_all(socket_fd, command);
+        char response[256];
+        if(!file_read_line(socket_fd, response, sizeof(response))) {
+            fprintf(stderr, "Error: failed to get recording status from gsr-ui\n");
+            close(socket_fd);
+            return 2;
+        }
+
+        close(socket_fd);
+        fputs(response, stdout);
         return 0;
     }
 

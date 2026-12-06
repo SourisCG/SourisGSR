@@ -24,6 +24,8 @@ typedef struct {
     int fps;
     bool record_cursor;
     const char *display_name;
+    vec2i region_pos;
+    vec2i region_size;
 } souris_win_capture_params;
 
 /* Returns 0 if the backend is available on this OS, negative if not. */

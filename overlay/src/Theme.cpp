@@ -4,11 +4,86 @@
 
 #include <mglpp/graphics/Text.hpp>
 #include <cmath>
+#include <stdio.h>
 #include <assert.h>
 
 namespace gsr {
     static Theme *theme = nullptr;
     static ColorTheme *color_theme = nullptr;
+
+    // Indexed by ControllerButton
+    static const char *playstation_button_images[(int)ControllerButton::COUNT] = {
+        "ps4_home.png",
+        "ps4_options.png",
+        "ps4_share.png",
+        "xbox_share.png", // Only xbox series controllers have this button
+        "ps4_cross.png",
+        "ps4_circle.png",
+        "ps4_square.png",
+        "ps4_triangle.png",
+        "ps4_l1.png",
+        "ps4_r1.png",
+        "ps4_l2.png",
+        "ps4_r2.png",
+        "ps4_l3.png",
+        "ps4_r3.png",
+        "ps4_dpad_up.png",
+        "ps4_dpad_down.png",
+        "ps4_dpad_left.png",
+        "ps4_dpad_right.png"
+    };
+
+    // Indexed by ControllerButton
+    static const char *xbox_button_images[(int)ControllerButton::COUNT] = {
+        "xbox_guide.png",
+        "xbox_menu.png",
+        "xbox_view.png",
+        "xbox_share.png",
+        "xbox_a.png",
+        "xbox_b.png",
+        "xbox_x.png",
+        "xbox_y.png",
+        "xbox_lb.png",
+        "xbox_rb.png",
+        "xbox_lt.png",
+        "xbox_rt.png",
+        "xbox_ls.png",
+        "xbox_rs.png",
+        "xbox_dpad_up.png",
+        "xbox_dpad_down.png",
+        "xbox_dpad_left.png",
+        "xbox_dpad_right.png"
+    };
+
+    // Indexed by ControllerButton
+    static const char *generic_button_images[(int)ControllerButton::COUNT] = {
+        "generic_home.png",
+        "generic_start.png",
+        "generic_select.png",
+        "xbox_share.png",
+        "generic_south.png",
+        "generic_east.png",
+        "generic_west.png",
+        "generic_north.png",
+        "generic_l1.png",
+        "generic_r1.png",
+        "generic_l2.png",
+        "generic_r2.png",
+        "generic_l3.png",
+        "generic_r3.png",
+        "xbox_dpad_up.png",
+        "xbox_dpad_down.png",
+        "xbox_dpad_left.png",
+        "xbox_dpad_right.png"
+    };
+
+    ControllerButtonIcons controller_button_icons_from_string(const std::string &str) {
+        if(str == "playstation")
+            return ControllerButtonIcons::PLAYSTATION;
+        if(str == "generic")
+            return ControllerButtonIcons::GENERIC;
+        return ControllerButtonIcons::XBOX;
+    }
 
     static mgl::Color gpu_vendor_to_color(GpuVendor vendor) {
         switch(vendor) {
@@ -34,6 +109,8 @@ namespace gsr {
             vendor = GpuVendor::BROADCOM;
         else if(color_name == "apple")
             vendor = GpuVendor::APPLE;
+        else if(color_name == "unknown")
+            vendor = GpuVendor::UNKNOWN;
         return gpu_vendor_to_color(vendor);
     }
 
@@ -56,7 +133,15 @@ namespace gsr {
         return true;
     }
 
-    bool init_theme(const std::string &resources_path) {
+    static void load_squircle_shader(const std::string &resources_path) {
+        theme->rounded_corners.squircle_shader = std::make_unique<mgl::Shader>();
+        if(!theme->rounded_corners.squircle_shader->load_from_file((resources_path + "shaders/squircle.frag").c_str(), mgl::Shader::Fragment)) {
+            fprintf(stderr, "Warning: failed to load the squircle shader, rectangles will be drawn without rounded corners\n");
+            theme->rounded_corners.squircle_shader.reset();
+        }
+    }
+
+    bool init_theme(const Config &config, const std::string &resources_path) {
         if(theme)
             return true;
 
@@ -72,6 +157,12 @@ namespace gsr {
             goto error;
 
         if(!theme->settings_extra_small_texture.load_from_file((resources_path + "images/settings_extra_small.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->video_editor_texture.load_from_file((resources_path + "images/video_editor.png").c_str()))
+            goto error;
+
+        if(!theme->video_editor_small_texture.load_from_file((resources_path + "images/video_editor_small.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
             goto error;
 
         if(!theme->folder_texture.load_from_file((resources_path + "images/folder.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
@@ -110,6 +201,30 @@ namespace gsr {
         if(!theme->pause_texture.load_from_file((resources_path + "images/pause.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
             goto error;
 
+        if(!theme->fullscreen_texture.load_from_file((resources_path + "images/fullscreen.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->fullscreen_exit_texture.load_from_file((resources_path + "images/fullscreen_exit.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->volume_texture.load_from_file((resources_path + "images/volume.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->volume_muted_texture.load_from_file((resources_path + "images/volume_muted.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->record_icon_texture.load_from_file((resources_path + "images/record_icon.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->replay_icon_texture.load_from_file((resources_path + "images/replay_icon.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->stream_icon_texture.load_from_file((resources_path + "images/stream_icon.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
+        if(!theme->video_editor_icon_texture.load_from_file((resources_path + "images/video_editor_icon.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+            goto error;
+
         if(!theme->save_texture.load_from_file((resources_path + "images/save.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
             goto error;
 
@@ -134,29 +249,22 @@ namespace gsr {
         if(!theme->info_texture.load_from_file((resources_path + "images/info.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
             goto error;
 
-        if(!theme->ps4_home_texture.load_from_file((resources_path + "images/ps4_home.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
+        for(int i = 0; i < (int)ControllerButton::COUNT; ++i) {
+            const char *playstation_image = playstation_button_images[i];
+            if(!theme->playstation_button_textures[i].load_from_file((resources_path + "images/" + playstation_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+                goto error;
 
-        if(!theme->ps4_options_texture.load_from_file((resources_path + "images/ps4_options.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
+            const char *xbox_image = xbox_button_images[i];
+            if(!theme->xbox_button_textures[i].load_from_file((resources_path + "images/" + xbox_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+                goto error;
 
-        if(!theme->ps4_dpad_up_texture.load_from_file((resources_path + "images/ps4_dpad_up.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
+            const char *generic_image = generic_button_images[i];
+            if(!theme->generic_button_textures[i].load_from_file((resources_path + "images/" + generic_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
+                goto error;
+        }
 
-        if(!theme->ps4_dpad_down_texture.load_from_file((resources_path + "images/ps4_dpad_down.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
-        
-        if(!theme->ps4_dpad_left_texture.load_from_file((resources_path + "images/ps4_dpad_left.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
-
-        if(!theme->ps4_dpad_right_texture.load_from_file((resources_path + "images/ps4_dpad_right.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
-
-        if(!theme->ps4_cross_texture.load_from_file((resources_path + "images/ps4_cross.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
-
-        if(!theme->ps4_triangle_texture.load_from_file((resources_path + "images/ps4_triangle.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-            goto error;
+        theme->rounded_corners.enabled = config.main_config.rounded_corners;
+        load_squircle_shader(resources_path);
 
         return true;
 
@@ -170,6 +278,18 @@ namespace gsr {
             delete theme;
             theme = nullptr;
         }
+    }
+
+    mgl::Texture* get_controller_button_texture(ControllerButton button, ControllerButtonIcons icons) {
+        if(button >= ControllerButton::COUNT)
+            return nullptr;
+
+        switch(icons) {
+            case ControllerButtonIcons::PLAYSTATION: return &get_theme().playstation_button_textures[(int)button];
+            case ControllerButtonIcons::XBOX:        return &get_theme().xbox_button_textures[(int)button];
+            case ControllerButtonIcons::GENERIC:     return &get_theme().generic_button_textures[(int)button];
+        }
+        return nullptr;
     }
 
     Theme& get_theme() {

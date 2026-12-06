@@ -139,7 +139,6 @@ gsr_window* gsr_window_win32_create(void) {
 
     self->base.destroy = gsr_window_win32_destroy;
     self->base.process_event = gsr_window_win32_process_event;
-    self->base.get_event_data = NULL;
     self->base.get_display_server = gsr_window_win32_get_display_server;
     self->base.get_display = gsr_window_win32_get_display;
     self->base.get_window = gsr_window_win32_get_window;

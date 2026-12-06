@@ -1,8 +1,10 @@
 #include "../include/Utils.hpp"
 #include "../include/Process.hpp"
+#include "../include/Translation.hpp"
 #include <errno.h> // errno
 #include <stdlib.h>
 #include <stdio.h>
+#include <algorithm>
 #include <optional>
 #include <unistd.h>
 #include <fcntl.h>
@@ -12,8 +14,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <filesystem>
+#include <time.h>
 extern "C" {
 #include <mgl/system/clock.h>
+#include <mgl/system/utf8.h>
 }
 
 namespace gsr {
@@ -42,8 +46,8 @@ namespace gsr {
 
             const double time_elapsed_sleep_start = mgl_clock_get_elapsed_time_seconds(&clock);
             pid_t waitpid_result = 0;
+            int status = 0;
             do {
-                int status = 0;
                 waitpid_result = waitpid(process_id, &status, WNOHANG);
                 if(waitpid_result > 0)
                     break;
@@ -51,17 +55,9 @@ namespace gsr {
                 usleep(30 * 1000); // 30ms
             } while(mgl_clock_get_elapsed_time_seconds(&clock) - time_elapsed_sleep_start < sleep_time_sec);
 
-            int status = 0;
             if(waitpid_result > 0) {
-                int exit_status = -0;
-                if(WIFEXITED(status))
-                    exit_status = -1;
-
-                if(exit_status == 0)
-                    exit_status = WEXITSTATUS(status);
-
                 close(read_fd);
-                return exit_status;
+                return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             } else {
                 kill(process_id, SIGKILL);
                 waitpid(process_id, &status, 0);
@@ -123,6 +119,13 @@ namespace gsr {
         return str.substr(start_index, str_len);
     }
 
+    std::string truncate_utf8(const std::string &str, size_t max_characters) {
+        const unsigned char *data = (const unsigned char*)str.data();
+        if(mgl_utf8_get_character_count(data, str.size()) <= max_characters)
+            return str;
+        return str.substr(0, mgl_utf8_index_to_byte_index(data, str.size(), max_characters)) + "...";
+    }
+
     std::string get_home_dir() {
         const char *home_dir = getenv("HOME");
         if(!home_dir) {
@@ -165,6 +168,23 @@ namespace gsr {
             }
         }
         return config_dir;
+    }
+
+    std::string get_state_dir() {
+        const char *xdg_state_home = getenv("XDG_STATE_HOME");
+        const std::string state_home = (xdg_state_home && xdg_state_home[0]) ? xdg_state_home : get_home_dir() + "/.local/state";
+        return state_home + "/gsr-ui";
+    }
+
+    std::string get_cache_dir() {
+        const char *xdg_cache_home = getenv("XDG_CACHE_HOME");
+        const std::string cache_home = (xdg_cache_home && xdg_cache_home[0]) ? xdg_cache_home : get_home_dir() + "/.cache";
+        return cache_home + "/gsr-ui";
+    }
+
+    void remove_portal_restore_token() {
+        const std::string restore_token_filepath = get_config_dir() + "/restore_token";
+        unlink(restore_token_filepath.c_str());
     }
 
     // Whoever designed xdg-user-dirs is retarded. Why are some XDG variables environment variables
@@ -307,6 +327,55 @@ namespace gsr {
         return success;
     }
 
+    std::string format_duration(double duration_seconds) {
+        const long long total_seconds = (long long)duration_seconds;
+        char duration[64];
+        snprintf(duration, sizeof(duration), "%02lld:%02lld:%02lld", total_seconds / 3600, (total_seconds / 60) % 60, total_seconds % 60);
+        return duration;
+    }
+
+    std::string format_minutes_seconds(double duration_seconds) {
+        const long long total_seconds = std::max(0LL, (long long)duration_seconds);
+        char duration[64];
+        snprintf(duration, sizeof(duration), "%02lld:%02lld", total_seconds / 60, total_seconds % 60);
+        return duration;
+    }
+
+    std::string format_decimal_number(double value, int max_decimals) {
+        char str[64];
+        int length = snprintf(str, sizeof(str), "%.*f", max_decimals, value);
+        if(length < 0 || length >= (int)sizeof(str))
+            return "";
+
+        if(max_decimals > 0) {
+            while(length > 0 && str[length - 1] == '0')
+                --length;
+            if(length > 0 && str[length - 1] == '.')
+                --length;
+        }
+        return std::string(str, length);
+    }
+
+    double bytes_to_mebibytes(double bytes) {
+        return bytes / (1024.0 * 1024.0);
+    }
+
+    std::string format_mebibytes(double mebibytes, int max_decimals) {
+        return TRF("%sMiB", format_decimal_number(mebibytes, max_decimals).c_str());
+    }
+
+    bool open_directory_in_file_manager(const std::string &directory) {
+        const char *args[] = { "xdg-open", directory.c_str(), nullptr };
+        return exec_program_on_host_daemonized(args);
+    }
+
+    int64_t get_regular_file_size(const char *filepath) {
+        struct stat st;
+        if(stat(filepath, &st) != 0 || !S_ISREG(st.st_mode))
+            return -1;
+        return (int64_t)st.st_size;
+    }
+
     std::string get_parent_directory(std::string_view directory) {
         std::string result;
 
@@ -322,6 +391,43 @@ namespace gsr {
         } else {
             result = directory.substr(0, prev_slash_index);
         }
+        return result;
+    }
+
+    std::string filepath_get_directory(const char *filepath) {
+        std::string result = filepath;
+        const size_t last_slash_index = result.rfind('/');
+        if(last_slash_index == std::string::npos)
+            result = ".";
+        else
+            result.erase(last_slash_index);
+        return result;
+    }
+
+    std::string filepath_get_file_extension(const std::string_view filepath) {
+        std::string result;
+        const size_t pos = filepath.rfind(".");
+        if(pos != std::string_view::npos)
+            result = filepath.substr(pos);
+        return result;
+    }
+
+    std::string get_date_str(bool with_spaces) {
+        char str[128];
+        time_t now = time(NULL);
+        struct tm *t = localtime(&now);
+        if(with_spaces)
+            strftime(str, sizeof(str)-1, "%Y-%m-%d %H-%M-%S", t);
+        else
+            strftime(str, sizeof(str)-1, "%Y-%m-%d_%H-%M-%S", t);
+        return str;
+    }
+
+    std::string filepath_get_filename(const char *filepath) {
+        std::string result = filepath;
+        const size_t last_slash_index = result.rfind('/');
+        if(last_slash_index != std::string::npos)
+            result.erase(0, last_slash_index + 1);
         return result;
     }
 
@@ -397,17 +503,20 @@ namespace gsr {
         return exec_program_on_host_get_stdout(args, output, false) == 0;
     }
 
+    void remove_flatpak_systemd_service_file(const char *service_name) {
+        const std::string shell_cmd =
+            "p=\"${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user/" + std::string(service_name) + "\" && "
+            "grep -q 'com.dec05eba.gpu_screen_recorder' \"$p\" && "
+            "rm -f \"$p\" && "
+            "systemctl --user daemon-reload";
+
+        const char *args[] = { "/bin/sh", "-c", shell_cmd.c_str(), nullptr };
+        std::string dummy;
+        exec_program_on_host_get_stdout(args, dummy, false);
+    }
+
     bool is_wayland_layer_shell_overlay_session() {
         const char *wayland_display = getenv("WAYLAND_DISPLAY");
-        if(!wayland_display || !wayland_display[0])
-            return false;
-
-        const char *xdg_current_desktop = getenv("XDG_CURRENT_DESKTOP");
-        if(!xdg_current_desktop || !xdg_current_desktop[0])
-            return false;
-
-        return strstr(xdg_current_desktop, "Hyprland") ||
-               strstr(xdg_current_desktop, "niri") ||
-               strstr(xdg_current_desktop, "river");
+        return wayland_display && wayland_display[0];
     }
 }

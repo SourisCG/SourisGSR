@@ -1,4 +1,5 @@
 #include "../include/utils.h"
+#include "../include/souris_scaler.h"
 #include "../include/log.h"
 #include "../include/window/window.h"
 #include "../include/capture/capture.h"
@@ -17,8 +18,6 @@
 #include <sys/random.h>
 #include <xf86drmMode.h>
 #include <xf86drm.h>
-#include <X11/Xatom.h>
-#include <X11/extensions/Xrandr.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext_vaapi.h>
 #define DRM_NUM_BUF_ATTRS 4
@@ -62,40 +61,6 @@ bool generate_random_characters_standard_alphabet(char *buffer, int buffer_size)
 }
 
 #ifndef _WIN32
-static const XRRModeInfo* get_mode_info(const XRRScreenResources *sr, RRMode id) {
-    for(int i = 0; i < sr->nmode; ++i) {
-        if(sr->modes[i].id == id)
-            return &sr->modes[i];
-    }    
-    return NULL;
-}
-
-static gsr_monitor_rotation x11_rotation_to_gsr_rotation(int rot) {
-    switch(rot) {
-        case RR_Rotate_0:   return GSR_MONITOR_ROT_0;
-        case RR_Rotate_90:  return GSR_MONITOR_ROT_90;
-        case RR_Rotate_180: return GSR_MONITOR_ROT_180;
-        case RR_Rotate_270: return GSR_MONITOR_ROT_270;
-    }
-    return GSR_MONITOR_ROT_0;
-}
-
-static uint32_t x11_output_get_connector_id(Display *dpy, RROutput output, Atom randr_connector_id_atom) {
-    Atom type = 0;
-    int format = 0;
-    unsigned long bytes_after = 0;
-    unsigned long nitems = 0;
-    unsigned char *prop = NULL;
-    XRRGetOutputProperty(dpy, output, randr_connector_id_atom, 0, 128, false, false, AnyPropertyType, &type, &format, &nitems, &bytes_after, &prop);
-
-    long result = 0;
-    if(type == XA_INTEGER && format == 32)
-        result = *(long*)prop;
-
-    free(prop);
-    return result;
-}
-
 static vec2i get_monitor_size_rotated(int width, int height, gsr_monitor_rotation rotation) {
     vec2i size = { .x = width, .y = height };
     if(rotation == GSR_MONITOR_ROT_90 || rotation == GSR_MONITOR_ROT_270) {
@@ -104,52 +69,6 @@ static vec2i get_monitor_size_rotated(int width, int height, gsr_monitor_rotatio
         size.y = tmp_x;
     }
     return size;
-}
-
-void for_each_active_monitor_output_x11_not_cached(Display *display, active_monitor_callback callback, void *userdata) {
-    XRRScreenResources *screen_res = XRRGetScreenResourcesCurrent(display, DefaultRootWindow(display));
-    if(!screen_res)
-        return;
-
-    const Atom randr_connector_id_atom = XInternAtom(display, "CONNECTOR_ID", False);
-
-    char display_name[256];
-    for(int i = 0; i < screen_res->noutput; ++i) {
-        XRROutputInfo *out_info = XRRGetOutputInfo(display, screen_res, screen_res->outputs[i]);
-        if(out_info && out_info->crtc && out_info->connection == RR_Connected) {
-            XRRCrtcInfo *crt_info = XRRGetCrtcInfo(display, screen_res, out_info->crtc);
-            if(crt_info && crt_info->mode) {
-                // The mode info width/height is the size of the drm framebuffer that gpu screen recorder captures while the crtc info width/height is
-                // the size in x11 screen coordinates. These differ when the monitor is scaled (xrandr --output DP-1 --scale 1.5).
-                // Maybe a better option would be to get the drm crtc size instead.
-                const XRRModeInfo *mode_info = get_mode_info(screen_res, crt_info->mode);
-                if(mode_info) {
-                    snprintf(display_name, sizeof(display_name), "%.*s", (int)out_info->nameLen, out_info->name);
-                    const gsr_monitor_rotation rotation = x11_rotation_to_gsr_rotation(crt_info->rotation);
-                    const vec2i monitor_size = get_monitor_size_rotated(mode_info->width, mode_info->height, rotation);
-
-                    const gsr_monitor monitor = {
-                        .name = display_name,
-                        .name_len = out_info->nameLen,
-                        .pos = { .x = crt_info->x, .y = crt_info->y },
-                        .size = monitor_size,
-                        .logical_pos = { .x = crt_info->x, .y = crt_info->y },
-                        .logical_size = { .x = (int)crt_info->width, .y = (int)crt_info->height },
-                        .connector_id = x11_output_get_connector_id(display, screen_res->outputs[i], randr_connector_id_atom),
-                        .rotation = rotation,
-                        .monitor_identifier = out_info->crtc
-                    };
-                    callback(&monitor, userdata);
-                }
-            }
-            if(crt_info)
-                XRRFreeCrtcInfo(crt_info);
-        }
-        if(out_info)
-            XRRFreeOutputInfo(out_info);
-    }    
-
-    XRRFreeScreenResources(screen_res);
 }
 
 typedef struct {
@@ -343,7 +262,6 @@ static void for_each_active_monitor_output_drm_every_card(active_monitor_callbac
 
 void for_each_active_monitor_output(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, active_monitor_callback callback, void *userdata) {
     switch(connection_type) {
-        case GSR_CONNECTION_X11:
         case GSR_CONNECTION_WAYLAND:
             gsr_window_for_each_active_monitor_output_cached(window, callback, userdata);
             break;
@@ -743,26 +661,12 @@ void setup_dma_buf_attrs(intptr_t *img_attr, uint32_t format, uint32_t width, ui
 }
 
 vec2i scale_keep_aspect_ratio(vec2i from, vec2i to) {
-    if(from.x == 0 || from.y == 0)
+    if(from.x <= 0 || from.y <= 0)
         return (vec2i){0, 0};
 
-    const double height_to_width_ratio = (double)from.y / (double)from.x;
-    from.x = to.x;
-    from.y = from.x * height_to_width_ratio;
-    
-    if(from.y > to.y) {
-        const double width_height_ratio = (double)from.x / (double)from.y;
-        from.y = to.y;
-        from.x = from.y * width_height_ratio;
-    }
-
-    /* An extreme aspect ratio can cause a dimension to truncate to 0, which the video encoder cant handle */
-    if(from.x < 1)
-        from.x = 1;
-    if(from.y < 1)
-        from.y = 1;
-
-    return from;
+    int out_w = 0, out_h = 0;
+    souris_scaler_fit_aspect_even(from.x, from.y, to.x, to.y, &out_w, &out_h);
+    return (vec2i){ out_w, out_h };
 }
 
 vec2i gsr_capture_get_target_position(vec2i output_size, gsr_capture_metadata *capture_metadata) {

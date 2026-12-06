@@ -11,11 +11,12 @@
 #define GSR_RPC_MAX_MESSAGE_SIZE 128
 
 namespace gsr {
-    using RpcCallback = std::function<void(const std::string &name)>;
+    using RpcCallback = std::function<std::string(const std::string &name)>;
 
     enum class RpcOpenResult {
         OK,
         CONNECTION_REFUSED,
+        NOT_RESPONDING,
         ERROR
     };
 

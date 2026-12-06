@@ -4,11 +4,9 @@
 #include "../utils.h"
 #include <stdbool.h>
 
-typedef union _XEvent XEvent;
 typedef struct gsr_window gsr_window;
 
 typedef enum {
-    GSR_DISPLAY_SERVER_X11,
     GSR_DISPLAY_SERVER_WAYLAND,
     GSR_DISPLAY_SERVER_WIN32
 } gsr_display_server;
@@ -17,7 +15,6 @@ struct gsr_window {
     void (*destroy)(gsr_window *self);
     /* Returns true if an event is available */
     bool (*process_event)(gsr_window *self);
-    XEvent* (*get_event_data)(gsr_window *self); /* can be NULL */
     gsr_display_server (*get_display_server)(void);
     void* (*get_display)(gsr_window *self);
     void* (*get_window)(gsr_window *self);
@@ -30,7 +27,6 @@ void gsr_window_destroy(gsr_window *self);
 
 /* Returns true if an event is available */
 bool gsr_window_process_event(gsr_window *self);
-XEvent* gsr_window_get_event_data(gsr_window *self);
 gsr_display_server gsr_window_get_display_server(const gsr_window *self);
 void* gsr_window_get_display(gsr_window *self);
 void* gsr_window_get_window(gsr_window *self);

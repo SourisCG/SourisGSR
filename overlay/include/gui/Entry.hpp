@@ -6,7 +6,6 @@
 #include <mglpp/graphics/Color.hpp>
 #include <mglpp/graphics/TextEdit.hpp>
 #include <mglpp/graphics/Text.hpp>
-#include <mglpp/graphics/Rectangle.hpp>
 
 namespace gsr {
     class Entry;
@@ -28,11 +27,10 @@ namespace gsr {
         void set_masked(bool masked);
         bool is_masked() const;
 
-        void set_number_mode(bool enabled, int min_val, int max_val);
+        void set_number_mode(bool enabled, double min_val, double max_val, int max_decimals = 0);
 
         std::function<void(std::string_view text)> on_changed;
     private:
-        mgl::Rectangle background;
         mgl::TextEdit text_edit;
         float max_width = 0.0f;
     };

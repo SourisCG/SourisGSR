@@ -9,8 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <vector> // std::vector
-#include <X11/Xlib.h>
-#include <X11/keysym.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 #include <linux/input-event-codes.h>
 
 #define PIPE_READ 0
@@ -26,8 +26,43 @@ namespace gsr {
         return "--all";
     }
 
-    static inline uint8_t x11_keycode_to_linux_keycode(uint8_t code) {
-        return code - 8;
+    static inline uint8_t xkb_keycode_to_linux_keycode(uint32_t code) {
+        return code >= 8 ? static_cast<uint8_t>(code - 8) : 0;
+    }
+
+    static uint8_t keysym_to_linux_keycode(uint32_t keysym) {
+        struct SearchData {
+            xkb_keysym_t target;
+            xkb_keycode_t found;
+        } search{ static_cast<xkb_keysym_t>(keysym), 0 };
+
+        static xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+        static xkb_keymap *keymap = ctx ? xkb_keymap_new_from_names(ctx, nullptr, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+        if(!keymap)
+            return 0;
+
+        xkb_keymap_key_for_each(keymap, [](struct xkb_keymap *km, xkb_keycode_t key, void *data) {
+            auto *sd = static_cast<SearchData*>(data);
+            if(sd->found != 0)
+                return;
+            const xkb_keysym_t *syms = nullptr;
+            const int nsyms = xkb_keymap_key_get_syms_by_level(km, key, 0, 0, &syms);
+            for(int i = 0; i < nsyms; ++i) {
+                if(syms[i] == sd->target) {
+                    sd->found = key;
+                    return;
+                }
+            }
+            const int nsyms_shift = xkb_keymap_key_get_syms_by_level(km, key, 0, 1, &syms);
+            for(int i = 0; i < nsyms_shift; ++i) {
+                if(syms[i] == sd->target) {
+                    sd->found = key;
+                    return;
+                }
+            }
+        }, &search);
+
+        return xkb_keycode_to_linux_keycode(search.found);
     }
 
     static std::vector<uint8_t> modifiers_to_linux_keys(uint32_t modifiers) {
@@ -61,11 +96,11 @@ namespace gsr {
         return result;
     }
 
-    static bool x11_key_is_alpha_numerical(KeySym keysym) {
-        return (keysym >= XK_A && keysym <= XK_Z) || (keysym >= XK_a && keysym <= XK_z) || (keysym >= XK_0 && keysym <= XK_9);
+    static bool key_is_alpha_numerical(uint32_t keysym) {
+        return (keysym >= XKB_KEY_A && keysym <= XKB_KEY_Z) || (keysym >= XKB_KEY_a && keysym <= XKB_KEY_z) || (keysym >= XKB_KEY_0 && keysym <= XKB_KEY_9);
     }
 
-    GlobalHotkeysLinux::GlobalHotkeysLinux(Display *x11_dpy, GrabType grab_type) : grab_type(grab_type), x11_dpy(x11_dpy) {
+    GlobalHotkeysLinux::GlobalHotkeysLinux(GrabType grab_type) : grab_type(grab_type) {
         for(int i = 0; i < 2; ++i) {
             read_pipes[i] = -1;
             write_pipes[i] = -1;
@@ -196,21 +231,21 @@ namespace gsr {
             return false;
         }
 
-        if(hotkey.key == 0 || hotkey.key == XK_VoidSymbol) {
+        if(hotkey.key == 0 || hotkey.key == XKB_KEY_VoidSymbol) {
             //fprintf(stderr, "Error: GlobalHotkeysLinux::bind_key_press: hotkey requires a key\n");
             return false;
         }
 
-        if(hotkey.modifiers == 0 && x11_key_is_alpha_numerical(hotkey.key)) {
+        if(hotkey.modifiers == 0 && key_is_alpha_numerical(hotkey.key)) {
             //fprintf(stderr, "Error: GlobalHotkeysLinux::bind_key_press: hotkey requires a modifier\n");
             return false;
         }
 
-        if(!x11_dpy) {
-            fprintf(stderr, "Error: GlobalHotkeysLinux::bind_key_press: no X11 display available — cannot translate keysym to keycode\n");
+        const uint8_t keycode = keysym_to_linux_keycode(hotkey.key);
+        if(keycode == 0) {
+            fprintf(stderr, "Error: GlobalHotkeysLinux::bind_key_press: failed to translate keysym 0x%x to keycode\n", hotkey.key);
             return false;
         }
-        const uint8_t keycode = x11_keycode_to_linux_keycode(XKeysymToKeycode(x11_dpy, hotkey.key));
         const std::vector<uint8_t> modifiers = modifiers_to_linux_keys(hotkey.modifiers);
         const std::string modifiers_command = linux_keys_to_command_string(modifiers.data(), modifiers.size());
 

@@ -97,6 +97,13 @@ namespace gsr {
         }
     }
 
+    [[noreturn]] static void exec_child_program(const char **args) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        execvp(args[0], (char* const*)args);
+        perror(args[0]);
+        _exit(127);
+    }
+
     pid_t exec_program(const char **args, int *read_fd, bool debug) {
         if(read_fd)
             *read_fd = -1;
@@ -119,14 +126,10 @@ namespace gsr {
             perror("Failed to vfork");
             return -1;
         } else if(pid == 0) { /* child */
-            prctl(PR_SET_PDEATHSIG, SIGTERM);
             dup2(fds[PIPE_WRITE], STDOUT_FILENO);
             close(fds[PIPE_READ]);
             close(fds[PIPE_WRITE]);
-
-            execvp(args[0], (char* const*)args);
-            perror(args[0]);
-            _exit(127);
+            exec_child_program(args);
         } else { /* parent */
             close(fds[PIPE_WRITE]);
             if(read_fd)
@@ -135,6 +138,24 @@ namespace gsr {
                 close(fds[PIPE_READ]);
             return pid;
         }
+    }
+
+    pid_t exec_program_with_inherited_fd(const char **args, int inherited_fd, bool debug) {
+        if(args[0] == nullptr)
+            return -1;
+
+        if(debug)
+            debug_print_args(args);
+
+        const pid_t pid = vfork();
+        if(pid == -1) {
+            perror("Failed to vfork");
+            return -1;
+        } else if(pid == 0) {
+            fcntl(inherited_fd, F_SETFD, 0);
+            exec_child_program(args);
+        }
+        return pid;
     }
 
     int exec_program_get_stdout(const char **args, std::string &result, bool debug) {
@@ -268,5 +289,23 @@ namespace gsr {
 
         closedir(dir);
         return result;
+    }
+
+    bool wait_for_process_exit(pid_t pid, int timeout_ms) {
+        for(int waited_ms = 0; waited_ms < timeout_ms; waited_ms += 10) {
+            const pid_t result = waitpid(pid, nullptr, WNOHANG);
+            if(result == pid || (result == -1 && errno == ECHILD))
+                return true;
+            usleep(10 * 1000);
+        }
+        return false;
+    }
+
+    void kill_process_after_timeout(pid_t pid, int timeout_ms) {
+        if(wait_for_process_exit(pid, timeout_ms))
+            return;
+
+        kill(pid, SIGKILL);
+        while(waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
     }
 }

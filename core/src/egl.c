@@ -19,24 +19,6 @@
 #endif
 #include <assert.h>
 
-// TODO: rename gsr_egl to something else since this includes both egl and glx and in the future maybe vulkan too
-
-#define GLX_DRAWABLE_TYPE                  0x8010
-#define GLX_RENDER_TYPE                    0x8011
-#define GLX_RGBA_BIT                       0x00000001
-#define GLX_WINDOW_BIT                     0x00000001
-#define GLX_PIXMAP_BIT                     0x00000002
-#define GLX_BIND_TO_TEXTURE_RGBA_EXT       0x20D1
-#define GLX_BIND_TO_TEXTURE_TARGETS_EXT    0x20D3
-#define GLX_TEXTURE_2D_BIT_EXT             0x00000002
-#define GLX_DOUBLEBUFFER                   5
-#define GLX_RED_SIZE                       8
-#define GLX_GREEN_SIZE                     9
-#define GLX_BLUE_SIZE                      10
-#define GLX_ALPHA_SIZE                     11
-#define GLX_DEPTH_SIZE                     12
-#define GLX_RGBA_TYPE                      0x8014
-
 static void gsr_egl_unload_gbm(gsr_egl *self) {
     if(self->gbm_device) {
         self->gbm_device_destroy(self->gbm_device);
@@ -167,7 +149,7 @@ static void gsr_egl_query_dri_card_path(gsr_egl *self) {
         self->dri_card_path = self->eglQueryDeviceStringEXT((void*)device, EGL_DRM_DEVICE_FILE_EXT);
 }
 
-// TODO: Create egl context without surface (in other words, x11/wayland agnostic, doesn't require x11/wayland dependency)
+// TODO: Create egl context without surface (in other words, display-server agnostic)
 static bool gsr_egl_create_context(gsr_egl *self, bool enable_debug) {
     EGLConfig  ecfg;
     int32_t    num_config = 0;
@@ -238,85 +220,6 @@ static bool gsr_egl_create_context(gsr_egl *self, bool enable_debug) {
     return true;
 }
 
-static GLXFBConfig glx_fb_config_choose(gsr_egl *self, Display *display) {
-    // TODO: OpenGL debug context?
-    const int glx_visual_attribs[] = {
-        GLX_RENDER_TYPE, GLX_RGBA_BIT,
-        GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT,
-        // TODO:
-        //GLX_BIND_TO_TEXTURE_RGBA_EXT, 1,
-        //GLX_BIND_TO_TEXTURE_TARGETS_EXT, GLX_TEXTURE_2D_BIT_EXT,
-        GLX_DOUBLEBUFFER, True,
-        GLX_RED_SIZE, 8,
-        GLX_GREEN_SIZE, 8,
-        GLX_BLUE_SIZE, 8,
-        GLX_ALPHA_SIZE, 0,
-        GLX_DEPTH_SIZE, 0,
-        None, None
-    };
-
-    // TODO: Cleanup
-    int c = 0;
-    GLXFBConfig *fb_configs = self->glXChooseFBConfig(display, DefaultScreen(display), glx_visual_attribs, &c);
-    if(c == 0 || !fb_configs)
-        return NULL;
-
-    return fb_configs[0];
-}
-
-static bool gsr_egl_switch_to_glx_context(gsr_egl *self) {
-    // TODO: Cleanup
-    assert(gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_X11);
-    Display *display = gsr_window_get_display(self->window);
-    const Window window = (Window)gsr_window_get_window(self->window);
-
-    if(self->egl_context) {
-        self->eglMakeCurrent(self->egl_display, NULL, NULL, NULL);
-        self->eglDestroyContext(self->egl_display, self->egl_context);
-        self->egl_context = NULL;
-    }
-
-    if(self->egl_surface) {
-        self->eglDestroySurface(self->egl_display, self->egl_surface);
-        self->egl_surface = NULL;
-    }
-
-    if(self->egl_display) {
-        self->eglTerminate(self->egl_display);
-        self->egl_display = NULL;
-    }
-
-    self->glx_fb_config = glx_fb_config_choose(self, display);
-    if(!self->glx_fb_config) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_create_window failed: failed to find a suitable fb config");
-        goto fail;
-    }
-
-    // TODO:
-    //self->glx_context = self->glXCreateContextAttribsARB(display, self->glx_fb_config, NULL, True, context_attrib_list);
-    self->glx_context = self->glXCreateNewContext(display, self->glx_fb_config, GLX_RGBA_TYPE, NULL, True);
-    if(!self->glx_context) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_create_window failed: failed to create glx context");
-        goto fail;
-    }
-
-    if(!self->glXMakeContextCurrent(display, window, window, self->glx_context)) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_create_window failed: failed to make glx context current");
-        goto fail;
-    }
-
-    return true;
-
-    fail:
-    if(self->glx_context) {
-        self->glXMakeContextCurrent(display, None, None, NULL);
-        self->glXDestroyContext(display, self->glx_context);
-        self->glx_context = NULL;
-        self->glx_fb_config = NULL;
-    }
-    return false;
-}
-
 static bool gsr_egl_load_egl(gsr_egl *self, void *library) {
     const dlsym_assign required_dlsym[] = {
         { (void**)&self->eglGetError, "eglGetError" },
@@ -367,8 +270,10 @@ static bool gsr_egl_proc_load_egl(gsr_egl *self) {
     self->glMemoryObjectParameterivEXT = (FUNC_glMemoryObjectParameterivEXT)self->eglGetProcAddress("glMemoryObjectParameterivEXT");
 
     self->glGenSemaphoresEXT = (FUNC_glGenSemaphoresEXT)self->eglGetProcAddress("glGenSemaphoresEXT");
+    self->glDeleteSemaphoresEXT = (FUNC_glDeleteSemaphoresEXT)self->eglGetProcAddress("glDeleteSemaphoresEXT");
     self->glImportSemaphoreFdEXT = (FUNC_glImportSemaphoreFdEXT)self->eglGetProcAddress("glImportSemaphoreFdEXT");
     self->glSignalSemaphoreEXT = (FUNC_glSignalSemaphoreEXT)self->eglGetProcAddress("glSignalSemaphoreEXT");
+    self->glWaitSemaphoreEXT = (FUNC_glWaitSemaphoreEXT)self->eglGetProcAddress("glWaitSemaphoreEXT");
 
     if(!self->eglExportDMABUFImageQueryMESA) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load failed: could not find eglExportDMABUFImageQueryMESA");
@@ -384,36 +289,6 @@ static bool gsr_egl_proc_load_egl(gsr_egl *self) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load failed: could not find glEGLImageTargetTexture2DOES");
         return false;
     }
-
-    return true;
-}
-
-static bool gsr_egl_load_glx(gsr_egl *self, void *library) {
-    const dlsym_assign required_dlsym[] = {
-        { (void**)&self->glXGetProcAddress, "glXGetProcAddress" },
-        { (void**)&self->glXChooseFBConfig, "glXChooseFBConfig" },
-        { (void**)&self->glXMakeContextCurrent, "glXMakeContextCurrent" },
-        { (void**)&self->glXCreateNewContext, "glXCreateNewContext" },
-        { (void**)&self->glXDestroyContext, "glXDestroyContext" },
-        { (void**)&self->glXSwapBuffers, "glXSwapBuffers" },
-
-        { NULL, NULL }
-    };
-
-    if(!dlsym_load_list(library, required_dlsym)) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load failed: missing required symbols in libGLX.so.0");
-        return false;
-    }
-
-    self->glXCreateContextAttribsARB = (FUNC_glXCreateContextAttribsARB)self->glXGetProcAddress((const unsigned char*)"glXCreateContextAttribsARB");
-    if(!self->glXCreateContextAttribsARB) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load_glx failed: could not find glXCreateContextAttribsARB");
-        return false;
-    }
-
-    self->glXSwapIntervalEXT = (FUNC_glXSwapIntervalEXT)self->glXGetProcAddress((const unsigned char*)"glXSwapIntervalEXT");
-    self->glXSwapIntervalMESA = (FUNC_glXSwapIntervalMESA)self->glXGetProcAddress((const unsigned char*)"glXSwapIntervalMESA");
-    self->glXSwapIntervalSGI = (FUNC_glXSwapIntervalSGI)self->glXGetProcAddress((const unsigned char*)"glXSwapIntervalSGI");
 
     return true;
 }
@@ -485,6 +360,10 @@ static bool gsr_egl_load_gl(gsr_egl *self, void *library) {
         { (void**)&self->glDebugMessageCallback, "glDebugMessageCallback" },
         { (void**)&self->glScissor, "glScissor" },
         { (void**)&self->glReadPixels, "glReadPixels" },
+        { (void**)&self->glReadBuffer, "glReadBuffer" },
+        { (void**)&self->glFenceSync, "glFenceSync" },
+        { (void**)&self->glClientWaitSync, "glClientWaitSync" },
+        { (void**)&self->glDeleteSync, "glDeleteSync" },
         { (void**)&self->glMapBufferRange, "glMapBufferRange" },
         { (void**)&self->glUnmapBuffer, "glUnmapBuffer" },
         { (void**)&self->glGetIntegerv, "glGetIntegerv" },
@@ -511,47 +390,13 @@ static void debug_callback(unsigned int source, unsigned int type, unsigned int 
         gsr_log(GSR_LOG_LEVEL_INFO, "gl callback: %s type = 0x%x, severity = 0x%x, message = %s", type == GL_DEBUG_TYPE_ERROR ? "** GL ERROR **" : "", type, severity, message);
 }
 
-/* TODO: check for glx swap control extension string (GLX_EXT_swap_control, etc) */
-static void set_vertical_sync_enabled(gsr_egl *egl, int enabled) {
-    int result = 0;
-
-    if(egl->glXSwapIntervalEXT) {
-        assert(gsr_window_get_display_server(egl->window) == GSR_DISPLAY_SERVER_X11);
-        Display *display = gsr_window_get_display(egl->window);
-        const Window window = (Window)gsr_window_get_window(egl->window);
-        egl->glXSwapIntervalEXT(display, window, enabled ? 1 : 0);
-    } else if(egl->glXSwapIntervalMESA) {
-        result = egl->glXSwapIntervalMESA(enabled ? 1 : 0);
-    } else if(egl->glXSwapIntervalSGI) {
-        result = egl->glXSwapIntervalSGI(enabled ? 1 : 0);
-    } else {
-        static int warned = 0;
-        if (!warned) {
-            warned = 1;
-            gsr_log(GSR_LOG_LEVEL_WARNING, "setting vertical sync not supported");
-        }
-    }
-
-    if(result != 0)
-        gsr_log(GSR_LOG_LEVEL_WARNING, "setting vertical sync failed");
-}
-
 static void gsr_egl_disable_vsync(gsr_egl *self) {
-    switch(self->context_type) {
-        case GSR_GL_CONTEXT_TYPE_EGL: {
-            self->eglSwapInterval(self->egl_display, 0);
-            break;
-        }
-        case GSR_GL_CONTEXT_TYPE_GLX: {
-            set_vertical_sync_enabled(self, 0);
-            break;
-        }
-    }
+    self->eglSwapInterval(self->egl_display, 0);
 }
 
 bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bool enable_debug, const char *card_path) {
+    (void)is_monitor_capture;
     memset(self, 0, sizeof(gsr_egl));
-    self->context_type = GSR_GL_CONTEXT_TYPE_EGL;
     self->window = window;
 
 #ifdef _WIN32
@@ -562,8 +407,6 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load: failed to load libEGL.dll / EGL.dll");
         goto fail;
     }
-
-    self->glx_library = NULL;
 
     self->gl_library = platform_dlopen("libGLESv2.dll");
     if(!self->gl_library)
@@ -580,8 +423,6 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
         goto fail;
     }
 
-    self->glx_library = dlopen("libGLX.so.0", RTLD_LAZY);
-
     self->gl_library = dlopen("libGL.so.1", RTLD_LAZY);
     if(!self->gl_library) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_egl_load: failed to load libGL.so.1, error: %s", dlerror());
@@ -592,12 +433,6 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
     if(!gsr_egl_load_egl(self, self->egl_library))
         goto fail;
 
-#ifndef _WIN32
-    /* In some distros (alpine for example libGLX doesn't exist, but libGL can be used instead) */
-    if(!gsr_egl_load_glx(self, self->glx_library ? self->glx_library : self->gl_library))
-        goto fail;
-#endif
-
     if(!gsr_egl_load_gl(self, self->gl_library))
         goto fail;
 
@@ -606,8 +441,7 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
 
     self->eglBindAPI(EGL_OPENGL_ES_API);
 
-    /* On x11 every monitor is part of one framebuffer on the gpu that the display server runs on and nvfbc requires that gpu as well,
-       but on wayland the monitor to capture can be connected to another gpu than the one that the display server runs on */
+    /* On wayland the monitor to capture can be connected to another gpu than the one that the display server runs on */
     const bool use_monitor_gpu = card_path && card_path[0] != '\0' && gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_WAYLAND;
     bool display_created = false;
 #ifdef _WIN32
@@ -628,13 +462,6 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
 
     if(!gl_get_gpu_info(self, &self->gpu_info))
         goto fail;
-
-    /* Nvfbc requires glx */
-    if(gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_X11 && is_monitor_capture && self->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA) {
-        self->context_type = GSR_GL_CONTEXT_TYPE_GLX;
-        if(!gsr_egl_switch_to_glx_context(self))
-            goto fail;
-    }
 
     if(enable_debug) {
         self->glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
@@ -681,23 +508,9 @@ void gsr_egl_unload(gsr_egl *self) {
         self->egl_display = NULL;
     }
 
-    if(self->glx_context) {
-        assert(gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_X11);
-        Display *display = gsr_window_get_display(self->window);
-        self->glXMakeContextCurrent(display, None, None, NULL);
-        self->glXDestroyContext(display, self->glx_context);
-        self->glx_context = NULL;
-        self->glx_fb_config = NULL;
-    }
-
     if(self->egl_library) {
         dlclose(self->egl_library);
         self->egl_library = NULL;
-    }
-
-    if(self->glx_library) {
-        dlclose(self->glx_library);
-        self->glx_library = NULL;
     }
 
     if(self->gl_library) {
@@ -718,7 +531,4 @@ void gsr_egl_swap_buffers(gsr_egl *self) {
     self->glFlush();
     // TODO: Use the minimal barrier required
     self->glMemoryBarrier(GL_ALL_BARRIER_BITS); // GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
-    // TODO: This is needed on nvidia because the cursor can flicker otherwise. Find a better solution
-    if(self->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA)
-        self->glFinish();
 }

@@ -23,6 +23,44 @@ or launch the program manually from your window manager startup script.
 
 A program called `sgsr-ui-cli` is also installed when installing this software. This can be used to remotely control the UI. Run `sgsr-ui-cli --help` to list the available commands.
 
+## Running a command on saved files
+The screenshot settings have the option "Command to open the screenshot with" and the replay and recording settings have the option "Command to run on the saved video".
+The command is run in the background with `/bin/sh -c` after the file has been saved, and after it has been moved and renamed by the "Organize ... into folders" and "Name the ... file after the captured application" options.
+These arguments are added to the end of the command:
+* Screenshot: `$1` is the absolute path to the screenshot.
+* Replay and recording: `$1` is the absolute path to the video and `$2` is `replay` for replays and `regular` for recordings. Recordings in a replay or streaming session are also `regular`.
+
+For example this script, set as the command `/home/user/on_video_saved.sh`, moves replays to another directory:
+```sh
+#!/bin/sh
+if [ "$2" = "replay" ]; then
+    mv "$1" /home/user/Replays/
+fi
+```
+On flatpak the command is run on the host system.
+
+## Video editor
+The video editor has these keyboard shortcuts:
+* `Insert`: Insert a section at the current position, the same as the "Insert section" button. If the current position is inside a section then the section is split into two at the current position.
+* `Home`: Set the start of a section at the current position, the same as the "Set start" button.
+* `End`: Set the end of a section at the current position, the same as the "Set end" button.
+* `Delete`: Remove the section at the current position, the same as the "Remove section" button.
+* `Space`: Pause or resume the video.
+* `F`: Toggle fullscreen.
+* `.`: Pause and step one frame forward.
+* `,`: Pause and step one frame backward.
+* `Right`: Seek 5 seconds forward.
+* `Left`: Seek 5 seconds backward.
+
+`.`, `,`, `Right` and `Left` repeat while held down. When "Only play sections" is enabled, frame stepping and seeking skip the parts of the video that are outside of the sections.
+
+The sections are shown in the playback bar. Click or drag in the playback bar to seek.
+Right click and drag in the playback bar to create a section between where the drag starts and ends. A section the drag starts or ends in is cut there, and the part of it that the drag covers is removed. Sections inside the dragged range are removed.
+Left click and drag the edge of a section to move it. Other sections that it then covers are cut or removed in the same way.
+
+Edited videos are rendered with the lowest cpu priority (`SCHED_IDLE`). Rendering uses all of the cpu when nothing else needs it, but games and other programs always run first,
+so rendering takes longer while they keep the cpu busy. This only affects the cpu, video decoding and encoding on the gpu run as usual.
+
 # Dependencies
 GPU Screen Recorder UI uses meson build system so you need to install `meson` to build GPU Screen Recorder UI.
 
@@ -39,12 +77,19 @@ These are the dependencies needed to build GPU Screen Recorder UI:
 * libdbus
 * libpango (pangoft2)
 * setcap (libcap)
+* ffmpeg (libavcodec, libavformat, libavfilter, libavutil, libswresample, libswscale)
+* libva
+
+If GPU Screen Recorder was built with the `-Dffmpeg_shared=true -Dffmpeg_decoding=true` meson options and installed to the same prefix then GPU Screen Recorder UI uses that ffmpeg build instead of the system ffmpeg.
 
 ## Runtime dependencies
 There are also additional dependencies needed at runtime:
 
 * [GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/) (version 5.0.0 or later)
 * [GPU Screen Recorder Notification](https://git.dec05eba.com/gpu-screen-recorder-notification/)
+
+The video editor decodes videos with the GPU when possible and falls back to decoding on the CPU otherwise.
+GPU decoding on AMD and Intel requires a VA-API driver (mesa for AMD, intel-media-driver for Intel) and on NVIDIA it requires the proprietary NVIDIA driver.
 
 ## Translation guide
 GPU Screen Recorder UI uses its own translation system for it. See the `translations/template.txt` file for the translation template.
@@ -53,6 +98,8 @@ Each translation is in its own file based on the locale name, such as `translati
 You can translate the program without building it from source code by copying the translation file to `/usr/share/sgsr-ui/translations/` folder (if installed as a system package) or to `/var/lib/flatpak/app/com.dec05eba.gpu_screen_recorder/current/active/files/share/sgsr-ui/translations/` (if installed as a flatpak).
 
 You can test the translation by using the `LANG` environment variable, for example `LANG=ja sgsr-ui`.
+
+It's ok to machine-translate text for new features until somebody replaces it with human-translated text. There aren't translators available at hand at any time so we shouldn't block progress because of that.
 
 ## Program behavior notes
 By default this program has to grab all keyboards and creates a virtual keyboard (`sgsr-ui virtual keyboard`) to make global hotkeys work on all Wayland compositors.\
@@ -63,11 +110,17 @@ If you are stuck in such a lock where you cant press and keyboard keys you can p
 
 # License
 This software is licensed under GPL-3.0-only, see the LICENSE file for more information.\
-`external/picojson.h` is an external library licensed under 2-clause BSD license.\
-`images/default.cur` it part of the [Adwaita icon theme](https://gitlab.gnome.org/GNOME/adwaita-icon-theme/-/tree/master) which is licensed under `CC BY-SA 3.0`.\
-The controller buttons under `images/` were created by [Julio Cacko](https://juliocacko.itch.io/free-input-prompts) and they are licensed under `CC0 1.0 Universal`.\
-The PlayStation logo under `images/` was created by [ArksDigital](https://arks.itch.io/ps4-buttons) and it's licensed under `CC BY 4.0`.\
-`tools/gsr-game-tracker` builds a native non-steam games list from the [ananicy-rules](https://github.com/CachyOS/ananicy-rules) project which is licensed under `GPL-3.0`.
+`external/picojson.h` is an external library licensed under 2-clause BSD license, see `external_licenses/LICENSE-picojson`.\
+`images/default.cur` it part of the [Adwaita icon theme](https://gitlab.gnome.org/GNOME/adwaita-icon-theme/-/tree/master) which is licensed under `CC BY-SA 3.0`, see `external_licenses/LICENSE-Adwaita-icon-theme`.\
+The controller buttons under `images/` were created by [Julio Cacko](https://juliocacko.itch.io/free-input-prompts) and they are licensed under `CC0 1.0 Universal`, see `external_licenses/LICENSE-Free-Input-Prompts`.\
+The PlayStation logo under `images/` was created by [ArksDigital](https://arks.itch.io/ps4-buttons) and it's licensed under `CC BY 4.0`, see `external_licenses/LICENSE-PS4-Buttons`.\
+The Xbox guide button (`images/xbox_guide.png`) is based on [Kenney's input prompts](https://kenney.nl/assets/input-prompts) and it's licensed under `CC0 1.0 Universal`, see `external_licenses/LICENSE-Kenney-Input-Prompts`.\
+The generic controller buttons (`images/generic_*.png`) are from the [Gamepad Prompt Asset Pack](https://github.com/AL2009man/Gamepad-Prompt-Asset-Pack) by Al. Lopez and they are licensed under `MIT`, see `external_licenses/LICENSE-Gamepad-Prompt-Asset-Pack`.\
+`tools/gsr-game-tracker` builds a native non-steam games list from the [ananicy-rules](https://github.com/CachyOS/ananicy-rules) project which is licensed under `GPL-3.0`, see `external_licenses/LICENSE-ananicy-rules`.\
+The Wayland protocol files under `protocol/` and `depends/mglpp/depends/mgl/protocol/` are licensed under `MIT` and `HPND`, see `external_licenses/LICENSE-wayland-protocols`.\
+`depends/mglpp` is licensed under `MIT`, see `external_licenses/LICENSE-mglpp`.\
+`depends/mglpp/depends/mgl` is licensed under `MIT`, see `external_licenses/LICENSE-mgl`.\
+`depends/mglpp/depends/mgl/external/stb_image.h` is licensed under `MIT` or public domain, see `external_licenses/LICENSE-stb_image`.
 
 # Reporting bugs, contributing patches, questions or donation
 See [https://git.dec05eba.com/?p=about](https://git.dec05eba.com/?p=about).\
@@ -82,7 +135,7 @@ I'm looking for somebody that can create sound effects for the notifications.
 
 # Known issues
 * The background of the UI is black when opening the UI while a Wayland application is focused on COSMIC. This is an issue with COSMIC.
-* When the program is first installed and launched on GNOME the game name (folder) is just "Game" instead of the actual game name (window title). To fix this you have to logout and login once after the initial install, to load the gnome extension that is installed on the system.
+* When the program is first installed and launched on GNOME the game name (folder) is just "Desktop" instead of the actual game name (window title). To fix this you have to logout and login once after the initial install, to load the gnome extension that is installed on the system.
 
 # FAQ
 ## I use a non-qwerty keyboard layout and I have an issue with incorrect keys registered in the software

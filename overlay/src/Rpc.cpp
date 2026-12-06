@@ -11,6 +11,9 @@
 #include <sys/un.h>
 
 namespace gsr {
+    static const int connect_timeout_ms = 1000;
+    static const int write_timeout_ms = 1000;
+
     static bool build_abstract_address(const char *name, struct sockaddr_un *addr, socklen_t *addrlen_out) {
         char dir[PATH_MAX];
         const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
@@ -116,24 +119,25 @@ namespace gsr {
             return RpcOpenResult::ERROR;
         }
 
-        while(true) {
-            if(connect(socket_fd, (struct sockaddr*)&addr, addrlen) == -1) {
-                const int err = errno;
-                if(err == EWOULDBLOCK) {
-                    usleep(10 * 1000);
-                } else {
-                    close(socket_fd);
-                    socket_fd = 0;
-                    if(err != ENOENT && err != ECONNREFUSED)
-                        fprintf(stderr, "Error: Rpc::open: failed to connect, error: %s\n", strerror(err));
-                    return RpcOpenResult::ERROR;
-                }
-            } else {
-                break;
-            }
-        }
+        for(int waited_ms = 0;; waited_ms += 10) {
+            if(connect(socket_fd, (struct sockaddr*)&addr, addrlen) == 0)
+                return RpcOpenResult::OK;
 
-        return RpcOpenResult::OK;
+            const int err = errno;
+            if(err == EWOULDBLOCK && waited_ms < connect_timeout_ms) {
+                usleep(10 * 1000);
+                continue;
+            }
+
+            close(socket_fd);
+            socket_fd = 0;
+            if(err == EWOULDBLOCK)
+                return RpcOpenResult::NOT_RESPONDING;
+
+            if(err != ENOENT && err != ECONNREFUSED)
+                fprintf(stderr, "Error: Rpc::open: failed to connect, error: %s\n", strerror(err));
+            return RpcOpenResult::ERROR;
+        }
     }
 
     bool Rpc::write(const char *str, size_t size) {
@@ -142,11 +146,18 @@ namespace gsr {
             return false;
         }
 
-        ssize_t offset = 0;
-        while(offset < (ssize_t)size) {
-            const ssize_t bytes_written = ::write(socket_fd, str + offset, size - offset);
-            if(bytes_written > 0)
+        size_t offset = 0;
+        while(offset < size) {
+            const ssize_t bytes_written = send(socket_fd, str + offset, size - offset, MSG_NOSIGNAL);
+            if(bytes_written > 0) {
                 offset += bytes_written;
+            } else if(bytes_written == -1 && errno == EWOULDBLOCK) {
+                struct pollfd poll_fd = { socket_fd, POLLOUT, 0 };
+                if(::poll(&poll_fd, 1, write_timeout_ms) <= 0)
+                    return false;
+            } else if(bytes_written == -1 && errno != EINTR) {
+                return false;
+            }
         }
         return true;
     }
@@ -217,8 +228,12 @@ namespace gsr {
         poll_data.buffer_size -= (command_size + 1);
 
         auto it = handlers_by_name.find(name);
-        if(it != handlers_by_name.end())
-            it->second(name);
+        if(it == handlers_by_name.end())
+            return;
+
+        const std::string response = it->second(name);
+        if(!response.empty())
+            send(client_fd, response.data(), response.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
     }
 
     bool Rpc::add_handler(const std::string &name, RpcCallback callback) {

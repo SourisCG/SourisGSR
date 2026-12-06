@@ -24,7 +24,7 @@
 #define TJPF_RGBA 7
 #define TJFLAG_FASTDCT  2048
 
-#define NUM_BUFFERS 2
+#define NUM_BUFFERS 4
 #define NUM_PBOS 2
 
 typedef void* tjhandle;
@@ -60,6 +60,8 @@ typedef struct {
     int dmabuf_fd[NUM_BUFFERS];
     EGLImage dma_image[NUM_BUFFERS];
     unsigned int texture_id[NUM_BUFFERS];
+    bool buffer_held[NUM_BUFFERS];
+    void *buffer_draw_fence[NUM_BUFFERS];
     unsigned int prev_texture_index;
     bool got_first_frame;
 
@@ -94,6 +96,14 @@ static int xioctl(int fd, unsigned long request, void *arg) {
 }
 
 static void gsr_capture_v4l2_stop(gsr_capture_v4l2 *self) {
+    for(int i = 0; i < NUM_BUFFERS; ++i) {
+        if(self->buffer_draw_fence[i]) {
+            self->params.egl->glDeleteSync(self->buffer_draw_fence[i]);
+            self->buffer_draw_fence[i] = NULL;
+        }
+        self->buffer_held[i] = false;
+    }
+
     self->params.egl->glDeleteBuffers(NUM_PBOS, self->pbos);
     for(int i = 0; i < NUM_PBOS; ++i) {
         self->pbos[i] = 0;
@@ -378,6 +388,120 @@ static void gsr_capture_v4l2_update_params(int fd) {
     }
 }
 
+typedef struct {
+    bool covers_drawn_size;
+    uint32_t fps_rank;
+    uint64_t drawn_area;
+    uint64_t camera_area;
+    bool yuyv;
+} gsr_capture_v4l2_setup_rank;
+
+static gsr_capture_v4l2_setup_rank gsr_capture_v4l2_get_setup_rank(const gsr_capture_v4l2_supported_setup *setup, uint32_t camera_fps, vec2i drawn_size_max) {
+    const vec2i camera_size = { setup->resolution.width, setup->resolution.height };
+    const vec2i drawn_size = scale_keep_aspect_ratio(camera_size, drawn_size_max);
+    const uint32_t fps = gsr_capture_v4l2_framerate_to_number(setup->framerate);
+    return (gsr_capture_v4l2_setup_rank){
+        .covers_drawn_size = camera_size.x >= drawn_size.x && camera_size.y >= drawn_size.y,
+        .fps_rank = camera_fps > 0 && fps == camera_fps ? UINT32_MAX : fps,
+        .drawn_area = (uint64_t)drawn_size.x * (uint64_t)drawn_size.y,
+        .camera_area = (uint64_t)camera_size.x * (uint64_t)camera_size.y,
+        .yuyv = setup->pixfmt == GSR_CAPTURE_V4L2_PIXFMT_YUYV,
+    };
+}
+
+static bool gsr_capture_v4l2_setup_rank_is_better(const gsr_capture_v4l2_setup_rank *a, const gsr_capture_v4l2_setup_rank *b) {
+    if(a->covers_drawn_size != b->covers_drawn_size)
+        return a->covers_drawn_size;
+
+    if(a->fps_rank != b->fps_rank)
+        return a->fps_rank > b->fps_rank;
+
+    if(a->covers_drawn_size) {
+        if(a->drawn_area != b->drawn_area)
+            return a->drawn_area > b->drawn_area;
+        if(a->camera_area != b->camera_area)
+            return a->camera_area < b->camera_area;
+    } else if(a->camera_area != b->camera_area) {
+        return a->camera_area > b->camera_area;
+    }
+
+    return a->yuyv && !b->yuyv;
+}
+
+static bool gsr_capture_v4l2_get_best_setup_for_drawn_size(
+    const gsr_capture_v4l2_supported_setup *supported_setups,
+    size_t num_supported_setups,
+    gsr_capture_v4l2_pixfmt pixfmt,
+    uint32_t camera_fps,
+    vec2i drawn_size_max,
+    gsr_capture_v4l2_supported_setup *best_supported_setup)
+{
+    int best_match_index = -1;
+    gsr_capture_v4l2_setup_rank best_match_rank = {0};
+
+    for(size_t i = 0; i < num_supported_setups; ++i) {
+        const gsr_capture_v4l2_supported_setup *setup = &supported_setups[i];
+        if(pixfmt != GSR_CAPTURE_V4L2_PIXFMT_AUTO && pixfmt != setup->pixfmt)
+            continue;
+
+        const gsr_capture_v4l2_setup_rank rank = gsr_capture_v4l2_get_setup_rank(setup, camera_fps, drawn_size_max);
+        if(best_match_index == -1 || gsr_capture_v4l2_setup_rank_is_better(&rank, &best_match_rank)) {
+            best_match_index = i;
+            best_match_rank = rank;
+        }
+    }
+
+    if(best_match_index == -1)
+        return false;
+
+    *best_supported_setup = supported_setups[best_match_index];
+    return true;
+}
+
+static bool gsr_capture_v4l2_resolution_equals(gsr_capture_v4l2_resolution a, gsr_capture_v4l2_resolution b) {
+    return a.width == b.width && a.height == b.height;
+}
+
+static bool gsr_capture_v4l2_resolution_is_smaller(gsr_capture_v4l2_resolution a, gsr_capture_v4l2_resolution b) {
+    return a.width <= b.width && a.height <= b.height && !gsr_capture_v4l2_resolution_equals(a, b);
+}
+
+static bool gsr_capture_v4l2_get_best_setup(
+    const gsr_capture_v4l2 *self,
+    const gsr_capture_v4l2_supported_setup *supported_setups,
+    size_t num_supported_setups,
+    vec2i drawn_size_max,
+    gsr_capture_v4l2_supported_setup *best_supported_setup)
+{
+    const gsr_capture_v4l2_resolution camera_resolution = self->params.camera_resolution;
+    const bool drawn_size_known = drawn_size_max.x > 0 && drawn_size_max.y > 0;
+    if(!drawn_size_known)
+        return gsr_capture_v4l2_get_best_matching_setup(supported_setups, num_supported_setups, self->params.pixfmt, self->params.camera_fps, camera_resolution, best_supported_setup);
+
+    if(!gsr_capture_v4l2_get_best_setup_for_drawn_size(supported_setups, num_supported_setups, self->params.pixfmt, self->params.camera_fps, drawn_size_max, best_supported_setup))
+        return false;
+
+    if(camera_resolution.width == 0 || camera_resolution.height == 0 || gsr_capture_v4l2_resolution_equals(camera_resolution, best_supported_setup->resolution))
+        return true;
+
+    if(!gsr_capture_v4l2_resolution_is_smaller(camera_resolution, best_supported_setup->resolution)) {
+        gsr_log(GSR_LOG_LEVEL_WARNING, "gsr_capture_v4l2_create: camera_width and camera_height (%ux%u) are ignored for %s because they are larger than the resolution that is needed for the size that the camera is drawn at (%dx%d)",
+            camera_resolution.width, camera_resolution.height, self->params.device_path, drawn_size_max.x, drawn_size_max.y);
+        return true;
+    }
+
+    gsr_capture_v4l2_supported_setup camera_resolution_setup;
+    if(!gsr_capture_v4l2_get_best_matching_setup(supported_setups, num_supported_setups, self->params.pixfmt, self->params.camera_fps, camera_resolution, &camera_resolution_setup)
+        || !gsr_capture_v4l2_resolution_equals(camera_resolution_setup.resolution, camera_resolution))
+    {
+        gsr_log(GSR_LOG_LEVEL_WARNING, "gsr_capture_v4l2_create: %s doesn't support the resolution %ux%u (camera_width and camera_height)", self->params.device_path, camera_resolution.width, camera_resolution.height);
+        return true;
+    }
+
+    *best_supported_setup = camera_resolution_setup;
+    return true;
+}
+
 static void gsr_capture_v4l2_set_framerate(int fd, gsr_capture_v4l2_framerate framerate) {
     struct v4l2_streamparm streamparm = {
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
@@ -467,15 +591,23 @@ static bool gsr_capture_v4l2_map_buffer(gsr_capture_v4l2 *self, const struct v4l
 
                 if(!self->dma_image[i]) {
                     self->yuyv_conversion_fallback = true;
-                    self->dma_image[i] = self->params.egl->eglCreateImage(self->params.egl->egl_display, 0, EGL_LINUX_DMA_BUF_EXT, NULL, (intptr_t[]) {
-                        EGL_WIDTH, fmt->fmt.pix.width,
-                        EGL_HEIGHT, fmt->fmt.pix.height,
-                        EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_RG88,
-                        EGL_DMA_BUF_PLANE0_FD_EXT, self->dmabuf_fd[i],
-                        EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
-                        EGL_DMA_BUF_PLANE0_PITCH_EXT, fmt->fmt.pix.bytesperline,
-                        EGL_NONE
-                    });
+                    /*
+                        The yuyv shaders read Y from .r and U/V from .g, i.e. byte 0 -> R, byte 1 -> G.
+                        By the drm fourcc spec that is DRM_FORMAT_GR88. The nvidia driver imports DRM_FORMAT_RG88 with that layout,
+                        while mesa (amd/intel) rejects DRM_FORMAT_RG88 and only accepts DRM_FORMAT_GR88. Try RG88 first to keep the existing nvidia behavior.
+                    */
+                    const uint32_t yuyv_fallback_formats[] = { DRM_FORMAT_RG88, DRM_FORMAT_GR88 };
+                    for(size_t format_index = 0; format_index < sizeof(yuyv_fallback_formats) / sizeof(yuyv_fallback_formats[0]) && !self->dma_image[i]; ++format_index) {
+                        self->dma_image[i] = self->params.egl->eglCreateImage(self->params.egl->egl_display, 0, EGL_LINUX_DMA_BUF_EXT, NULL, (intptr_t[]) {
+                            EGL_WIDTH, fmt->fmt.pix.width,
+                            EGL_HEIGHT, fmt->fmt.pix.height,
+                            EGL_LINUX_DRM_FOURCC_EXT, yuyv_fallback_formats[format_index],
+                            EGL_DMA_BUF_PLANE0_FD_EXT, self->dmabuf_fd[i],
+                            EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+                            EGL_DMA_BUF_PLANE0_PITCH_EXT, fmt->fmt.pix.bytesperline,
+                            EGL_NONE
+                        });
+                    }
 
                     if(!self->dma_image[i]) {
                         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_map_buffer: eglCreateImage failed, error: %d", self->params.egl->eglGetError());
@@ -505,13 +637,13 @@ static bool gsr_capture_v4l2_map_buffer(gsr_capture_v4l2 *self, const struct v4l
                     gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_map_buffer: mmap failed, error: %s", strerror(errno));
                     return false;
                 }
+            }
 
-                // GL_RGBA is intentionally used here instead of GL_RGB, because the performance is much better when using glTexSubImage2D (22% cpu usage compared to 38% cpu usage)
-                self->texture_id[i] = gl_create_texture(self->params.egl, fmt->fmt.pix.width, fmt->fmt.pix.height, GL_RGBA8, GL_RGBA, GL_LINEAR);
-                if(self->texture_id[i] == 0) {
-                    gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_map_buffer: failed to create texture");
-                    return false;
-                }
+            // GL_RGBA is intentionally used here instead of GL_RGB, because the performance is much better when using glTexSubImage2D (22% cpu usage compared to 38% cpu usage)
+            self->texture_id[0] = gl_create_texture(self->params.egl, fmt->fmt.pix.width, fmt->fmt.pix.height, GL_RGBA8, GL_RGBA, GL_LINEAR);
+            if(self->texture_id[0] == 0) {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_map_buffer: failed to create texture");
+                return false;
             }
 
             if(!gsr_capture_v4l2_create_pbos(self, fmt->fmt.pix.width, fmt->fmt.pix.height))
@@ -532,7 +664,7 @@ static bool is_libturbojpeg_library_available(void) {
     return has_libturbojpeg_lib;
 }
 
-static int gsr_capture_v4l2_setup(gsr_capture_v4l2 *self) {
+static int gsr_capture_v4l2_setup(gsr_capture_v4l2 *self, vec2i drawn_size_max) {
     self->fd = open(self->params.device_path, O_RDWR | O_NONBLOCK);
     if(self->fd < 0) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_create: failed to open %s, error: %s", self->params.device_path, strerror(errno));
@@ -576,7 +708,7 @@ static int gsr_capture_v4l2_setup(gsr_capture_v4l2 *self) {
     const size_t num_supported_setups = gsr_capture_v4l2_get_supported_setups(self->fd, supported_setups, 128, has_libturbojpeg_lib);
 
     gsr_capture_v4l2_supported_setup best_supported_setup = {0};
-    if(!gsr_capture_v4l2_get_best_matching_setup(supported_setups, num_supported_setups, self->params.pixfmt, self->params.camera_fps, self->params.camera_resolution, &best_supported_setup)) {
+    if(!gsr_capture_v4l2_get_best_setup(self, supported_setups, num_supported_setups, drawn_size_max, &best_supported_setup)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_create: %s doesn't report any frame resolutions and framerates", self->params.device_path);
         return -1;
     }
@@ -685,7 +817,7 @@ static int gsr_capture_v4l2_setup(gsr_capture_v4l2 *self) {
 static int gsr_capture_v4l2_start(gsr_capture *cap, gsr_capture_metadata *capture_metadata) {
     gsr_capture_v4l2 *self = cap->priv;
 
-    const int result = gsr_capture_v4l2_setup(self);
+    const int result = gsr_capture_v4l2_setup(self, capture_metadata->recording_size);
     if(result != 0) {
         gsr_capture_v4l2_stop(self);
         return result;
@@ -702,8 +834,39 @@ static int gsr_capture_v4l2_start(gsr_capture *cap, gsr_capture_metadata *captur
     return 0;
 }
 
+static void gsr_capture_v4l2_queue_buffer(gsr_capture_v4l2 *self, unsigned int buffer_index) {
+    struct v4l2_buffer buf = {
+        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+        .memory = V4L2_MEMORY_MMAP,
+        .index = buffer_index
+    };
+    xioctl(self->fd, VIDIOC_QBUF, &buf);
+}
+
+static void gsr_capture_v4l2_queue_drawn_buffers(gsr_capture_v4l2 *self, unsigned int buffer_index_to_keep) {
+    for(unsigned int i = 0; i < NUM_BUFFERS; ++i) {
+        if(!self->buffer_held[i] || i == buffer_index_to_keep)
+            continue;
+
+        if(self->buffer_draw_fence[i]) {
+            const unsigned int status = self->params.egl->glClientWaitSync(self->buffer_draw_fence[i], 0, 0);
+            if(status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+                continue;
+
+            self->params.egl->glDeleteSync(self->buffer_draw_fence[i]);
+            self->buffer_draw_fence[i] = NULL;
+        }
+
+        self->buffer_held[i] = false;
+        gsr_capture_v4l2_queue_buffer(self, i);
+    }
+}
+
 static void gsr_capture_v4l2_tick(gsr_capture *cap) {
     gsr_capture_v4l2 *self = cap->priv;
+    if(self->buffer_type == V4L2_BUFFER_TYPE_DMABUF)
+        gsr_capture_v4l2_queue_drawn_buffers(self, self->prev_texture_index);
+
     if(!self->got_first_frame && !self->should_stop) {
         const double timeout_sec = 5.0;
         if(clock_get_monotonic_seconds() - self->capture_start_time >= timeout_sec) {
@@ -728,7 +891,7 @@ static void gsr_capture_v4l2_decode_jpeg_to_texture(gsr_capture_v4l2 *self, cons
         return;
     }
 
-    self->params.egl->glBindTexture(GL_TEXTURE_2D, self->texture_id[buf->index]);
+    self->params.egl->glBindTexture(GL_TEXTURE_2D, self->texture_id[0]);
 
     self->pbo_index = (self->pbo_index + 1) % NUM_PBOS;
     const unsigned int next_pbo_index = (self->pbo_index + 1) % NUM_PBOS;
@@ -759,10 +922,10 @@ static int gsr_capture_v4l2_capture(gsr_capture *cap, gsr_capture_metadata *capt
         .memory = V4L2_MEMORY_MMAP
     };
 
-    xioctl(self->fd, VIDIOC_DQBUF, &buf);
+    const bool dequeued = xioctl(self->fd, VIDIOC_DQBUF, &buf) == 0;
     unsigned int texture_index = buf.index;
 
-    if(buf.bytesused > 0 && !(buf.flags & V4L2_BUF_FLAG_ERROR)) {
+    if(dequeued && buf.bytesused > 0 && !(buf.flags & V4L2_BUF_FLAG_ERROR)) {
         if(!self->got_first_frame)
             gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_v4l2_capture: camera %s is now ready", self->params.device_path);
         self->got_first_frame = true;
@@ -786,7 +949,16 @@ static int gsr_capture_v4l2_capture(gsr_capture *cap, gsr_capture_metadata *capt
     } else {
         texture_index = self->prev_texture_index;
     }
-    xioctl(self->fd, VIDIOC_QBUF, &buf);
+
+    if(dequeued) {
+        if(self->buffer_type == V4L2_BUFFER_TYPE_DMABUF && texture_index == buf.index)
+            self->buffer_held[buf.index] = true;
+        else
+            gsr_capture_v4l2_queue_buffer(self, buf.index);
+    }
+
+    if(self->buffer_type == V4L2_BUFFER_TYPE_DMABUF)
+        gsr_capture_v4l2_queue_drawn_buffers(self, texture_index);
 
     const vec2i output_size = scale_keep_aspect_ratio(self->capture_size, capture_metadata->recording_size);
     const vec2i target_pos = gsr_capture_get_target_position(output_size, capture_metadata);
@@ -794,17 +966,20 @@ static int gsr_capture_v4l2_capture(gsr_capture *cap, gsr_capture_metadata *capt
     self->params.egl->glFlush();
     // TODO: Use the minimal barrier required
     self->params.egl->glMemoryBarrier(GL_ALL_BARRIER_BITS);
-    // TODO: Remove this?
-    if(self->params.egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA)
-        self->params.egl->glFinish();
 
     if(self->buffer_type == V4L2_BUFFER_TYPE_DMABUF) {
         gsr_color_conversion_draw(color_conversion, self->texture_id[texture_index],
             target_pos, output_size,
             (vec2i){0, 0}, self->capture_size, self->capture_size,
             GSR_ROT_0, capture_metadata->flip, self->yuyv_conversion_fallback ? GSR_SOURCE_COLOR_YUYV : GSR_SOURCE_COLOR_RGB, true);
+
+        if(self->buffer_held[texture_index]) {
+            if(self->buffer_draw_fence[texture_index])
+                self->params.egl->glDeleteSync(self->buffer_draw_fence[texture_index]);
+            self->buffer_draw_fence[texture_index] = self->params.egl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
     } else {
-        gsr_color_conversion_draw(color_conversion, self->texture_id[texture_index],
+        gsr_color_conversion_draw(color_conversion, self->texture_id[0],
             target_pos, output_size,
             (vec2i){0, 0}, self->capture_size, self->capture_size,
             GSR_ROT_0, capture_metadata->flip, GSR_SOURCE_COLOR_RGB, false);

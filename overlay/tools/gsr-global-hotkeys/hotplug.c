@@ -2,6 +2,7 @@
 
 /* C stdlib */
 #include <string.h>
+#include <stdio.h>
 
 /* POSIX */
 #include <unistd.h>
@@ -16,15 +17,18 @@ bool hotplug_event_init(hotplug_event *self) {
 
     struct sockaddr_nl nls = {
         .nl_family = AF_NETLINK,
-        .nl_pid = getpid(),
+        .nl_pid = 0,
         .nl_groups = -1
     };
 
-    const int fd = socket(PF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT);
-    if(fd == -1)
+    const int fd = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    if(fd == -1) {
+        perror("Error: hotplug_event_init: socket");
         return false;
+    }
 
     if(bind(fd, (void*)&nls, sizeof(struct sockaddr_nl))) {
+        perror("Error: hotplug_event_init: bind");
         close(fd);
         return false;
     }

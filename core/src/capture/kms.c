@@ -68,12 +68,6 @@ typedef struct {
     bool hdr_luminance_message_shown;
     float hdr_video_max_luminance;
 
-    bool is_x11;
-
-    //int drm_fd;
-    //uint64_t prev_sequence;
-    //bool damaged;
-
     vec2i prev_target_pos;
     vec2i prev_plane_size;
 
@@ -181,8 +175,7 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
     gsr_monitor monitor;
     self->monitor_id.num_connector_ids = 0;
 
-    self->is_x11 = gsr_window_get_display_server(self->params.egl->window) == GSR_DISPLAY_SERVER_X11;
-    const gsr_connection_type connection_type = self->is_x11 ? GSR_CONNECTION_X11 : GSR_CONNECTION_DRM;
+    const gsr_connection_type connection_type = GSR_CONNECTION_DRM;
 
     MonitorCallbackUserdata monitor_callback_userdata = {
         &self->monitor_id,
@@ -202,11 +195,7 @@ static int gsr_capture_kms_start(gsr_capture *cap, gsr_capture_metadata *capture
     drm_monitor_get_display_server_data(self->params.egl->window, &monitor, &self->display_server_monitor_rotation, &monitor_position);
 
     self->capture_pos = monitor.pos;
-    /* Monitor size is already rotated on x11 when the monitor is rotated, no need to apply it ourselves */
-    if(self->is_x11)
-        self->capture_size = monitor.size;
-    else
-        self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
+    self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
     self->monitor_size = self->capture_size;
 
     vec2i capture_size = self->capture_size;
@@ -299,10 +288,9 @@ static bool drm_connector_is_hdr(const gsr_kms_response_item *drm_fd) {
     return drm_fd->has_hdr_metadata && hdr_metadata_is_supported_format(&drm_fd->hdr_metadata);
 }
 
-/* On x11 the x server shows the sdr desktop on an hdr monitor by converting it to hdr with the crtc degamma lut, ctm and gamma lut.
-   The plane then contains sdr content even though the monitor is in hdr mode */
 static bool gsr_capture_kms_plane_is_hdr(const gsr_capture_kms *self, const gsr_kms_response_item *drm_fd) {
-    return drm_connector_is_hdr(drm_fd) && !(self->is_x11 && self->degamma_lut_active);
+    (void)self;
+    return drm_connector_is_hdr(drm_fd);
 }
 
 static void gsr_capture_kms_resolve_crtc_color_properties(gsr_capture_kms *self, uint32_t connector_id) {
@@ -659,16 +647,7 @@ static gsr_kms_response_item* find_monitor_drm(gsr_capture_kms *self, bool *capt
             break;
     }
 
-    /* Will never happen on wayland unless the target monitor has been disconnected. A regular xorg server scans out all monitors
-       from one framebuffer, but an xorg server with a framebuffer per monitor doesn't and the largest plane is then another monitor */
-    if(!drm_fd && self->is_x11) {
-        gsr_kms_response_item *largest_drm = find_largest_drm(self->params.kms_response);
-        if(largest_drm && (int)largest_drm->width >= self->capture_pos.x + self->monitor_size.x && (int)largest_drm->height >= self->capture_pos.y + self->monitor_size.y) {
-            drm_fd = largest_drm;
-            *capture_is_combined_plane = true;
-        }
-    }
-
+    (void)capture_is_combined_plane;
     return drm_fd;
 }
 
@@ -776,31 +755,6 @@ static void render_drm_cursor(gsr_capture_kms *self, gsr_color_conversion *color
     self->params.egl->glDisable(GL_SCISSOR_TEST);
 }
 
-static void render_x11_cursor(gsr_capture_kms *self, gsr_color_conversion *color_conversion, gsr_capture_metadata *capture_metadata, vec2i capture_pos, vec2i target_pos, vec2i output_size) {
-    if(!self->params.x11_cursor->visible)
-        return;
-
-    const vec2d scale = {
-        self->capture_size.x == 0 ? 0 : (double)output_size.x / (double)self->capture_size.x,
-        self->capture_size.y == 0 ? 0 : (double)output_size.y / (double)self->capture_size.y
-    };
-
-    const vec2i cursor_pos = {
-        target_pos.x + (self->params.x11_cursor->position.x - self->params.x11_cursor->hotspot.x - capture_pos.x) * scale.x,
-        target_pos.y + (self->params.x11_cursor->position.y - self->params.x11_cursor->hotspot.y - capture_pos.y) * scale.y
-    };
-
-    self->params.egl->glEnable(GL_SCISSOR_TEST);
-    self->params.egl->glScissor(target_pos.x, target_pos.y, output_size.x, output_size.y);
-
-    gsr_color_conversion_draw(color_conversion, self->params.x11_cursor->texture_id,
-        cursor_pos, (vec2i){self->params.x11_cursor->size.x * scale.x, self->params.x11_cursor->size.y * scale.y},
-        (vec2i){0, 0}, self->params.x11_cursor->size, self->params.x11_cursor->size,
-        GSR_ROT_0, capture_metadata->flip, GSR_SOURCE_COLOR_RGB, false);
-
-    self->params.egl->glDisable(GL_SCISSOR_TEST);
-}
-
 static void gsr_capture_kms_update_capture_size_change(gsr_capture_kms *self, gsr_color_conversion *color_conversion, vec2i target_pos, const gsr_kms_response_item *drm_fd) {
     if(target_pos.x != self->prev_target_pos.x || target_pos.y != self->prev_target_pos.y || drm_fd->src_w != self->prev_plane_size.x || drm_fd->src_h != self->prev_plane_size.y) {
         self->prev_target_pos = target_pos;
@@ -819,13 +773,7 @@ static void gsr_capture_kms_update_connector_ids(gsr_capture_kms *self) {
     self->crtc_connector_id = 0;
 
     self->monitor_id.num_connector_ids = 0;
-    const gsr_connection_type connection_type = self->is_x11 ? GSR_CONNECTION_X11 : GSR_CONNECTION_DRM;
-    // MonitorCallbackUserdata monitor_callback_userdata = {
-    //     &self->monitor_id,
-    //     self->params.display_to_capture, strlen(self->params.display_to_capture),
-    //     0,
-    // };
-    // for_each_active_monitor_output(self->params.egl->window, self->params.egl->card_path, connection_type, monitor_callback, &monitor_callback_userdata);
+    const gsr_connection_type connection_type = GSR_CONNECTION_DRM;
 
     gsr_monitor monitor;
     if(!get_monitor_by_name(self->params.egl->window, self->params.kms_card_path, connection_type, self->params.display_to_capture, &monitor)) {
@@ -842,11 +790,7 @@ static void gsr_capture_kms_update_connector_ids(gsr_capture_kms *self) {
     drm_monitor_get_display_server_data(self->params.egl->window, &monitor, &self->display_server_monitor_rotation, &monitor_position);
 
     self->capture_pos = monitor.pos;
-    /* Monitor size is already rotated on x11 when the monitor is rotated, no need to apply it ourselves */
-    if(self->is_x11)
-        self->capture_size = monitor.size;
-    else
-        self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
+    self->capture_size = rotate_capture_size_if_rotated(self, monitor.size, self->display_server_monitor_rotation);
     self->monitor_size = self->capture_size;
 }
 
@@ -859,6 +803,7 @@ static void gsr_capture_kms_pre_capture(gsr_capture *cap, gsr_capture_metadata *
             error_shown = true;
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_kms_pre_capture: no drm found, capture will fail");
         }
+        color_conversion->schedule_clear = true;
         return;
     }
 
@@ -866,8 +811,10 @@ static void gsr_capture_kms_pre_capture(gsr_capture *cap, gsr_capture_metadata *
 
     self->capture_is_combined_plane = false;
     self->drm_fd = find_monitor_drm(self, &self->capture_is_combined_plane);
-    if(!self->drm_fd)
+    if(!self->drm_fd) {
+        color_conversion->schedule_clear = true;
         return;
+    }
 
     if(self->params.kde_night_light || drm_connector_is_hdr(self->drm_fd))
         gsr_capture_kms_update_crtc_color_ops(self, color_conversion);
@@ -1023,16 +970,7 @@ static int gsr_capture_kms_capture(gsr_capture *cap, gsr_capture_metadata *captu
 
     if(self->params.record_cursor) {
         gsr_kms_response_item *cursor_drm_fd = find_cursor_drm_if_on_monitor(self, self->drm_fd->connector_id, self->capture_is_combined_plane);
-        // The cursor is handled by x11 on x11 instead of using the cursor drm plane because on prime systems with a dedicated nvidia gpu
-        // the cursor plane is not available when the cursor is on the monitor controlled by the nvidia device.
-        // TODO: This doesn't work properly with software cursor on x11 since it will draw the x11 cursor on top of the cursor already in the framebuffer.
-        // Detect if software cursor is used on x11 somehow.
-        if(self->is_x11) {
-            vec2i cursor_monitor_offset = self->capture_pos;
-            cursor_monitor_offset.x += self->params.region_position.x;
-            cursor_monitor_offset.y += self->params.region_position.y;
-            render_x11_cursor(self, color_conversion, capture_metadata, cursor_monitor_offset, self->target_pos, self->output_size);
-        } else if(cursor_drm_fd) {
+        if(cursor_drm_fd) {
             render_drm_cursor(self, color_conversion, capture_metadata, cursor_drm_fd, self->target_pos, self->output_size, framebuffer_size);
         }
     }

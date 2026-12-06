@@ -4,7 +4,11 @@
 #include "gui/CustomRendererWidget.hpp"
 #include "GsrInfo.hpp"
 #include "Config.hpp"
-#include "window_texture.h"
+#include "VideoEditorJobs.hpp"
+#include "VideoPlayerProcess.hpp"
+#include "NotificationPopup.hpp"
+#include "RecordedVideos.hpp"
+#include "gui/VideoEditorContext.hpp"
 #include "WindowUtils.hpp"
 #include "GlobalHotkeys/GlobalHotkeysJoystick.hpp"
 #include "AudioPlayer.hpp"
@@ -43,7 +47,8 @@ namespace gsr {
         REPLAY,
         STREAM,
         SCREENSHOT,
-        NOTICE
+        NOTICE,
+        VIDEO_EDITOR
     };
 
     enum class NotificationLevel {
@@ -64,6 +69,7 @@ namespace gsr {
     };
 
     enum class NotificationSpeed {
+        SLOW,
         NORMAL,
         FAST
     };
@@ -74,10 +80,15 @@ namespace gsr {
         STOP
     };
 
+    struct CapturedApplication {
+        std::string window_title;
+        std::string game_name;
+    };
+
     class Overlay {
     public:
         // |wayland_dpy| is a borrowed Wayland display owned by the caller. It
-        // must outlive the Overlay. Pass nullptr on X11 sessions.
+        // must outlive the Overlay.
         Overlay(std::string resources_path, GsrInfo gsr_info, SupportedCaptureOptions capture_options, egl_functions egl_funcs, struct wl_display *wayland_dpy);
         Overlay(const Overlay&) = delete;
         Overlay& operator=(const Overlay&) = delete;
@@ -109,8 +120,13 @@ namespace gsr {
         void take_screenshot_window();
         void show_notification(const char *str, double timeout_seconds, mgl::Color icon_color, mgl::Color bg_color, NotificationType notification_type, const char *capture_target = nullptr, NotificationLevel notification_level = NotificationLevel::INFO);
         bool is_open() const;
+        bool is_notification_visible() const;
+        RecordingStatus get_recording_status() const;
+        bool is_recording() const;
+        bool is_recording_paused() const;
         bool should_exit(std::string &reason) const;
-        void exit();
+        void exit(std::string_view reason = "");
+        void go_back_to_old_ui();
         void cancel_region_selection();
 
         const Config& get_config() const;
@@ -118,6 +134,9 @@ namespace gsr {
 
         void unbind_all_keyboard_hotkeys();
         void rebind_all_keyboard_hotkeys();
+        void unbind_all_joystick_hotkeys();
+        void recreate_joystick_hotkeys(std::string_view hotkey_enable_option);
+        void rebind_all_joystick_hotkeys();
 
         void set_notification_speed(NotificationSpeed notification_speed);
 
@@ -125,6 +144,7 @@ namespace gsr {
         void open_record_settings_page();
         void open_stream_settings_page();
         void open_screenshot_settings_page();
+        void open_recorded_videos_page();
 
         bool global_hotkeys_ungrab_keyboard = false;
     private:
@@ -133,33 +153,40 @@ namespace gsr {
 
         void hide();
 
-        void handle_x11_events();
         void handle_wayland_events();
         void on_event(mgl::Event &event);
 
         void recreate_global_hotkeys(std::string_view hotkey_option);
         void update_led_indicator_after_settings_change();
+        void reset_portal_selection();
         void recreate_frontpage_ui_components();
         void open_settings_page(int scroll_y = 0);
-        void xi_setup();
-        void handle_xi_events();
+        VideoPlayerContext get_video_player_context();
+        VideoEditorContext get_video_editor_context();
+        std::string get_tool_path(const char *tool_name) const;
+        void on_video_edit_finished(const VideoEditorFinishedJob &finished_job);
         void process_key_bindings(mgl::Event &event);
-        void grab_mouse_and_keyboard();
-        void xi_setup_fake_cursor();
 
         void close_gsr_game_tracker_output();
         void close_gpu_screen_recorder_output();
         int stop_gpu_screen_recorder_process();
 
         double get_time_passed_in_replay_buffer_seconds();
-        void update_notification_process_status();
+        double get_replay_buffer_duration_seconds();
+        double get_recording_duration_seconds();
+        uint32_t get_active_ui_timers() const;
+        void update_ui_timers();
         std::string get_focused_game_name(const FocusedWindow &focused_window);
         void rename_file_to_game_name(std::string &filepath, const std::string &game_name);
         void save_video_in_current_game_directory(std::string &video_filepath, const std::string &game_name, NotificationType notification_type);
-        bool organize_captured_file(std::string &filepath, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type);
+        CapturedApplication get_captured_application();
+        bool organize_captured_file(std::string &filepath, const CapturedApplication &captured_application, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type);
+        bool save_recorded_video(std::string &filepath, RecordedVideoType type, const std::string &organize_into_folders, const std::string &name_after_captured_application, NotificationType notification_type);
         void on_replay_saved(const char *replay_saved_filepath);
         void process_gsr_game_tracker_output();
         void process_gsr_output();
+        void process_remaining_replay_recording_output();
+        void process_gsr_output_line(char *line);
         void on_gsr_process_error(int exit_code, NotificationType notification_type);
         void update_gsr_process_status();
         void update_gsr_screenshot_process_status();
@@ -189,19 +216,16 @@ namespace gsr {
         void on_press_save_replay_custom();
         void on_press_save_replay_1_min_replay();
         void on_press_save_replay_10_min_replay();
-        bool is_recording() const;
         bool on_press_start_replay(bool disable_notification, bool finished_selection, bool launched_manually = false);
         void on_press_start_record(bool finished_selection, RecordForceType force_type);
         void on_press_start_stream(bool finished_selection);
         void on_press_take_screenshot(bool finished_selection, ScreenshotForceType force_type);
-        bool update_compositor_texture(const Monitor &monitor);
 
         void add_region_command(std::vector<const char*> &args, char *region_str, int region_str_size);
         void add_common_gpu_screen_recorder_args(std::vector<const char*> &args, const MainConfig &main_config, const RecordOptions &record_options, const std::vector<std::string> &audio_tracks, const std::string &video_bitrate, const char *region, char *region_str, int region_str_size, const std::string &region_area_option, RecordForceType force_type = RecordForceType::NONE);
 
         std::string get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options);
 
-        void force_window_on_top();
         void stop_region_selection();
     private:
         using KeyBindingCallback = std::function<void()>;
@@ -219,57 +243,46 @@ namespace gsr {
         Config current_recording_config;
 
         std::string gsr_icon_path;
+        std::string video_editor_icon_path;
 
         bool visible = false;
 
-        mgl::Texture window_texture_texture;
-        mgl::Sprite window_texture_sprite;
         mgl::Texture screenshot_texture;
         mgl::Sprite screenshot_sprite;
         mgl::Rectangle bg_screenshot_overlay;
 
-        mgl::Texture cursor_texture;
-        mgl::Sprite cursor_sprite;
-        mgl::vec2i cursor_hotspot;
-
-        WindowTexture window_texture;
         PageStack page_stack;
         mgl::Rectangle top_bar_background;
         mgl::Text top_bar_text;
         mgl::Sprite logo_sprite;
         CustomRendererWidget close_button_widget;
         bool close_button_pressed_inside = false;
-        uint64_t default_cursor = 0;
 
         pid_t gpu_screen_recorder_process = -1;
-        pid_t notification_process = -1;
         int gpu_screen_recorder_process_output_fd = -1;
         FILE *gpu_screen_recorder_process_output_file = nullptr;
         pid_t gpu_screen_recorder_screenshot_process = -1;
+
+        NotificationPopup notification_popup;
 
         DropdownButton *replay_dropdown_button_ptr = nullptr;
         DropdownButton *record_dropdown_button_ptr = nullptr;
         DropdownButton *stream_dropdown_button_ptr = nullptr;
 
-        mgl::Clock force_window_on_top_clock;
+        double force_window_on_top_time = 0.0;
 
         RecordingStatus recording_status = RecordingStatus::NONE;
         bool paused = false;
         mgl::Clock paused_clock;
         double paused_total_time_seconds = 0.0;
 
-        mgl::Clock replay_status_update_clock;
+        double replay_status_update_time = 0.0;
         std::string power_supply_online_filepath;
         bool power_supply_connected = false;
         bool replay_program_startup_power_supply_connected = false;
 
         std::string record_filepath;
         std::string screenshot_filepath;
-
-        Display *xi_display = nullptr;
-        int xi_opcode = 0;
-        XEvent *xi_input_xev = nullptr;
-        XEvent *xi_output_xev = nullptr;
 
         std::array<KeyBinding, 1> key_bindings;
         bool drawn_first_frame = false;
@@ -280,18 +293,11 @@ namespace gsr {
         mgl::vec2i window_size = { 1280, 720 };
         mgl::vec2i window_pos = { 0, 0 };
 
-        mgl::Clock show_overlay_clock;
+        double show_overlay_time = 0.0;
         double show_overlay_timeout_seconds = 0.0;
 
         std::unique_ptr<GlobalHotkeys> global_hotkeys = nullptr;
         std::unique_ptr<GlobalHotkeysJoystick> global_hotkeys_js = nullptr;
-        Display *x11_dpy = nullptr;
-        XEvent x11_xev;
-        // True when the overlay window is a native Wayland surface (wlr-layer-shell)
-        // rather than an X11 window. Many X11-only operations (XGrabPointer,
-        // XChangeProperty on the overlay window, click-through atoms, …) are
-        // skipped when this is set.
-        bool wayland_native_overlay = false;
 
         int gsr_game_tracker_process_output_fd = -1;
         FILE *gsr_game_tracker_process_output_file = nullptr;
@@ -301,10 +307,11 @@ namespace gsr {
         // Empty if no game is running or the name couldn't be resolved
         std::string tracked_game_name;
         bool game_running = false;
+        double game_tracker_status_updated_start_time = 0.0;
 
         struct wl_display *wayland_dpy = nullptr;
 
-        mgl::Clock replay_save_clock;
+        double replay_save_time = 0.0;
         bool replay_save_show_notification = false;
         ReplayStartupMode replay_startup_mode = ReplayStartupMode::TURN_ON_AT_SYSTEM_STARTUP;
         bool replay_launched_manually = false;
@@ -316,6 +323,9 @@ namespace gsr {
         bool replay_restart_on_save = false;
 
         mgl::Clock recording_duration_clock;
+        mgl::Clock streaming_duration_clock;
+        mgl::Clock ui_timers_update_clock;
+        uint32_t shown_ui_timers = 0;
 
         AudioPlayer audio_player;
     
@@ -329,7 +339,7 @@ namespace gsr {
         std::string screenshot_capture_target;
 
         std::unique_ptr<CursorTracker> cursor_tracker;
-        mgl::Clock cursor_tracker_update_clock;
+        double cursor_tracker_update_time = 0.0;
 
         bool hide_ui = false;
         bool reload_ui = false;
@@ -343,5 +353,6 @@ namespace gsr {
 
         bool supports_window_title = false;
         std::unique_ptr<DesktopEnvironment> desktop_environment;
+        std::unique_ptr<VideoEditorJobs> video_editor_jobs;
     };
 }

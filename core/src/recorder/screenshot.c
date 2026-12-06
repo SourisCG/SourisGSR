@@ -8,8 +8,6 @@
 #include <assert.h>
 #include <unistd.h>
 
-#include <X11/Xlib.h>
-
 #define JPEG_YUV444_QUALITY_THRESHOLD 91
 
 gsr_color_range image_format_to_color_range(gsr_image_format image_format, int image_quality) {
@@ -48,10 +46,13 @@ int gsr_load_plugins(gsr_plugins *plugins, const char **plugin_filepaths, int nu
     plugin_init_params.height = video_size.y;
     plugin_init_params.fps = settings->fps;
     plugin_init_params.color_depth = color_depth == GSR_COLOR_DEPTH_8_BITS ? GSR_PLUGIN_COLOR_DEPTH_8_BITS : GSR_PLUGIN_COLOR_DEPTH_10_BITS;
-    plugin_init_params.graphics_api = egl->context_type == GSR_GL_CONTEXT_TYPE_GLX ? GSR_PLUGIN_GRAPHICS_API_GLX : GSR_PLUGIN_GRAPHICS_API_EGL_ES;
+    plugin_init_params.graphics_api = GSR_PLUGIN_GRAPHICS_API_EGL_ES;
 
     if(!gsr_plugins_init(plugins, plugin_init_params, egl))
         return GSR_ERROR_GENERIC;
+
+    plugins->color_conversion.params.scaler_mode = (int)settings->scaler_mode;
+    plugins->color_conversion.params.cas_sharpness = settings->cas_sharpness;
 
     for(int i = 0; i < num_plugin_filepaths; ++i) {
         if(!gsr_plugins_load_plugin(plugins, plugin_filepaths[i]))
@@ -122,21 +123,14 @@ int gsr_screenshot_take(const gsr_screenshot_params *params) {
     gsr_color_conversion *output_color_conversion = plugins.num_plugins > 0 ? &plugins.color_conversion : &color_conversion;
 
     bool should_stop_error = false;
-    egl->glClear(0);
 
     while(atomic_load(running)) {
         while(gsr_window_process_event(window)) {
-            if(capture_deps->x11_cursor_display && settings->record_cursor)
-                gsr_cursor_on_event(&capture_deps->x11_cursor, gsr_window_get_event_data(window));
-
             for(size_t video_source_index = 0; video_source_index < video_sources->num_items; ++video_source_index) {
                 gsr_video_source *video_source = &video_sources->items[video_source_index];
                 gsr_capture_on_event(video_source->capture, egl);
             }
         }
-
-        if(capture_deps->x11_cursor_display && settings->record_cursor)
-            gsr_cursor_tick(&capture_deps->x11_cursor, DefaultRootWindow(capture_deps->x11_cursor_display));
 
         gsr_capture_deps_cleanup_kms_fds(capture_deps);
 

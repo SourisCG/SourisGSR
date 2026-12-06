@@ -5,6 +5,8 @@ edition = "2021"
 description = "Official Tauri v2 plugin for SourisGSR screen recording and replay buffer"
 license = "GPL-3.0-only"
 
+[workspace]
+
 [dependencies]
 souris-gsr-sdk = { path = "../souris-gsr-sdk", features = ["ffi"] }
 tauri = { version = "2.12", default-features = false }

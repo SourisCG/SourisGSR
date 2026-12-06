@@ -2,12 +2,11 @@
 
 #include "DesktopEnvironment.hpp"
 #include <sys/types.h>
-#include <X11/Xlib.h>
 
 namespace gsr {
     class DesktopEnvironmentGnome : public DesktopEnvironment {
     public:
-        DesktopEnvironmentGnome(Display *dpy) : x11_dpy(dpy) {}
+        DesktopEnvironmentGnome(std::string helper_program_path) : helper_program_path(std::move(helper_program_path)) {}
         DesktopEnvironmentGnome(const DesktopEnvironmentGnome&) = delete;
         DesktopEnvironmentGnome& operator=(const DesktopEnvironmentGnome&) = delete;
         ~DesktopEnvironmentGnome();
@@ -18,6 +17,7 @@ namespace gsr {
     private:
         void shutdown();
     private:
+        std::string helper_program_path;
         pid_t process_id = -1;
         FILE *stdout_file = nullptr;
         int read_fd = -1;
@@ -27,7 +27,5 @@ namespace gsr {
         std::string window_title;
         std::string monitor_name;
         pid_t window_pid = -1;
-
-        Display *x11_dpy = nullptr;
     };
 }

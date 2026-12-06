@@ -53,7 +53,7 @@ namespace gsr {
         const mgl::vec2f size = get_size();
         const mgl::vec2f parent_inner_size = parent_widget ? parent_widget->get_inner_size() : mgl::vec2f(0.0f, 0.0f);
 
-        const float spacing = floor(spacing_scale * get_theme().window_height);
+        const float spacing = get_spacing();
         bool first_visible_widget = true;
         switch(orientation) {
             case Orientation::VERTICAL: {
@@ -149,13 +149,17 @@ namespace gsr {
         spacing_scale = spacing;
     }
 
+    float List::get_spacing() const {
+        return floor(spacing_scale * get_theme().window_height);
+    }
+
     // TODO: Cache result
     mgl::vec2f List::get_size() {
         if(!visible)
             return {0.0f, 0.0f};
 
         mgl::vec2f size;
-        const float spacing = floor(spacing_scale * get_theme().window_height);
+        const float spacing = get_spacing();
         bool first_visible_widget = true;
         switch(orientation) {
             case Orientation::VERTICAL: {

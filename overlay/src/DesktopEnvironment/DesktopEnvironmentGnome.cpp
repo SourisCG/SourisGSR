@@ -25,10 +25,10 @@ namespace gsr {
             return false;
         }
 
-        const char *args[] = { "sgsr-gnome-helper", NULL };
+        const char *args[] = { helper_program_path.c_str(), NULL };
         process_id = exec_program(args, &read_fd, false);
         if(process_id == -1) {
-            fprintf(stderr, "Error: DesktopEnvironmentGnome: failed to execute sgsr-gnome-helper\n");
+            fprintf(stderr, "Error: DesktopEnvironmentGnome: failed to execute %s\n", helper_program_path.c_str());
             return false;
         }
 
@@ -91,23 +91,6 @@ namespace gsr {
         if(!window_title.empty())
             return FocusedWindow{ window_title, window_pid > 0 ? window_pid : -1 };
 
-        fprintf(stderr, "gsr ui: warning: DesktopEnvironmentGnome::get_focused_window: getting the focused window with x11 instead of the extension. Either the extension hasn't loaded yet or a focused window change hasn't occured yet\n");
-        // The gnome extension is not loaded on the first install. In that case fallback to x11.
-        // The user has to logout and in to load the gnome extension.
-        FocusedWindow focused_window;
-        if(!x11_dpy)
-            return focused_window;
-
-        Window window = None;
-        focused_window.title = get_window_name_at_cursor_position(x11_dpy, "sgsr-ui", &window);
-        if(focused_window.title.empty()) {
-            window = None;
-            focused_window.title = get_focused_window_name(x11_dpy, WindowCaptureType::FOCUSED, false, "sgsr-ui", &window);
-        }
-
-        if(window != None)
-            focused_window.pid = get_window_pid(x11_dpy, window);
-
-        return focused_window;
+        return FocusedWindow{};
     }
 }

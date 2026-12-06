@@ -44,6 +44,48 @@ static void test_resolution_presets_and_aspect_ratio(void) {
     /* Explicit WxH with odd numbers aligns to mod-2 */
     assert(souris_scaler_parse_resolution("1279x719", 0, 0, &w, &h, &preset));
     assert(w == 1280 && h == 720);
+
+    /* Ultrawide height-preset fit_aspect_even (3440x1440 with 16384x1080 -> 2580x1080) */
+    souris_scaler_fit_aspect_even(3440, 1440, 16384, 1080, &w, &h);
+    assert(w == 2580 && h == 1080);
+
+    /* Ultrawide explicit box fit_aspect_even (3440x1440 in 1920x1080 -> 1920x804 even mod-2) */
+    souris_scaler_fit_aspect_even(3440, 1440, 1920, 1080, &w, &h);
+    assert(w == 1920 && h == 804);
+    assert((w % 2) == 0 && (h % 2) == 0);
+
+    /* Never upscale above native */
+    souris_scaler_fit_aspect_even(1920, 1080, 3840, 2160, &w, &h);
+    assert(w == 1920 && h == 1080);
+}
+
+static void test_1to1_identity_and_resolve_mode(void) {
+    assert(souris_scaler_resolve_mode(SOURIS_SCALER_AUTO, 1920, 1080, 1920, 1080) == SOURIS_SCALER_BILINEAR);
+    assert(souris_scaler_resolve_mode(SOURIS_SCALER_AUTO, 3840, 2160, 1920, 1080) == SOURIS_SCALER_LANCZOS);
+    assert(souris_scaler_resolve_mode(SOURIS_SCALER_AUTO, 2560, 1440, 1920, 1080) == SOURIS_SCALER_LANCZOS);
+    assert(souris_scaler_resolve_mode(SOURIS_SCALER_AUTO, 3840, 2160, 1280, 720) == SOURIS_SCALER_AREA);
+
+    const int w = 128, h = 96;
+    uint8_t *src = malloc((size_t)w * (size_t)h * 4);
+    uint8_t *dst = malloc((size_t)w * (size_t)h * 4);
+    assert(src && dst);
+
+    for(int y = 0; y < h; ++y) {
+        for(int x = 0; x < w; ++x) {
+            size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 4;
+            src[idx + 0] = (uint8_t)((x * 7 + y * 3) & 0xFF);
+            src[idx + 1] = (uint8_t)((x * 11 + y * 5) & 0xFF);
+            src[idx + 2] = (uint8_t)((x * 13 + y * 17) & 0xFF);
+            src[idx + 3] = 255;
+        }
+    }
+
+    souris_scaler_scale_rgba_cpu(src, w, h, w * 4, dst, w, h, w * 4, SOURIS_SCALER_LANCZOS, 0.5f);
+    assert(memcmp(src, dst, (size_t)w * (size_t)h * 4) == 0);
+    assert(souris_scaler_compute_psnr_rgba(src, dst, w, h, w * 4) >= 99.0);
+
+    free(src);
+    free(dst);
 }
 
 static void test_bitrate_scaling(void) {
@@ -119,10 +161,69 @@ static void test_downscale_quality_vs_bilinear(void) {
     free(dst2_area);
 }
 
+static void test_downscale_ratios_and_cas_smooth_ramp(void) {
+    /* Representative ratios: 1440p->1080p (1.333x), 4K->1080p (2.0x), 4K->720p (3.0x) */
+    const struct {
+        int src_w, src_h;
+        int dst_w, dst_h;
+        const char *label;
+    } cases[] = {
+        { 640, 360, 480, 270, "1440p->1080p (1.33x)" },
+        { 640, 360, 320, 180, "4K->1080p (2.0x)" },
+        { 720, 405, 240, 135, "4K->720p (3.0x)" },
+    };
+
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const int sw = cases[i].src_w, sh = cases[i].src_h;
+        const int dw = cases[i].dst_w, dh = cases[i].dst_h;
+        uint8_t *src = malloc((size_t)sw * (size_t)sh * 4);
+        uint8_t *dst_auto = malloc((size_t)dw * (size_t)dh * 4);
+        uint8_t *dst_bicubic = malloc((size_t)dw * (size_t)dh * 4);
+        uint8_t *dst_bilinear = malloc((size_t)dw * (size_t)dh * 4);
+        uint8_t *dst_cas0 = malloc((size_t)dw * (size_t)dh * 4);
+        uint8_t *dst_cas01 = malloc((size_t)dw * (size_t)dh * 4);
+        assert(src && dst_auto && dst_bicubic && dst_bilinear && dst_cas0 && dst_cas01);
+
+        generate_synthetic_hud_rgba(src, sw, sh, sw * 4);
+
+        souris_scaler_scale_rgba_cpu(src, sw, sh, sw * 4, dst_bilinear, dw, dh, dw * 4, SOURIS_SCALER_BILINEAR, 0.0f);
+        souris_scaler_scale_rgba_cpu(src, sw, sh, sw * 4, dst_auto, dw, dh, dw * 4, SOURIS_SCALER_AUTO, 0.20f);
+        souris_scaler_scale_rgba_cpu(src, sw, sh, sw * 4, dst_bicubic, dw, dh, dw * 4, SOURIS_SCALER_BICUBIC, 0.0f);
+        souris_scaler_scale_rgba_cpu(src, sw, sh, sw * 4, dst_cas0, dw, dh, dw * 4, SOURIS_SCALER_LANCZOS, 0.0f);
+        souris_scaler_scale_rgba_cpu(src, sw, sh, sw * 4, dst_cas01, dw, dh, dw * 4, SOURIS_SCALER_LANCZOS, 0.01f);
+
+        /* Verify alpha preserved and no corrupt values */
+        for(int y = 0; y < dh; ++y) {
+            for(int x = 0; x < dw; ++x) {
+                assert(dst_auto[((size_t)y * (size_t)dw + (size_t)x) * 4 + 3] == 255);
+                assert(dst_bicubic[((size_t)y * (size_t)dw + (size_t)x) * 4 + 3] == 255);
+            }
+        }
+
+        double sharp_bil = souris_scaler_compute_edge_sharpness_rgba(dst_bilinear, dw, dh, dw * 4);
+        double sharp_auto = souris_scaler_compute_edge_sharpness_rgba(dst_auto, dw, dh, dw * 4);
+        double psnr_cas01 = souris_scaler_compute_psnr_rgba(dst_cas0, dst_cas01, dw, dh, dw * 4);
+        printf("test_scaler: %s sharpness bilinear=%.2f vs auto+CAS=%.2f, CAS(0->0.01) PSNR=%.2f dB\n",
+               cases[i].label, sharp_bil, sharp_auto, psnr_cas01);
+
+        assert(sharp_auto >= sharp_bil);
+        assert(psnr_cas01 > 40.0); /* Smooth ramp from 0.0 with no jump at 0.01 */
+
+        free(src);
+        free(dst_auto);
+        free(dst_bicubic);
+        free(dst_bilinear);
+        free(dst_cas0);
+        free(dst_cas01);
+    }
+}
+
 int main(void) {
     test_resolution_presets_and_aspect_ratio();
+    test_1to1_identity_and_resolve_mode();
     test_bitrate_scaling();
     test_downscale_quality_vs_bilinear();
+    test_downscale_ratios_and_cas_smooth_ramp();
     printf("test_scaler: all assertions passed\n");
     return 0;
 }

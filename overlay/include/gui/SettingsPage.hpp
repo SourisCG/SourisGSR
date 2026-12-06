@@ -51,6 +51,7 @@ namespace gsr {
         void on_navigate_away_from_page() override;
 
         std::function<void()> on_config_changed;
+        std::function<void()> on_reset_portal_selection;
     private:
         std::unique_ptr<RadioButton> create_view_radio_button();
         std::unique_ptr<ComboBox> create_record_area_box();
@@ -68,8 +69,7 @@ namespace gsr {
         std::unique_ptr<CheckBox> create_remember_portal_window_checkbox();
         std::unique_ptr<List> create_video_resolution();
         std::unique_ptr<List> create_video_resolution_section();
-        std::unique_ptr<CheckBox> create_restore_portal_session_checkbox();
-        std::unique_ptr<List> create_restore_portal_session_section();
+        std::unique_ptr<List> create_reset_portal_selection_section();
         std::unique_ptr<Widget> create_change_video_resolution_section();
         std::unique_ptr<Widget> create_hdr_warning();
         std::unique_ptr<Widget> create_capture_target_section();
@@ -106,6 +106,8 @@ namespace gsr {
         std::unique_ptr<List> create_video_bitrate();
         std::unique_ptr<ComboBox> create_color_range_box();
         std::unique_ptr<List> create_color_range();
+        std::unique_ptr<ComboBox> create_color_compression_box();
+        std::unique_ptr<List> create_color_compression();
         std::unique_ptr<List> create_video_quality_section();
         std::unique_ptr<ComboBox> create_video_codec_box();
         std::unique_ptr<List> create_video_codec();
@@ -139,6 +141,7 @@ namespace gsr {
         void update_replay_time_text();
         std::unique_ptr<Widget> create_organize_into_folders();
         std::unique_ptr<Widget> create_organize_into_filename();
+        std::unique_ptr<Widget> create_custom_script();
         std::unique_ptr<Label> create_estimated_record_file_size();
         void update_estimated_record_file_size();
         std::unique_ptr<CheckBox> create_led_indicator();
@@ -191,8 +194,9 @@ namespace gsr {
         List *settings_list_ptr = nullptr;
         List *area_size_list_ptr = nullptr;
         List *video_resolution_list_ptr = nullptr;
-        List *restore_portal_session_list_ptr = nullptr;
+        List *reset_portal_selection_list_ptr = nullptr;
         List *color_range_list_ptr = nullptr;
+        List *color_compression_list_ptr = nullptr;
         Widget *video_codec_ptr = nullptr;
         Widget *audio_codec_ptr = nullptr;
         List *framerate_mode_list_ptr = nullptr;
@@ -206,13 +210,13 @@ namespace gsr {
         List *video_bitrate_list_ptr = nullptr;
         CheckBox *change_video_resolution_checkbox_ptr = nullptr;
         ComboBox *color_range_box_ptr = nullptr;
+        ComboBox *color_compression_box_ptr = nullptr;
         ComboBox *video_quality_box_ptr = nullptr;
         ComboBox *video_codec_box_ptr = nullptr;
         ComboBox *audio_codec_box_ptr = nullptr;
         ComboBox *framerate_mode_box_ptr = nullptr;
         RadioButton *view_radio_button_ptr = nullptr;
         CheckBox *record_cursor_checkbox_ptr = nullptr;
-        CheckBox *restore_portal_session_checkbox_ptr = nullptr;
         ComboBox *container_box_ptr = nullptr;
         ComboBox *streaming_service_box_ptr = nullptr;
         List *stream_key_list_ptr = nullptr;
@@ -223,6 +227,7 @@ namespace gsr {
         Label *estimated_file_size_ptr = nullptr;
         RadioButton *organize_folders_radio_button_ptr = nullptr;
         RadioButton *organize_filename_radio_button_ptr = nullptr;
+        Entry *custom_script_entry_ptr = nullptr;
         Button *save_directory_button_ptr = nullptr;
         Entry *twitch_stream_key_entry_ptr = nullptr;
         Entry *youtube_stream_key_entry_ptr = nullptr;
@@ -258,6 +263,7 @@ namespace gsr {
         CheckBox *replay_power_supply_checkbox_ptr = nullptr;
         CheckBox *enable_vulkan_checkbox_ptr = nullptr;
         List *vulkan_video_list_ptr = nullptr;
+        Subsection *general_subsection_ptr = nullptr;
 
         PageStack *page_stack = nullptr;
 

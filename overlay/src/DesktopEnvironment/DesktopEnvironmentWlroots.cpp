@@ -45,8 +45,6 @@ namespace gsr {
         std::string focused_app_id;
         CompositorIpc compositor_ipc = CompositorIpc::NONE;
 
-        Display *x11_dpy = nullptr;
-
         ~Impl() { teardown(); }
         void teardown();
         void recompute_focused_title();
@@ -381,9 +379,8 @@ namespace gsr {
         return probe.found;
     }
 
-    DesktopEnvironmentWlroots::DesktopEnvironmentWlroots(struct wl_display *dpy, Display *x11_dpy) : impl(std::make_unique<Impl>()) {
+    DesktopEnvironmentWlroots::DesktopEnvironmentWlroots(struct wl_display *dpy) : impl(std::make_unique<Impl>()) {
         impl->display = dpy;
-        impl->x11_dpy = x11_dpy;
         impl->compositor_ipc = get_compositor_ipc();
     }
 
@@ -421,23 +418,7 @@ namespace gsr {
         if(!impl->focused_window_title.empty()) {
             switch(impl->compositor_ipc) {
                 case CompositorIpc::NONE: {
-                    fprintf(stderr, "gsr ui: warning: DesktopEnvironmentWlroots::get_focused_window: unknown compositor or compositor doesn't support getting the focused window process id. Trying to get the focused window with x11 instead\n");
-
-                    if(!impl->x11_dpy)
-                        break;
-
-                    FocusedWindow focused_window;
-                    Window window = None;
-                    focused_window.title = get_window_name_at_cursor_position(impl->x11_dpy, "sgsr-ui", &window);
-                    if(focused_window.title.empty()) {
-                        window = None;
-                        focused_window.title = get_focused_window_name(impl->x11_dpy, WindowCaptureType::FOCUSED, false, "sgsr-ui", &window);
-                    }
-
-                    if(window != None)
-                        focused_window.pid = get_window_pid(impl->x11_dpy, window);
-
-                    return focused_window;
+                    break;
                 }
                 case CompositorIpc::HYPRLAND: {
                     pid = hyprctl_get_pid_by_class(impl->focused_app_id.c_str());
@@ -448,16 +429,7 @@ namespace gsr {
                     break;
                 }
                 case CompositorIpc::NIRI: {
-                    // Niri runs x11 applications through xwayland-satellite, so niri reports the pid of xwayland-satellite for them.
-                    // The real pid is only available from the x11 window, where xwayland-satellite uses WM_CLASS as the app id
-                    if(impl->x11_dpy) {
-                        const Window window = get_top_level_window_by_class(impl->x11_dpy, impl->focused_app_id);
-                        if(window != None)
-                            pid = get_window_pid(impl->x11_dpy, window);
-                    }
-
-                    if(pid <= 0)
-                        pid = niri_get_pid_by_class(impl->focused_app_id.c_str());
+                    pid = niri_get_pid_by_class(impl->focused_app_id.c_str());
                     break;
                 }
             }

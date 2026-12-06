@@ -29,6 +29,14 @@ namespace gsr {
         std::string to_string(bool spaces = true, bool modifier_side = true) const;
     };
 
+    struct JoystickHotkey {
+        std::string buttons; // ControllerButton names joined by +, for example "guide+dpad_up". Empty if the hotkey is not set
+        bool hold = false;   // Trigger the hotkey after the buttons have been held for a while instead of immediately
+
+        bool operator==(const JoystickHotkey &other) const;
+        bool operator!=(const JoystickHotkey &other) const;
+    };
+
     struct AudioTrack {
         std::string name;
         std::vector<std::string> audio_inputs; // ids
@@ -57,6 +65,7 @@ namespace gsr {
         int32_t system_volume = 100;
         int32_t app_volume = 100;
         std::string color_range = "limited";
+        std::string pixel_format = "yuv420";
         std::string video_quality = "very_high";
         std::string video_codec = "auto";
         std::string audio_codec = "opus";
@@ -94,9 +103,20 @@ namespace gsr {
         bool wayland_warning_shown = false;
         bool exclude_metadata = false;
         // SourisGSR: system tray icon integrated in sgsr-ui (never in the SDK).
+        bool rounded_corners = true;
         bool show_tray_icon = true;
         std::string hotkeys_enable_option = "enable_hotkeys";
         std::string joystick_hotkeys_enable_option = "disable_hotkeys";
+        std::string joystick_button_icons = "generic";
+        JoystickHotkey joystick_toggle_show_hotkey;
+        JoystickHotkey joystick_toggle_replay_hotkey;
+        JoystickHotkey joystick_save_replay_hotkey;
+        JoystickHotkey joystick_save_1_min_replay_hotkey;
+        JoystickHotkey joystick_save_10_min_replay_hotkey;
+        JoystickHotkey joystick_toggle_record_hotkey;
+        JoystickHotkey joystick_record_pause_unpause_hotkey;
+        JoystickHotkey joystick_stream_start_stop_hotkey;
+        JoystickHotkey joystick_take_screenshot_hotkey;
         std::string tint_color;
         std::string notification_speed = "normal";
         std::string language;
@@ -150,8 +170,9 @@ namespace gsr {
         bool save_video_in_game_folder = false;
         bool name_video_file_after_game = false;
 
-        std::string organize_into_folders = "no";
-        std::string name_after_captured_application = "no";
+        std::string organize_into_folders = "yes_only_games";
+        std::string name_after_captured_application = "yes";
+        std::string custom_script;
 
         std::string save_directory;
         std::string container = "mp4";
@@ -169,8 +190,9 @@ namespace gsr {
         bool save_video_in_game_folder = false;
         bool name_video_file_after_game = false;
 
-        std::string organize_into_folders = "no";
-        std::string name_after_captured_application = "no";
+        std::string organize_into_folders = "yes_only_games";
+        std::string name_after_captured_application = "yes";
+        std::string custom_script;
 
         bool restart_replay_on_save = false;
         bool only_start_replay_if_power_supply_connected = false;
@@ -204,8 +226,8 @@ namespace gsr {
         bool save_screenshot_in_game_folder = false;
         bool name_screenshot_file_after_game = false;
 
-        std::string organize_into_folders = "no";
-        std::string name_after_captured_application = "no";
+        std::string organize_into_folders = "yes_only_games";
+        std::string name_after_captured_application = "yes";
 
         bool save_screenshot_to_clipboard = false;
         bool save_screenshot_to_disk = true;
@@ -219,18 +241,33 @@ namespace gsr {
         std::string custom_script;
     };
 
+    struct VideoEditorConfig {
+        bool only_play_sections = false;
+        int32_t volume = 100;
+        bool precise_cutting = true;
+        std::string device;
+        bool save_in_same_directory_as_video = true;
+        std::string save_directory;
+        std::string recorded_videos_tab = "all";
+
+        // TODO: Remove this in the future
+        std::string gpu = "auto";
+    };
+
     struct Config {
         Config(const SupportedCaptureOptions &capture_options);
         bool operator==(const Config &other);
         bool operator!=(const Config &other);
 
         void set_hotkeys_to_default();
+        void set_joystick_hotkeys_to_default();
 
         MainConfig main_config;
         StreamingConfig streaming_config;
         RecordConfig record_config;
         ReplayConfig replay_config;
         ScreenshotConfig screenshot_config;
+        VideoEditorConfig video_editor_config;
     };
 
     std::optional<Config> read_config(const SupportedCaptureOptions &capture_options);

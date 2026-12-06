@@ -65,20 +65,31 @@ Hardware video encoding uses D3D11 texture sharing with the following selection 
 
 - **System Audio**: `IAudioClient` in loopback mode captures full-fidelity system playback at native sample rate (48000 Hz, stereo).
 - **Microphone**: Direct capture from default communication or user-selected recording endpoints.
-- **Process Audio**: Per-app loopback via Windows 10/11 process loopback audio APIs.
+- **Process Audio (`TargetProcessId`-only)**: Per-app loopback via Windows 10/11 `ActivateAudioInterfaceAsync` (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`) targeting only the selected `TargetProcessId` — never injects into or hooks the game process.
 - **DSP & Volumes**: 0–200% recording-only volume scaling via `souris_gain.c`, OBS-style brickwall soft-knee limiter at -1 dBFS, and real-time dBFS post-fader VU metering. Never modifies the Windows OS mixer.
 
 ---
 
 ## 5. Overlay & ShadowPlay HUD (`overlay/`)
 
-- Runs standalone as `sgsr-ui.exe` (or embedded in tray).
-- **Transparent Layered Window**: Win32 window with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST` and RGB colorkey transparency (`0x010101`).
-- **Global Hotkeys**:
-  - `Alt + F9`: Toggle manual recording (start / stop).
-  - `Alt + F10`: Save instantaneous replay buffer (default: last 5 minutes).
-  - `Alt + F12`: Take screenshot.
-- **System Tray**: Native Windows tray icon with right-click menu and notifications.
+- Runs standalone as `sgsr-ui.exe` (with `Shell_NotifyIconW` system tray icon in `TrayIconWin.cpp`).
+- **Anti-Cheat Hygiene (Zero Injection / Zero Hooks)**:
+  - **Zero DLL injection**, **zero `Present`/D3D11 hooks**, **zero `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks**, **zero kernel drivers**, and **zero `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`**.
+  - **Main Overlay Lifecycle (`SW_HIDE`)**: Implemented in `OverlayWin.cpp`. Whenever the ShadowPlay overlay is closed (`Esc`, Close card, or `Alt+Z`), the window is immediately hidden via `ShowWindow(hwnd, SW_HIDE)` — it NEVER leaves a persistent fullscreen `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT` window active over games.
+  - **Compact Toast Popups (`NotificationPopupWin.cpp`)**: Uses small, tightly bounded `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT` toast windows rendered via GDI+ layered bitmaps (`UpdateLayeredWindow`) that auto-hide on timeout without stealing focus.
+  - **Global Hotkeys (`GlobalHotkeysWin.cpp`)**: Uses Win32 `RegisterHotKey` exclusively on a dedicated message-only window (`HWND_MESSAGE`):
+    - `Alt + Z`: Toggle ShadowPlay overlay (`SW_SHOW` / `SW_HIDE`).
+    - `Alt + F9`: Toggle manual recording (start / stop).
+    - `Alt + F10`: Save instantaneous replay buffer (default: last 5 minutes).
+    - `Alt + Shift + F10`: Toggle Instant Replay.
+    - `Alt + F12`: Take screenshot.
+- **System Tray**: Native Windows tray icon (`Shell_NotifyIconW`) with right-click menu and command queue.
+
+---
+
+## 5.1 Distribution & Code Signing
+
+- For public Windows 11 distribution, sign `sgsr.exe`, `sgsr-cli.exe`, `sgsr-ui.exe`, and `souris_gsr.dll` with an **Authenticode EV or OV code-signing certificate** (SHA-256 + RFC 3161 timestamp) to establish publisher reputation with Windows SmartScreen and anti-cheat telemetry.
 
 ---
 

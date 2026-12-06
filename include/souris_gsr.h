@@ -101,7 +101,7 @@ typedef struct {
     const char *audio_inputs[8]; /* same ids as CLI -a, vol=NN supported, e.g. "default_output|vol=80" */
     int num_audio_inputs;
     /* Recording-only volumes 0-200, OBS style. Never touch the system.
-       start() rejects <0/>200 with INVALID_ARG; hot set_volumes() clamps. */
+       Both start() and set_volumes() reject <0 or >200 with SGSR_ERR_INVALID_ARG. */
     int mic_volume_percent;
     int system_volume_percent;
     int app_volume_percent;
@@ -116,7 +116,7 @@ typedef struct {
     /* Scaler, storage and audio DSP options */
     const char *resolution_preset; /* "720p", "900p", "1080p", "1440p", "native", or "WxH" */
     const char *scaler_mode;       /* "auto", "lanczos", "bicubic", "area", "bilinear" */
-    int cas_sharpness_percent;     /* 0..100 */
+    int cas_sharpness_percent;     /* 0..100, or <0 for default (20%) */
     int separate_audio_tracks;     /* 1 yes, 0 no */
     int audio_limiter;             /* 1 yes, 0 no (default 1) */
     int mic_noise_suppression;     /* 1 yes, 0 no (default 0) */
@@ -165,7 +165,7 @@ sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *p
    Requires a running recorder, else SGSR_ERR_NOT_RUNNING. */
 sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path);
 
-/* Hot 0-200 volumes (recording only). */
+/* Hot 0-200 volumes (recording only). Rejects <0 or >200 with SGSR_ERR_INVALID_ARG. */
 sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app);
 
 /* Query real-time stereo post-fader VU meter levels (OBS-style dBFS) */
