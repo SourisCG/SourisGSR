@@ -15,9 +15,9 @@ int main(void) {
     assert(SUCCEEDED(hr));
 
     // Test 0: Audio backend availability & kind names
-    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_SYSTEM_LOOPBACK), "system") == 0);
-    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_MIC), "mic") == 0);
-    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_APP_LOOPBACK), "app") == 0);
+    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_SYSTEM_LOOPBACK), "wasapi_loopback") == 0);
+    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_MIC), "wasapi_mic") == 0);
+    assert(strcmp(souris_win_audio_kind_name(SOURIS_WIN_AUDIO_APP_LOOPBACK), "wasapi_app") == 0);
     (void)souris_win_audio_available(SOURIS_WIN_AUDIO_SYSTEM_LOOPBACK);
     (void)souris_win_audio_available(SOURIS_WIN_AUDIO_MIC);
     (void)souris_win_audio_available(SOURIS_WIN_AUDIO_APP_LOOPBACK);
