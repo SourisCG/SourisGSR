@@ -109,16 +109,69 @@ jobs:
         run: |
           pip install meson ninja
           choco install pkgconfiglite -y
-      - name: Install vcpkg manifest dependencies (ffmpeg, cppwinrt, angle)
+      - name: Install FFmpeg (prebuilt) and cppwinrt (vcpkg)
         shell: pwsh
         run: |
-          $vcpkgExe = "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
-          if (-not (Test-Path $vcpkgExe)) { $vcpkgExe = "C:\vcpkg\vcpkg.exe" }
-          & $vcpkgExe install --triplet x64-windows
-          "PKG_CONFIG_PATH=$($PWD.Path)\vcpkg_installed\x64-windows\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "LIB=$($PWD.Path)\vcpkg_installed\x64-windows\lib;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "INCLUDE=$($PWD.Path)\vcpkg_installed\x64-windows\include;$env:INCLUDE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$($PWD.Path)\vcpkg_installed\x64-windows\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -L -o C:\ffmpeg.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+          Expand-Archive -Path C:\ffmpeg.zip -DestinationPath C:\ffmpeg-extract -Force
+          $inner = Get-ChildItem -Path C:\ffmpeg-extract -Directory | Select-Object -First 1
+          if (Test-Path C:\ffmpeg) { Remove-Item C:\ffmpeg -Recurse -Force }
+          if ($inner) {
+            Move-Item -Path $inner.FullName -Destination C:\ffmpeg
+            Remove-Item C:\ffmpeg-extract -Recurse -Force
+          } else {
+            Move-Item -Path C:\ffmpeg-extract -Destination C:\ffmpeg
+          }
+          Remove-Item C:\ffmpeg.zip -Force
+
+          $pcDir = "C:\ffmpeg\lib\pkgconfig"
+          New-Item -ItemType Directory -Force -Path $pcDir | Out-Null
+          $libs = @{
+            "libavcodec"    = "avcodec"
+            "libavformat"   = "avformat"
+            "libavutil"     = "avutil"
+            "libswresample" = "swresample"
+            "libavfilter"   = "avfilter"
+          }
+          foreach ($pkg in $libs.Keys) {
+            $pcPath = Join-Path $pcDir "$pkg.pc"
+            if (Test-Path $pcPath) {
+              $content = Get-Content $pcPath -Raw
+              $content = $content -replace '(?m)^prefix=.*', 'prefix=C:/ffmpeg'
+              $content = $content -replace '(?m)^libdir=/.*', 'libdir=${prefix}/lib'
+              $content = $content -replace '(?m)^includedir=/.*', 'includedir=${prefix}/include'
+              Set-Content -Path $pcPath -Value $content -Encoding utf8 -NoNewline
+            } else {
+              $libName = $libs[$pkg]
+              @(
+                "prefix=C:/ffmpeg"
+                "exec_prefix=`${prefix}"
+                "libdir=`${prefix}/lib"
+                "includedir=`${prefix}/include"
+                ""
+                "Name: $pkg"
+                "Description: FFmpeg $pkg"
+                "Version: 61.0.0"
+                "Libs: -L`${libdir} -l$libName"
+                "Cflags: -I`${includedir}"
+              ) | Set-Content -Path $pcPath -Encoding utf8
+            }
+          }
+
+          $vcpkgExe = if ($env:VCPKG_ROOT -and (Test-Path "$env:VCPKG_ROOT\vcpkg.exe")) {
+            "$env:VCPKG_ROOT\vcpkg.exe"
+          } elseif ($env:VCPKG_INSTALLATION_ROOT -and (Test-Path "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe")) {
+            "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
+          } else {
+            "C:\vcpkg\vcpkg.exe"
+          }
+          & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+
+          "C:\ffmpeg\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "PKG_CONFIG_PATH=C:\ffmpeg\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIB=C:\ffmpeg\lib;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INCLUDE=C:\ffmpeg\include;C:\vcpkg-deps\x64-windows\include;$env:INCLUDE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Configure core (sgsr.exe, sgsr-cli.exe, libsouris_gsr)
         working-directory: core
         run: meson setup C:/sgsr-build --vsenv -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
@@ -155,16 +208,69 @@ jobs:
         run: |
           pip install meson ninja
           choco install pkgconfiglite -y
-      - name: Install vcpkg manifest dependencies
+      - name: Install FFmpeg (prebuilt) and cppwinrt (vcpkg)
         shell: pwsh
         run: |
-          $vcpkgExe = "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
-          if (-not (Test-Path $vcpkgExe)) { $vcpkgExe = "C:\vcpkg\vcpkg.exe" }
-          & $vcpkgExe install --triplet x64-windows
-          "PKG_CONFIG_PATH=$($PWD.Path)\vcpkg_installed\x64-windows\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "LIB=$($PWD.Path)\vcpkg_installed\x64-windows\lib;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "INCLUDE=$($PWD.Path)\vcpkg_installed\x64-windows\include;$env:INCLUDE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$($PWD.Path)\vcpkg_installed\x64-windows\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -L -o C:\ffmpeg.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+          Expand-Archive -Path C:\ffmpeg.zip -DestinationPath C:\ffmpeg-extract -Force
+          $inner = Get-ChildItem -Path C:\ffmpeg-extract -Directory | Select-Object -First 1
+          if (Test-Path C:\ffmpeg) { Remove-Item C:\ffmpeg -Recurse -Force }
+          if ($inner) {
+            Move-Item -Path $inner.FullName -Destination C:\ffmpeg
+            Remove-Item C:\ffmpeg-extract -Recurse -Force
+          } else {
+            Move-Item -Path C:\ffmpeg-extract -Destination C:\ffmpeg
+          }
+          Remove-Item C:\ffmpeg.zip -Force
+
+          $pcDir = "C:\ffmpeg\lib\pkgconfig"
+          New-Item -ItemType Directory -Force -Path $pcDir | Out-Null
+          $libs = @{
+            "libavcodec"    = "avcodec"
+            "libavformat"   = "avformat"
+            "libavutil"     = "avutil"
+            "libswresample" = "swresample"
+            "libavfilter"   = "avfilter"
+          }
+          foreach ($pkg in $libs.Keys) {
+            $pcPath = Join-Path $pcDir "$pkg.pc"
+            if (Test-Path $pcPath) {
+              $content = Get-Content $pcPath -Raw
+              $content = $content -replace '(?m)^prefix=.*', 'prefix=C:/ffmpeg'
+              $content = $content -replace '(?m)^libdir=/.*', 'libdir=${prefix}/lib'
+              $content = $content -replace '(?m)^includedir=/.*', 'includedir=${prefix}/include'
+              Set-Content -Path $pcPath -Value $content -Encoding utf8 -NoNewline
+            } else {
+              $libName = $libs[$pkg]
+              @(
+                "prefix=C:/ffmpeg"
+                "exec_prefix=`${prefix}"
+                "libdir=`${prefix}/lib"
+                "includedir=`${prefix}/include"
+                ""
+                "Name: $pkg"
+                "Description: FFmpeg $pkg"
+                "Version: 61.0.0"
+                "Libs: -L`${libdir} -l$libName"
+                "Cflags: -I`${includedir}"
+              ) | Set-Content -Path $pcPath -Encoding utf8
+            }
+          }
+
+          $vcpkgExe = if ($env:VCPKG_ROOT -and (Test-Path "$env:VCPKG_ROOT\vcpkg.exe")) {
+            "$env:VCPKG_ROOT\vcpkg.exe"
+          } elseif ($env:VCPKG_INSTALLATION_ROOT -and (Test-Path "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe")) {
+            "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe"
+          } else {
+            "C:\vcpkg\vcpkg.exe"
+          }
+          & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+
+          "C:\ffmpeg\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "PKG_CONFIG_PATH=C:\ffmpeg\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIB=C:\ffmpeg\lib;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INCLUDE=C:\ffmpeg\include;C:\vcpkg-deps\x64-windows\include;$env:INCLUDE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build Windows libsouris_gsr
         working-directory: core
         shell: pwsh
