@@ -62,6 +62,7 @@ src_lib = [
     'src/souris_scaler.c',
     'src/souris_window_list.c',
     'src/souris_gsr.c',
+    'src/window/window.c',
     # Platform-neutral SourisGSR shims (working stubs on Linux, real
     # implementations live in src/capture/win/ and are added below).
     'src/capture/win_capture_stub.c',
@@ -87,7 +88,6 @@ if is_linux
         'src/codec_query/vaapi.c',
         'src/codec_query/vulkan.c',
         'src/cuda.c',
-        'src/window/window.c',
         'src/window/wayland.c',
         'src/kde_night_light.c',
         'src/wayland_host_bridge.c',

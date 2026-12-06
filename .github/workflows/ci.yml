@@ -179,7 +179,7 @@ jobs:
           "INCLUDE=C:\ffmpeg\include;C:\vcpkg-deps\x64-windows\include;$env:INCLUDE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Configure core (sgsr.exe, sgsr-cli.exe, libsouris_gsr)
         working-directory: core
-        run: meson setup C:/sgsr-build --vsenv -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
+        run: meson setup C:/sgsr-build --vsenv --buildtype=release -Db_vscrt=md -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
       - name: Build core
         run: meson compile -C C:/sgsr-build
       - name: Run Windows core test suites
@@ -285,7 +285,7 @@ jobs:
         working-directory: core
         shell: pwsh
         run: |
-          meson setup C:/sgsr-sdk-core --vsenv -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
+          meson setup C:/sgsr-sdk-core --vsenv --buildtype=release -Db_vscrt=md -Dportal=false -Dapp_audio=false -Dcapabilities=false -Dsystemd=false -Dnvidia_suspend_fix=false
           meson compile -C C:/sgsr-sdk-core souris_gsr
           if ((Test-Path "C:/sgsr-sdk-core/libsouris_gsr.a") -and -not (Test-Path "C:/sgsr-sdk-core/souris_gsr.lib")) {
             Copy-Item "C:/sgsr-sdk-core/libsouris_gsr.a" "C:/sgsr-sdk-core/souris_gsr.lib"

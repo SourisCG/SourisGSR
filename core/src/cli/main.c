@@ -27,7 +27,7 @@
 #ifndef _WIN32
 #include <unistd.h>
 #else
-#include "../include/platform/platform.h"
+#include "../../include/platform/platform.h"
 #define sleep(s) platform_usleep((uint64_t)(s) * 1000000)
 #endif
 #include <malloc.h>
@@ -239,6 +239,7 @@ static void install_signal_handlers(void) {
 #endif
 }
 
+#ifndef _WIN32
 static void set_display_server_environment_variables(void) {
     /* Some users dont have properly setup environments (no display manager that does systemctl --user import-environment DISPLAY WAYLAND_DISPLAY) */
     const char *display = getenv("DISPLAY");
@@ -318,6 +319,10 @@ static void install_cuda_no_stable_perf_limit(void) {
     fwrite(profile_data, 1, strlen(profile_data), f);
     fclose(f);
 }
+#else
+static void set_environment_variables(void) {}
+static void install_cuda_no_stable_perf_limit(void) {}
+#endif
 
 static int validate_args_with_capture_sources(args_parser *arg_parser, const gsr_capture_sources *capture_sources) {
     const Arg *output_resolution_arg = args_parser_get_arg(arg_parser, "-s");
@@ -700,10 +705,12 @@ int main(int argc, char **argv) {
     set_environment_variables();
     install_cuda_no_stable_perf_limit();
 
+#ifndef _WIN32
     if(geteuid() == 0) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "don't run gpu-screen-recorder as the root user");
         _exit(1);
     }
+#endif
 
     args_handlers arg_handlers;
     arg_handlers.version = version_command;
@@ -725,6 +732,7 @@ int main(int argc, char **argv) {
             exit_code = command_exit_code;
             break;
         case ARGS_PARSE_RESULT_OK: {
+#ifndef _WIN32
             if(!arg_parser.settings.low_power) {
                 /* Forces low latency encoding mode. Use this environment variable until vaapi supports setting this as a parameter.
                    The downside of this is that it always uses maximum power, which is not ideal for replay mode that runs on system startup.
@@ -733,6 +741,7 @@ int main(int argc, char **argv) {
                    Some frames end up taking 10 times longer. Seems to be an issue with amd gpu power management when letting the application sleep on the cpu side? */
                 setenv("AMD_DEBUG", "lowlatencyenc", true);
             }
+#endif
 
             exit_code = run(&arg_parser);
             break;

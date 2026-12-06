@@ -660,6 +660,173 @@ void setup_dma_buf_attrs(intptr_t *img_attr, uint32_t format, uint32_t width, ui
     assert(img_attr_index <= 44);
 }
 
+/* TODO: Test with optimus and open kernel modules */
+bool get_nvidia_driver_version(int *major, int *minor) {
+    *major = 0;
+    *minor = 0;
+
+    FILE *f = fopen("/proc/driver/nvidia/version", "rb");
+    if(!f) {
+        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to get nvidia driver version (failed to read /proc/driver/nvidia/version)");
+        return false;
+    }
+
+    char buffer[2048];
+    size_t bytes_read = fread(buffer, 1, sizeof(buffer) - 1, f);
+    buffer[bytes_read] = '\0';
+
+    bool success = false;
+    const char *p = strstr(buffer, "Kernel Module");
+    if(p) {
+        p += 13;
+        int driver_major_version = 0, driver_minor_version = 0;
+        if(sscanf(p, "%d.%d", &driver_major_version, &driver_minor_version) == 2) {
+            *major = driver_major_version;
+            *minor = driver_minor_version;
+            success = true;
+        }
+    }
+
+    if(!success)
+        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to get nvidia driver version");
+
+    fclose(f);
+    return success;
+}
+#else
+void for_each_active_monitor_output(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, active_monitor_callback callback, void *userdata) {
+    (void)card_path;
+    (void)connection_type;
+    if(window && callback)
+        gsr_window_for_each_active_monitor_output_cached(window, callback, userdata);
+}
+
+bool get_monitor_by_name(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, const char *name, gsr_monitor *monitor) {
+    (void)window;
+    (void)card_path;
+    (void)connection_type;
+    (void)name;
+    (void)monitor;
+    return false;
+}
+
+bool monitor_is_disabled(const gsr_window *window, const char *card_path, gsr_connection_type connection_type, const char *name) {
+    (void)window;
+    (void)card_path;
+    (void)connection_type;
+    (void)name;
+    return false;
+}
+
+bool drm_monitor_get_display_server_data(const gsr_window *window, const gsr_monitor *monitor, gsr_monitor_rotation *monitor_rotation, vec2i *monitor_position) {
+    (void)window;
+    (void)monitor;
+    (void)monitor_rotation;
+    (void)monitor_position;
+    return false;
+}
+
+vec2i gsr_monitor_drm_to_logical(const gsr_monitor *monitor, vec2i value) {
+    (void)monitor;
+    return value;
+}
+
+void gsr_dri_cards_get(gsr_dri_cards *self) {
+    if(self)
+        self->num_cards = 0;
+}
+
+bool gsr_get_monitor_card_path(const gsr_window *window, const char *monitor_name, char *card_path) {
+    (void)window;
+    (void)monitor_name;
+    if(card_path)
+        card_path[0] = '\0';
+    return false;
+}
+
+bool gsr_drm_device_paths_equal(const char *path1, const char *path2) {
+    if(!path1 || !path2)
+        return false;
+    return strcmp(path1, path2) == 0;
+}
+
+bool gsr_card_path_get_pci_bus_id(const char *card_path, char *pci_bus_id) {
+    (void)card_path;
+    if(pci_bus_id)
+        pci_bus_id[0] = '\0';
+    return false;
+}
+
+int get_connector_type_by_name(const char *name) {
+    (void)name;
+    return 0;
+}
+
+bool monitor_names_equal(const char *name1, const char *name2) {
+    if(!name1 || !name2)
+        return false;
+    return strcmp(name1, name2) == 0;
+}
+
+int get_connector_type_id_by_name(const char *name) {
+    (void)name;
+    return 0;
+}
+
+uint32_t monitor_identifier_from_type_and_count(int monitor_type_index, int monitor_type_count) {
+    (void)monitor_type_index;
+    (void)monitor_type_count;
+    return 0;
+}
+
+bool gl_get_gpu_info(gsr_egl *egl, gsr_gpu_info *info) {
+    (void)egl;
+    if(info) {
+        memset(info, 0, sizeof(*info));
+        info->vendor = GSR_GPU_VENDOR_UNKNOWN;
+    }
+    return false;
+}
+
+bool gsr_card_path_get_render_path(const char *card_path, char *render_path) {
+    (void)card_path;
+    if(render_path)
+        render_path[0] = '\0';
+    return false;
+}
+
+int create_directory_recursive(char *path) {
+    return platform_mkdir_recursive(path);
+}
+
+int string_array_find_prefix(const char **sub_str_array, int num_sub_strs, const char *str) {
+    (void)sub_str_array;
+    (void)num_sub_strs;
+    (void)str;
+    return -1;
+}
+
+int string_array_find_prefix_case_sensitive(const char **sub_str_array, int num_sub_strs, const char *str) {
+    (void)sub_str_array;
+    (void)num_sub_strs;
+    (void)str;
+    return -1;
+}
+
+int string_array_find_case_sensitive(const char **sub_str_array, int num_sub_strs, const char *str) {
+    (void)sub_str_array;
+    (void)num_sub_strs;
+    (void)str;
+    return -1;
+}
+
+bool get_nvidia_driver_version(int *major, int *minor) {
+    if(major) *major = 0;
+    if(minor) *minor = 0;
+    return false;
+}
+#endif /* !_WIN32 */
+
 vec2i scale_keep_aspect_ratio(vec2i from, vec2i to) {
     if(from.x <= 0 || from.y <= 0)
         return (vec2i){0, 0};
@@ -699,8 +866,8 @@ vec2i gsr_capture_get_target_position(vec2i output_size, gsr_capture_metadata *c
     return target_pos;
 }
 
-
 unsigned int gl_create_texture(gsr_egl *egl, int width, int height, int internal_format, unsigned int format, int filter) {
+    (void)format;
     unsigned int texture_id = 0;
     egl->glGenTextures(1, &texture_id);
     egl->glBindTexture(GL_TEXTURE_2D, texture_id);
@@ -714,41 +881,6 @@ unsigned int gl_create_texture(gsr_egl *egl, int width, int height, int internal
     egl->glBindTexture(GL_TEXTURE_2D, 0);
     return texture_id;
 }
-
-/* TODO: Test with optimus and open kernel modules */
-bool get_nvidia_driver_version(int *major, int *minor) {
-    *major = 0;
-    *minor = 0;
-
-    FILE *f = fopen("/proc/driver/nvidia/version", "rb");
-    if(!f) {
-        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to get nvidia driver version (failed to read /proc/driver/nvidia/version)");
-        return false;
-    }
-
-    char buffer[2048];
-    size_t bytes_read = fread(buffer, 1, sizeof(buffer) - 1, f);
-    buffer[bytes_read] = '\0';
-
-    bool success = false;
-    const char *p = strstr(buffer, "Kernel Module");
-    if(p) {
-        p += 13;
-        int driver_major_version = 0, driver_minor_version = 0;
-        if(sscanf(p, "%d.%d", &driver_major_version, &driver_minor_version) == 2) {
-            *major = driver_major_version;
-            *minor = driver_minor_version;
-            success = true;
-        }
-    }
-
-    if(!success)
-        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to get nvidia driver version");
-
-    fclose(f);
-    return success;
-}
-#endif /* !_WIN32 */
 
 void gsr_string_split(const char *str, char delimiter, gsr_string_split_callback callback, void *userdata) {
     const size_t str_len = strlen(str);
