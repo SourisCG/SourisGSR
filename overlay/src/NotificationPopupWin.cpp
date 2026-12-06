@@ -195,12 +195,13 @@ void NotificationPopup::Impl::render_layered(uint8_t global_alpha) {
         Gdiplus::GraphicsPath bg_path;
         add_rounded_rect_path(bg_path, 1.0f, 1.0f, static_cast<float>(POPUP_WIDTH - 2), static_cast<float>(POPUP_HEIGHT - 2), radius);
 
-        // Dark ShadowPlay-style translucent card
-        Gdiplus::SolidBrush bg_brush(Gdiplus::Color(235, 22, 24, 29));
+        // Dark, high-opacity ShadowPlay-style card. Alpha is kept in the
+        // 240-245 range (0.94-0.96) so the desktop doesn't bleed through.
+        Gdiplus::SolidBrush bg_brush(Gdiplus::Color(242, 18, 20, 24));
         g.FillPath(&bg_brush, &bg_path);
 
         // Subtle border
-        Gdiplus::Pen border_pen(Gdiplus::Color(90, 255, 255, 255), 1.0f);
+        Gdiplus::Pen border_pen(Gdiplus::Color(72, 255, 255, 255), 1.0f);
         g.DrawPath(&border_pen, &bg_path);
 
         // Left accent stripe
@@ -226,8 +227,9 @@ void NotificationPopup::Impl::render_layered(uint8_t global_alpha) {
         Gdiplus::Font title_font(&font_family, 13.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
         Gdiplus::Font msg_font(&font_family, 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
+        // Text is drawn at full opacity; only the global fade may dim it.
         Gdiplus::SolidBrush title_brush(Gdiplus::Color(255, 245, 247, 250));
-        Gdiplus::SolidBrush msg_brush(Gdiplus::Color(220, 196, 203, 214));
+        Gdiplus::SolidBrush msg_brush(Gdiplus::Color(255, 215, 222, 232));
 
         Gdiplus::StringFormat fmt;
         fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
@@ -280,7 +282,8 @@ bool NotificationPopup::show(const NotificationPopupOptions &options) {
     impl->timeout_seconds = std::max(0.5, options.timeout_seconds);
     impl->show_time = std::chrono::steady_clock::now();
     impl->visible = true;
-    impl->current_alpha = 255;
+    // Start fully transparent and let update() fade the card in to full opacity.
+    impl->current_alpha = 0;
 
     impl->render_layered(impl->current_alpha);
     ShowWindow(impl->hwnd, SW_SHOWNOACTIVATE);
@@ -308,7 +311,11 @@ void NotificationPopup::update() {
 
     const auto now = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(now - impl->show_time).count();
-    if (elapsed >= impl->timeout_seconds) {
+
+    // Hold at full opacity for timeout_seconds, then fade out. The window is
+    // only hidden once the fade-out has actually finished (previously the
+    // timeout check hid it before the fade-out branch could ever run).
+    if (elapsed >= impl->timeout_seconds + FADE_OUT_SECONDS) {
         hide();
         return;
     }
@@ -316,9 +323,10 @@ void NotificationPopup::update() {
     double alpha_norm = 1.0;
     if (elapsed < FADE_IN_SECONDS) {
         alpha_norm = elapsed / FADE_IN_SECONDS;
-    } else if (elapsed > impl->timeout_seconds - FADE_OUT_SECONDS) {
-        alpha_norm = std::max(0.0, (impl->timeout_seconds - elapsed) / FADE_OUT_SECONDS);
+    } else if (elapsed >= impl->timeout_seconds) {
+        alpha_norm = 1.0 - (elapsed - impl->timeout_seconds) / FADE_OUT_SECONDS;
     }
+    alpha_norm = std::clamp(alpha_norm, 0.0, 1.0);
 
     const uint8_t target_alpha = static_cast<uint8_t>(std::clamp(alpha_norm * 255.0, 0.0, 255.0));
     if (target_alpha != impl->current_alpha) {

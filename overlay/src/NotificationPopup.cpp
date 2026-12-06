@@ -252,8 +252,9 @@ namespace gsr {
 
         std::vector<uint32_t> base_pixels;
         double timeout_seconds = 5.0;
+        double fade_in_seconds = 0.16;
         double fade_duration_seconds = 0.35;
-        double last_alpha = 1.0;
+        double last_alpha = 0.0;
         std::chrono::steady_clock::time_point show_start_time;
 
         void init_wayland_globals();
@@ -486,9 +487,11 @@ namespace gsr {
         const double hx = width * 0.5;
         const double hy = height * 0.5;
 
-        // ShadowPlay-style dark translucent card with subtle border
-        const uint8_t card_r = 20, card_g = 22, card_b = 26, card_a = 236;
-        const uint8_t border_r = 62, border_g = 68, border_b = 78, border_a = 200;
+        // ShadowPlay-style dark, high-opacity card with subtle border.
+        // Alpha is kept in the 240-245 range (0.94-0.96) so the card stays crisp
+        // and readable instead of letting the desktop bleed through.
+        const uint8_t card_r = 18, card_g = 20, card_b = 24, card_a = 242;
+        const uint8_t border_r = 88, border_g = 94, border_b = 106, border_a = 215;
 
         for(int y = 0; y < height; ++y) {
             for(int x = 0; x < width; ++x) {
@@ -524,7 +527,9 @@ namespace gsr {
         const int content_x = pad_x + accent_bar_width;
         if(has_icon) {
             const int icon_y = (height - icon_size) / 2;
-            blit_image_bilinear(base_pixels, width, height, icon_img, content_x, icon_y, icon_size, icon_size, options.icon_color, options.tint_icon);
+            // Keep the icon at full opacity; only its own shape/coverage may vary.
+            const mgl::Color icon_tint(options.icon_color.r, options.icon_color.g, options.icon_color.b, 255);
+            blit_image_bilinear(base_pixels, width, height, icon_img, content_x, icon_y, icon_size, icon_size, icon_tint, options.tint_icon);
         }
 
         const int text_x = content_x + icon_area_w;
@@ -534,7 +539,7 @@ namespace gsr {
             text_y += title_rect.height + title_gap;
             g_object_unref(title_layout);
         }
-        render_pango_layout_into_argb(base_pixels, width, height, msg_layout, text_x, text_y, mgl::Color(205, 212, 222, 255));
+        render_pango_layout_into_argb(base_pixels, width, height, msg_layout, text_x, text_y, mgl::Color(215, 222, 232, 255));
 
         g_object_unref(msg_layout);
         g_object_unref(pango_context);
@@ -655,13 +660,14 @@ namespace gsr {
         zwlr_layer_surface_v1_set_keyboard_interactivity(impl->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
         zwlr_layer_surface_v1_add_listener(impl->layer_surface, &layer_surface_listener, impl.get());
 
-        wl_surface_commit(impl->surface);
-        wl_display_roundtrip(impl->display);
-
         impl->timeout_seconds = std::max(0.5, options.timeout_seconds);
-        impl->last_alpha = 1.0;
+        // Start fully transparent so update() can fade the card in smoothly to 1.0.
+        impl->last_alpha = 0.0;
         impl->show_start_time = std::chrono::steady_clock::now();
         impl->visible = true;
+
+        wl_surface_commit(impl->surface);
+        wl_display_roundtrip(impl->display);
         return true;
     }
 
@@ -676,17 +682,25 @@ namespace gsr {
 
         const auto now = std::chrono::steady_clock::now();
         const double elapsed = std::chrono::duration<double>(now - impl->show_start_time).count();
-        if(elapsed < impl->timeout_seconds)
-            return;
 
-        const double fade_elapsed = elapsed - impl->timeout_seconds;
-        if(fade_elapsed >= impl->fade_duration_seconds) {
-            hide();
-            return;
+        double alpha = 1.0;
+        if(elapsed < impl->fade_in_seconds) {
+            alpha = elapsed / impl->fade_in_seconds;
+        } else if(elapsed >= impl->timeout_seconds) {
+            const double fade_elapsed = elapsed - impl->timeout_seconds;
+            if(fade_elapsed >= impl->fade_duration_seconds) {
+                hide();
+                return;
+            }
+            alpha = 1.0 - (fade_elapsed / impl->fade_duration_seconds);
         }
+        // Otherwise the card is in its hold phase: alpha is exactly 1.0.
 
-        const double alpha = 1.0 - (fade_elapsed / impl->fade_duration_seconds);
-        impl->commit_with_alpha(alpha);
+        alpha = std::clamp(alpha, 0.0, 1.0);
+        // Commit the fully-opaque frame once the fade-in completes instead of
+        // leaving the surface stuck at the last sub-1.0 fade frame.
+        if(std::abs(alpha - impl->last_alpha) >= 0.001 || (alpha >= 0.999 && impl->last_alpha < 0.999))
+            impl->commit_with_alpha(alpha);
     }
 
     bool NotificationPopup::is_visible() const {
