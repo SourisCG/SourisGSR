@@ -166,7 +166,12 @@ jobs:
           } else {
             "C:\vcpkg\vcpkg.exe"
           }
-          & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+          try {
+            Push-Location C:\
+            & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+          } finally {
+            Pop-Location
+          }
 
           "C:\ffmpeg\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "PKG_CONFIG_PATH=C:\ffmpeg\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -265,7 +270,12 @@ jobs:
           } else {
             "C:\vcpkg\vcpkg.exe"
           }
-          & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+          try {
+            Push-Location C:\
+            & $vcpkgExe install cppwinrt:x64-windows --x-install-root=C:\vcpkg-deps --no-binarycaching
+          } finally {
+            Pop-Location
+          }
 
           "C:\ffmpeg\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "PKG_CONFIG_PATH=C:\ffmpeg\lib\pkgconfig;$env:PKG_CONFIG_PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
