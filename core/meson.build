@@ -19,6 +19,7 @@ endif
 
 if is_windows
     add_project_arguments('-DSOURIS_WINDOWS', language : ['c', 'cpp'])
+    add_project_arguments('-D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS', language : 'cpp')
 endif
 
 src_lib = [

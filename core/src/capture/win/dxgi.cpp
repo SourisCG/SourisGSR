@@ -9,8 +9,8 @@
 #include <stdio.h>
 
 extern "C" {
-#include "capture/win_capture.h"
-#include "log.h"
+#include "../../../include/capture/win_capture.h"
+#include "../../../include/log.h"
 }
 
 struct souris_dxgi_session {

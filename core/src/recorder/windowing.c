@@ -10,6 +10,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef _WIN32
+#define unsetenv(name) _putenv_s((name), "")
+#endif
 
 static bool is_using_prime_run(void) {
     const char *prime_render_offload = getenv("__NV_PRIME_RENDER_OFFLOAD");

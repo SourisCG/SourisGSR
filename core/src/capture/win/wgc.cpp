@@ -21,8 +21,8 @@
 #include <windows.graphics.capture.interop.h>
 
 extern "C" {
-#include "capture/win_capture.h"
-#include "log.h"
+#include "../../../include/capture/win_capture.h"
+#include "../../../include/log.h"
 }
 
 using namespace winrt::Windows::Graphics::Capture;
