@@ -8,6 +8,7 @@
 #include <strings.h>
 #else
 #define strcasecmp _stricmp
+#define strtok_r strtok_s
 #endif
 #include <stdlib.h>
 #include <stdio.h>

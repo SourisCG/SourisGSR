@@ -1,8 +1,10 @@
 #include "../../include/recorder/capture_setup.h"
 #include "../../include/recorder/error.h"
 #include "../../include/recorder/windowing.h"
+#ifndef _WIN32
 #include "../../include/capture/kms.h"
 #include "../../include/capture/v4l2.h"
+#endif
 #ifdef GSR_PORTAL
 #include "../../include/capture/portal.h"
 #endif
@@ -111,21 +113,21 @@ void gsr_capture_deps_deinit(gsr_capture_deps *self) {
 }
 
 void gsr_capture_deps_cleanup_kms_fds(gsr_capture_deps *self) {
+#ifndef _WIN32
     for(int i = 0; i < self->kms_response.num_items; ++i) {
         for(int j = 0; j < self->kms_response.items[i].num_dma_bufs; ++j) {
             gsr_kms_response_dma_buf *dma_buf = &self->kms_response.items[i].dma_buf[j];
-#ifndef _WIN32
             if(dma_buf->fd > 0) {
                 close(dma_buf->fd);
                 dma_buf->fd = 0;
             }
-#else
-            (void)dma_buf;
-#endif
         }
         self->kms_response.items[i].num_dma_bufs = 0;
     }
     self->kms_response.num_items = 0;
+#else
+    (void)self;
+#endif
 }
 
 void gsr_capture_deps_update_kms(gsr_capture_deps *self) {

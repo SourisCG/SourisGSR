@@ -6,6 +6,8 @@ is_linux = build_machine.system() == 'linux'
 cc = meson.get_compiler('c')
 if cc.get_id() != 'msvc'
     add_project_arguments('-Wshadow', language : 'c')
+else
+    add_project_arguments('/experimental:c11atomics', language : 'c')
 endif
 if get_option('buildtype') == 'debug'
     if cc.get_id() != 'msvc'
