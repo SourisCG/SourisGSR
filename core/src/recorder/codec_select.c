@@ -1,12 +1,16 @@
 #include "../../include/recorder/codec_select.h"
 #include "../../include/recorder/error.h"
+#include "../../include/encoder/video/software.h"
+#ifndef _WIN32
 #include "../../include/encoder/video/nvenc.h"
 #include "../../include/encoder/video/vaapi.h"
 #include "../../include/encoder/video/vulkan.h"
-#include "../../include/encoder/video/software.h"
 #include "../../include/codec_query/nvenc.h"
 #include "../../include/codec_query/vaapi.h"
 #include "../../include/codec_query/vulkan.h"
+#else
+#include "../../include/codec_query/win.h"
+#endif
 #include "../../include/log.h"
 
 #include <libavformat/avformat.h>
@@ -26,6 +30,11 @@ gsr_video_encoder* create_video_encoder(gsr_egl *egl, const gsr_recorder_setting
         return video_encoder;
     }
 
+#ifdef _WIN32
+    (void)egl;
+    video_encoder = gsr_video_encoder_create_win(video_codec_to_string(settings->video_codec), color_depth, settings->pixel_format == GSR_PIXEL_FORMAT_YUV444);
+    return video_encoder;
+#else
     if(video_codec_is_vulkan(settings->video_codec)) {
         gsr_video_encoder_vulkan_params params;
         params.egl = egl;
@@ -59,6 +68,7 @@ gsr_video_encoder* create_video_encoder(gsr_egl *egl, const gsr_recorder_setting
     }
 
     return video_encoder;
+#endif
 }
 
 bool get_supported_video_codecs(gsr_egl *egl, gsr_video_codec video_codec, bool use_software_video_encoder, bool cleanup, gsr_supported_video_codecs *video_codecs) {
@@ -71,6 +81,13 @@ bool get_supported_video_codecs(gsr_egl *egl, gsr_video_codec video_codec, bool 
         return true;
     }
 
+#ifdef _WIN32
+    (void)egl;
+    (void)video_codec;
+    (void)cleanup;
+    souris_win_encoder selected_encoder = SOURIS_WIN_ENCODER_AUTO;
+    return gsr_get_supported_video_codecs_win(video_codecs, &selected_encoder);
+#else
     if(video_codec_is_vulkan(video_codec))
         return gsr_get_supported_video_codecs_vulkan(video_codecs, egl->card_path, &egl->vulkan_device_index, cleanup);
 
@@ -86,6 +103,7 @@ bool get_supported_video_codecs(gsr_egl *egl, gsr_video_codec video_codec, bool 
     }
 
     return false;
+#endif
 }
 
 static const AVCodec* get_ffmpeg_video_codec(gsr_video_codec video_codec, gsr_gpu_vendor vendor) {

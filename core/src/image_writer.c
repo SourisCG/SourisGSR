@@ -9,7 +9,17 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
+#ifndef _WIN32
 #include <dlfcn.h>
+#else
+#include "../include/platform/platform.h"
+#define dlopen(name, flags) platform_dlopen(name)
+#define dlsym platform_dlsym
+#define dlclose platform_dlclose
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 0
+#endif
+#endif
 
 #define TJPF_RGBA 7
 #define TJSAMP_444 0

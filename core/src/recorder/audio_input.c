@@ -4,7 +4,11 @@
 #include "../../include/log.h"
 
 #include <string.h>
+#ifndef _WIN32
 #include <strings.h>
+#else
+#define strcasecmp _stricmp
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 

@@ -24,7 +24,12 @@
 #include <math.h>
 #include <assert.h>
 #include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #include <stdatomic.h>
 
 #include <libavutil/time.h>
@@ -803,9 +808,9 @@ static void recorder_poll_replay_save(gsr_recorder *self) {
             self->callbacks.replay_saved(NULL, self->callbacks.userdata);
 
         if(restart_replay && current_save_replay_seconds == GSR_SAVE_REPLAY_SECONDS_FULL) {
-            pthread_mutex_lock(&self->encoder.replay_mutex);
+            platform_mutex_lock(&self->encoder.replay_mutex);
             gsr_replay_buffer_clear(self->encoder.replay_buffer);
-            pthread_mutex_unlock(&self->encoder.replay_mutex);
+            platform_mutex_unlock(&self->encoder.replay_mutex);
         }
     }
 }

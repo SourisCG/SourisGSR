@@ -4,13 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdatomic.h>
-#ifndef _WIN32
-#include <pthread.h>
-#else
 #include "../platform/platform.h"
-typedef platform_thread_t pthread_t;
-typedef platform_mutex_t pthread_mutex_t;
-#endif
 #include "../sound.h"
 #include "../souris_gain.h"
 #include "recording_clock.h"
@@ -47,7 +41,7 @@ struct gsr_audio_device_capture {
     gsr_audio_input audio_input;
     AVFilterContext *src_filter_ctx;
     AVFrame *frame;
-    pthread_t thread;
+    platform_thread_t thread;
     bool thread_created;
     gsr_audio_device_thread_userdata thread_userdata;
     /* SourisGSR: recording-only gain 0.0-1.0, already resolved (per-input
@@ -77,9 +71,9 @@ struct gsr_audio_capture {
     size_t num_tracks;
     size_t capacity_tracks;
 
-    pthread_mutex_t filter_mutex;
+    platform_mutex_t filter_mutex;
     bool filter_mutex_initialized;
-    pthread_t amix_thread;
+    platform_thread_t amix_thread;
     bool amix_thread_created;
     uint8_t *empty_audio;
 

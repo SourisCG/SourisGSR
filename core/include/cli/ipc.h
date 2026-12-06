@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #ifndef _WIN32
 #include <pthread.h>

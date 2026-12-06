@@ -361,9 +361,9 @@ static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audi
                 atomic_store(&self->level, cur * 0.95f + peak * 0.05f);
         }
 
-        pthread_mutex_lock(&self->filter_mutex);
+        platform_mutex_lock(&self->filter_mutex);
         audio_device_send_frame(self, track, device);
-        pthread_mutex_unlock(&self->filter_mutex);
+        platform_mutex_unlock(&self->filter_mutex);
     }
     return true;
 }
@@ -492,7 +492,7 @@ static void* amix_thread(void *userdata) {
     gsr_audio_capture *self = userdata;
     AVFrame *aframe = av_frame_alloc();
     while(atomic_load(self->running)) {
-        pthread_mutex_lock(&self->filter_mutex);
+        platform_mutex_lock(&self->filter_mutex);
         for(size_t i = 0; i < self->num_tracks; ++i) {
             gsr_audio_track *track = &self->tracks[i];
             if(!track->sink)
@@ -500,7 +500,7 @@ static void* amix_thread(void *userdata) {
 
             audio_track_encode_filtered_frames(self, track, aframe);
         }
-        pthread_mutex_unlock(&self->filter_mutex);
+        platform_mutex_unlock(&self->filter_mutex);
         av_usleep(5 * 1000); /* 5 milliseconds */
     }
     av_frame_free(&aframe);
@@ -513,10 +513,7 @@ int gsr_audio_capture_init(gsr_audio_capture *self, gsr_encoder *encoder, gsr_re
     self->clock = clock;
     self->running = running;
 
-    if(pthread_mutex_init(&self->filter_mutex, NULL) != 0) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_audio_capture_init: failed to initialize mutex");
-        return GSR_ERROR_GENERIC;
-    }
+    platform_mutex_init(&self->filter_mutex);
     self->filter_mutex_initialized = true;
 
     return GSR_ERROR_OK;
@@ -542,7 +539,7 @@ void gsr_audio_capture_deinit(gsr_audio_capture *self) {
     }
 
     if(self->filter_mutex_initialized) {
-        pthread_mutex_destroy(&self->filter_mutex);
+        platform_mutex_destroy(&self->filter_mutex);
         self->filter_mutex_initialized = false;
     }
 }
@@ -580,7 +577,7 @@ int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, b
             device->thread_userdata.audio_capture = self;
             device->thread_userdata.track = track;
             device->thread_userdata.device = device;
-            if(pthread_create(&device->thread, NULL, audio_device_thread, &device->thread_userdata) != 0) {
+            if(!platform_thread_create(&device->thread, audio_device_thread, &device->thread_userdata)) {
                 gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create audio thread");
                 return GSR_ERROR_GENERIC;
             }
@@ -589,7 +586,7 @@ int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, b
     }
 
     if(uses_amix) {
-        if(pthread_create(&self->amix_thread, NULL, amix_thread, self) != 0) {
+        if(!platform_thread_create(&self->amix_thread, amix_thread, self)) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create audio mix thread");
             return GSR_ERROR_GENERIC;
         }
@@ -605,14 +602,14 @@ void gsr_audio_capture_join_threads(gsr_audio_capture *self) {
         for(size_t j = 0; j < track->num_audio_devices; ++j) {
             gsr_audio_device_capture *device = &track->audio_devices[j];
             if(device->thread_created) {
-                pthread_join(device->thread, NULL);
+                platform_thread_join(device->thread, NULL);
                 device->thread_created = false;
             }
         }
     }
 
     if(self->amix_thread_created) {
-        pthread_join(self->amix_thread, NULL);
+        platform_thread_join(self->amix_thread, NULL);
         self->amix_thread_created = false;
     }
 }
@@ -620,7 +617,7 @@ void gsr_audio_capture_join_threads(gsr_audio_capture *self) {
 void gsr_audio_capture_flush(gsr_audio_capture *self) {
     AVFrame *aframe = av_frame_alloc();
 
-    pthread_mutex_lock(&self->filter_mutex);
+    platform_mutex_lock(&self->filter_mutex);
     for(size_t i = 0; i < self->num_tracks; ++i) {
         gsr_audio_track *track = &self->tracks[i];
         if(!track->codec_context)
@@ -638,17 +635,17 @@ void gsr_audio_capture_flush(gsr_audio_capture *self) {
         if(avcodec_send_frame(track->codec_context, NULL) >= 0)
             gsr_encoder_receive_packets(self->encoder, track->codec_context, track->pts, track->stream_index);
     }
-    pthread_mutex_unlock(&self->filter_mutex);
+    platform_mutex_unlock(&self->filter_mutex);
 
     av_frame_free(&aframe);
 }
 
 void gsr_audio_capture_lock_filter(gsr_audio_capture *self) {
-    pthread_mutex_lock(&self->filter_mutex);
+    platform_mutex_lock(&self->filter_mutex);
 }
 
 void gsr_audio_capture_unlock_filter(gsr_audio_capture *self) {
-    pthread_mutex_unlock(&self->filter_mutex);
+    platform_mutex_unlock(&self->filter_mutex);
 }
 
 static int audio_track_alloc_devices(gsr_audio_track *self, size_t num_devices) {

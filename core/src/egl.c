@@ -13,9 +13,19 @@
 #include <fcntl.h>
 #include <unistd.h>
 #else
+#include <io.h>
+#include <fcntl.h>
+#define open _open
+#define close _close
+#ifndef O_RDWR
+#define O_RDWR _O_RDWR
+#endif
 #define dlopen(name, flags) platform_dlopen(name)
 #define dlclose(handle) platform_dlclose(handle)
 #define dlerror() "win32 dl error"
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 0
+#endif
 #endif
 #include <assert.h>
 

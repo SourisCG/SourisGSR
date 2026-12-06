@@ -5,7 +5,19 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#include <sys/stat.h>
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+#define creat(path, mode) _creat((path), _S_IREAD | _S_IWRITE)
+#define close _close
+#define write(fd, buf, count) _write((fd), (buf), (unsigned int)(count))
+#define read(fd, buf, count) _read((fd), (buf), (unsigned int)(count))
+#define lseek(fd, offset, whence) _lseeki64((fd), (int64_t)(offset), (whence))
+#else
 #include <unistd.h>
+#endif
 #include <time.h>
 #include <errno.h>
 #include <assert.h>

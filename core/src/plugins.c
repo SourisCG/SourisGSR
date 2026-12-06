@@ -2,7 +2,18 @@
 #include "../include/log.h"
 #include "../include/utils.h"
 #include <string.h>
+#ifndef _WIN32
 #include <dlfcn.h>
+#else
+#include "../include/platform/platform.h"
+#define dlopen(name, flags) platform_dlopen(name)
+#define dlsym platform_dlsym
+#define dlclose platform_dlclose
+#define dlerror() "win32 dl error"
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 0
+#endif
+#endif
 #include <assert.h>
 
 static int color_depth_to_gl_internal_format(gsr_plugin_color_depth color_depth) {

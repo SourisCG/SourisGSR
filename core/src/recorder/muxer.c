@@ -8,6 +8,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #include <libavutil/opt.h>
 #include <libavutil/mastering_display_metadata.h>

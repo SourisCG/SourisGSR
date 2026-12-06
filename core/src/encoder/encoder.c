@@ -13,6 +13,11 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 
+#ifdef _WIN32
+#define strdup _strdup
+#endif
+
+#ifndef _WIN32
 static uint64_t clock_gettime_microseconds(clockid_t clock_id) {
     struct timespec ts;
     ts.tv_sec = 0;
@@ -20,10 +25,18 @@ static uint64_t clock_gettime_microseconds(clockid_t clock_id) {
     clock_gettime(clock_id, &ts);
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
+#endif
 
 static void gsr_write_first_frame_timestamp_file(const char *filepath) {
+#ifdef _WIN32
+    const uint64_t evdev_compatible_ts = (uint64_t)(platform_clock_get_monotonic_seconds() * 1000000.0);
+    struct timespec ts = {0, 0};
+    timespec_get(&ts, TIME_UTC);
+    const uint64_t unix_time_microsec = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+#else
     const uint64_t evdev_compatible_ts = clock_gettime_microseconds(CLOCK_MONOTONIC);
     const uint64_t unix_time_microsec = clock_gettime_microseconds(CLOCK_REALTIME);
+#endif
 
     FILE *file = fopen(filepath, "w");
     if(!file) {
@@ -42,18 +55,10 @@ bool gsr_encoder_init(gsr_encoder *self, gsr_replay_storage replay_storage, size
     self->recording_destination_id_counter = 0;
     self->first_pts = -1;
 
-    if(pthread_mutex_init(&self->file_write_mutex, NULL) != 0) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_init: failed to create mutex");
-        gsr_encoder_deinit(self, false);
-        return false;
-    }
+    platform_mutex_init(&self->file_write_mutex);
     self->file_write_mutex_created = true;
 
-    if(pthread_mutex_init(&self->replay_mutex, NULL) != 0) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_init: failed to create mutex");
-        gsr_encoder_deinit(self, false);
-        return false;
-    }
+    platform_mutex_init(&self->replay_mutex);
     self->replay_mutex_created = true;
 
     if(replay_buffer_num_packets > 0) {
@@ -70,33 +75,33 @@ bool gsr_encoder_init(gsr_encoder *self, gsr_replay_storage replay_storage, size
 
 void gsr_encoder_deinit(gsr_encoder *self, bool exiting)  {
     if(self->file_write_mutex_created)
-        pthread_mutex_lock(&self->file_write_mutex);
+        platform_mutex_lock(&self->file_write_mutex);
     for(size_t i = 0; i < self->num_recording_destinations; ++i) {
         free(self->recording_destinations[i].first_frame_ts_filepath);
         self->recording_destinations[i].first_frame_ts_filepath = NULL;
         self->recording_destinations[i].first_frame_ts_written = false;
     }
     if(self->file_write_mutex_created)
-        pthread_mutex_unlock(&self->file_write_mutex);
+        platform_mutex_unlock(&self->file_write_mutex);
 
     if(self->replay_buffer) {
-        pthread_mutex_lock(&self->replay_mutex);
+        platform_mutex_lock(&self->replay_mutex);
         if(exiting)
             gsr_replay_buffer_destroy_at_exit(self->replay_buffer);
         else
             gsr_replay_buffer_destroy(self->replay_buffer);
         self->replay_buffer = NULL;
-        pthread_mutex_unlock(&self->replay_mutex);
+        platform_mutex_unlock(&self->replay_mutex);
     }
 
     if(self->file_write_mutex_created) {
         self->file_write_mutex_created = false;
-        pthread_mutex_destroy(&self->file_write_mutex);
+        platform_mutex_destroy(&self->file_write_mutex);
     }
 
     if(self->replay_mutex_created) {
         self->replay_mutex_created = false;
-        pthread_mutex_destroy(&self->replay_mutex);
+        platform_mutex_destroy(&self->replay_mutex);
     }
 
     self->num_recording_destinations = 0;
@@ -148,14 +153,14 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
             av_packet->dts = packet_dts_timestamp - self->first_pts;
 
             if(self->replay_buffer) {
-                pthread_mutex_lock(&self->replay_mutex);
+                platform_mutex_lock(&self->replay_mutex);
                 const double time_now = clock_get_monotonic_seconds();
                 if(!gsr_replay_buffer_append(self->replay_buffer, av_packet, time_now))
                     gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_receive_packets: failed to add replay buffer data");
-                pthread_mutex_unlock(&self->replay_mutex);
+                platform_mutex_unlock(&self->replay_mutex);
             }
 
-            pthread_mutex_lock(&self->file_write_mutex);
+            platform_mutex_lock(&self->file_write_mutex);
             const bool is_keyframe = av_packet->flags & AV_PKT_FLAG_KEY;
             for(size_t i = 0; i < self->num_recording_destinations; ++i) {
                 gsr_encoder_recording_destination *recording_destination = &self->recording_destinations[i];
@@ -204,7 +209,7 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
                     gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_receive_packets: failed to write frame index %d to muxer, reason: %s (%d)", av_packet->stream_index, error_buffer, ret);
                 }
             }
-            pthread_mutex_unlock(&self->file_write_mutex);
+            platform_mutex_unlock(&self->file_write_mutex);
 
             av_packet_free(&av_packet);
         } else if (res == AVERROR(EAGAIN)) { // we have no packet
@@ -235,7 +240,7 @@ size_t gsr_encoder_add_recording_destination(gsr_encoder *self, AVCodecContext *
         }
     }
 
-    pthread_mutex_lock(&self->file_write_mutex);
+    platform_mutex_lock(&self->file_write_mutex);
     gsr_encoder_recording_destination *recording_destination = &self->recording_destinations[self->num_recording_destinations];
     recording_destination->id = self->recording_destination_id_counter;
     recording_destination->codec_context = codec_context;
@@ -248,14 +253,14 @@ size_t gsr_encoder_add_recording_destination(gsr_encoder *self, AVCodecContext *
 
     ++self->recording_destination_id_counter;
     ++self->num_recording_destinations;
-    pthread_mutex_unlock(&self->file_write_mutex);
+    platform_mutex_unlock(&self->file_write_mutex);
 
     return recording_destination->id;
 }
 
 bool gsr_encoder_remove_recording_destination(gsr_encoder *self, size_t id) {
     bool found = false;
-    pthread_mutex_lock(&self->file_write_mutex);
+    platform_mutex_lock(&self->file_write_mutex);
     for(size_t i = 0; i < self->num_recording_destinations; ++i) {
         if(self->recording_destinations[i].id == id) {
             free(self->recording_destinations[i].first_frame_ts_filepath);
@@ -267,7 +272,7 @@ bool gsr_encoder_remove_recording_destination(gsr_encoder *self, size_t id) {
             break;
         }
     }
-    pthread_mutex_unlock(&self->file_write_mutex);
+    platform_mutex_unlock(&self->file_write_mutex);
     return found;
 }
 
@@ -276,7 +281,7 @@ bool gsr_encoder_set_recording_destination_first_frame_ts_filepath(gsr_encoder *
         return false;
 
     bool found = false;
-    pthread_mutex_lock(&self->file_write_mutex);
+    platform_mutex_lock(&self->file_write_mutex);
     for(size_t i = 0; i < self->num_recording_destinations; ++i) {
         if(self->recording_destinations[i].id == id) {
             char *filepath_copy = strdup(filepath);
@@ -290,6 +295,6 @@ bool gsr_encoder_set_recording_destination_first_frame_ts_filepath(gsr_encoder *
             break;
         }
     }
-    pthread_mutex_unlock(&self->file_write_mutex);
+    platform_mutex_unlock(&self->file_write_mutex);
     return found;
 }

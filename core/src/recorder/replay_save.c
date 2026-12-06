@@ -17,9 +17,9 @@ bool gsr_replay_save_is_running(const gsr_replay_save *self) {
 
 static void gsr_replay_save_cleanup(gsr_replay_save *self) {
     if(self->cloned_replay_buffer) {
-        pthread_mutex_lock(&self->encoder->replay_mutex);
+        platform_mutex_lock(&self->encoder->replay_mutex);
         gsr_replay_buffer_destroy(self->cloned_replay_buffer);
-        pthread_mutex_unlock(&self->encoder->replay_mutex);
+        platform_mutex_unlock(&self->encoder->replay_mutex);
         self->cloned_replay_buffer = NULL;
     }
 
@@ -39,9 +39,9 @@ static void* replay_save_thread(void *userdata) {
         AVPacket *replay_packet = gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, replay_iterator);
         uint8_t *replay_packet_data = NULL;
         if(replay_packet) {
-            pthread_mutex_lock(&self->encoder->replay_mutex);
+            platform_mutex_lock(&self->encoder->replay_mutex);
             replay_packet_data = gsr_replay_buffer_iterator_get_packet_data(self->cloned_replay_buffer, replay_iterator);
-            pthread_mutex_unlock(&self->encoder->replay_mutex);
+            platform_mutex_unlock(&self->encoder->replay_mutex);
         }
 
         if(!replay_packet) {
@@ -130,9 +130,9 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
     self->success = false;
     atomic_store(&self->finished, 0);
 
-    pthread_mutex_lock(&encoder->replay_mutex);
+    platform_mutex_lock(&encoder->replay_mutex);
     self->cloned_replay_buffer = gsr_replay_buffer_clone(encoder->replay_buffer);
-    pthread_mutex_unlock(&encoder->replay_mutex);
+    platform_mutex_unlock(&encoder->replay_mutex);
     if(!self->cloned_replay_buffer) {
         /* TODO: Return this error to mark the replay as failed */
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to save replay: failed to clone replay buffer");
@@ -178,7 +178,7 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
         return false;
     }
 
-    if(pthread_create(&self->thread, NULL, replay_save_thread, self) != 0) {
+    if(!platform_thread_create(&self->thread, replay_save_thread, self)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to save replay: failed to create thread");
         gsr_recording_output_stop(&self->recording_output);
         gsr_replay_save_cleanup(self);
@@ -190,7 +190,7 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
 }
 
 static bool gsr_replay_save_finish(gsr_replay_save *self, bool *success, const char **output_filepath) {
-    pthread_join(self->thread, NULL);
+    platform_thread_join(self->thread, NULL);
     self->thread_created = false;
     *success = self->success;
     *output_filepath = self->output_filepath;

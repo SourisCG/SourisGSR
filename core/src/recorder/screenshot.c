@@ -3,10 +3,13 @@
 #include "../../include/color_conversion.h"
 #include "../../include/window/window.h"
 #include "../../include/log.h"
+#include "../../include/platform/platform.h"
 
 #include <string.h>
 #include <assert.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #define JPEG_YUV444_QUALITY_THRESHOLD 91
 
@@ -172,7 +175,7 @@ int gsr_screenshot_take(const gsr_screenshot_params *params) {
             break;
 
         if(atomic_load(running))
-            usleep(30 * 1000); // 30 ms
+            platform_usleep(30 * 1000); // 30 ms
     }
 
     if(plugins.num_plugins > 0) {

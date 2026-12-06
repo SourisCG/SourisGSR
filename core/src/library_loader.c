@@ -1,7 +1,13 @@
 #include "../include/library_loader.h"
 #include "../include/log.h"
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#else
+#include "../include/platform/platform.h"
+#define dlsym platform_dlsym
+#define dlerror() "win32 dl error"
+#endif
 #include <stdbool.h>
 
 void* dlsym_print_fail(void *handle, const char *name, bool required) {

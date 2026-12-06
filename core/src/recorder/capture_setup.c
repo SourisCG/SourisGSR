@@ -95,6 +95,7 @@ void gsr_capture_deps_init_cursor(gsr_capture_deps *self, gsr_egl *egl, bool rec
 }
 
 void gsr_capture_deps_deinit(gsr_capture_deps *self) {
+#ifndef _WIN32
     if(self->kms_client_initialized) {
         gsr_capture_deps_cleanup_kms_fds(self);
         gsr_kms_client_deinit(&self->kms_client);
@@ -104,6 +105,9 @@ void gsr_capture_deps_deinit(gsr_capture_deps *self) {
     gsr_kde_night_light_destroy(self->kde_night_light);
     self->kde_night_light = NULL;
     self->kde_night_light_initialized = false;
+#else
+    (void)self;
+#endif
 }
 
 void gsr_capture_deps_cleanup_kms_fds(gsr_capture_deps *self) {
@@ -115,6 +119,8 @@ void gsr_capture_deps_cleanup_kms_fds(gsr_capture_deps *self) {
                 close(dma_buf->fd);
                 dma_buf->fd = 0;
             }
+#else
+            (void)dma_buf;
 #endif
         }
         self->kms_response.items[i].num_dma_bufs = 0;
@@ -123,11 +129,15 @@ void gsr_capture_deps_cleanup_kms_fds(gsr_capture_deps *self) {
 }
 
 void gsr_capture_deps_update_kms(gsr_capture_deps *self) {
+#ifndef _WIN32
     if(!self->kms_client_initialized)
         return;
 
     if(gsr_kms_client_get_kms(&self->kms_client, &self->kms_response) != 0)
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to get kms, error: %d (%s)", self->kms_response.result, self->kms_response.err_msg);
+#else
+    (void)self;
+#endif
 }
 
 /* Used together with a NULL card path to list the monitors of every gpu */
@@ -280,6 +290,7 @@ bool gsr_capture_sources_get_monitor_to_capture(const gsr_capture_sources *self,
     return monitor_name[0] != '\0';
 }
 
+#ifndef _WIN32
 static gsr_capture* create_monitor_capture(const gsr_recorder_settings *settings, gsr_egl *egl, gsr_capture_deps *deps, const gsr_capture_source *capture_source, bool prefer_ximage, int *error) {
     (void)prefer_ximage;
     *error = GSR_ERROR_OK;
@@ -319,6 +330,7 @@ static gsr_capture* create_monitor_capture(const gsr_recorder_settings *settings
     *error = GSR_ERROR_UNSUPPORTED;
     return NULL;
 }
+#endif /* _WIN32 */
 
 static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, gsr_egl *egl, gsr_capture_deps *deps, gsr_capture_source *capture_source, bool prefer_ximage, int *error) {
     *error = GSR_ERROR_OK;

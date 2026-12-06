@@ -9,12 +9,7 @@
 #endif
 #include <stdatomic.h>
 
-#ifndef _WIN32
-#include <pthread.h>
-#else
 #include "../platform/platform.h"
-typedef platform_thread_t pthread_t;
-#endif
 
 #include "muxer.h"
 #include "audio_capture.h"
@@ -33,7 +28,7 @@ typedef struct {
 
 /* Saves the replay buffer to a file on a separate thread */
 typedef struct {
-    pthread_t thread;
+    platform_thread_t thread;
     bool thread_created;
     atomic_int finished;
     bool success;

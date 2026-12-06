@@ -2,16 +2,10 @@
 #define GSR_ENCODER_H
 
 #include "../replay_buffer/replay_buffer.h"
+#include "../platform/platform.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
-#ifndef _WIN32
-#include <pthread.h>
-#else
-#include "../platform/platform.h"
-typedef platform_thread_t pthread_t;
-typedef platform_mutex_t pthread_mutex_t;
-#endif
 
 #define GSR_MAX_RECORDING_DESTINATIONS 128
 
@@ -40,10 +34,10 @@ typedef struct {
     gsr_replay_buffer *replay_buffer;
     int64_t first_pts;
 
-    pthread_mutex_t file_write_mutex;
+    platform_mutex_t file_write_mutex;
     bool file_write_mutex_created;
 
-    pthread_mutex_t replay_mutex;
+    platform_mutex_t replay_mutex;
     bool replay_mutex_created;
 
     gsr_encoder_recording_destination recording_destinations[GSR_MAX_RECORDING_DESTINATIONS];
