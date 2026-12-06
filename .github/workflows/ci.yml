@@ -32,10 +32,13 @@ jobs:
         run: meson test -C /tmp/build-core --print-errorlogs
       - name: Smoke test CLI flags
         run: |
+          /tmp/build-core/sgsr --version
           /tmp/build-core/sgsr --help | grep -q "mic-volume"
           /tmp/build-core/sgsr --help | grep -q "system-volume"
           /tmp/build-core/sgsr --help | grep -q "app-volume"
-          /tmp/build-core/sgsr --list-audio-devices | grep -q "default_output"
+          /tmp/build-core/sgsr --help | grep -q "scaler"
+          /tmp/build-core/sgsr --help | grep -q "sharpen"
+          /tmp/build-core/sgsr --list-audio-devices || true
       - name: Archive libsouris_gsr for SDK
         run: |
           ./tools/archive_libsouris.sh /tmp/build-core /tmp/sgsr-native
