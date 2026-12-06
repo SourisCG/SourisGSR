@@ -220,7 +220,11 @@ add_project_arguments('-DGSR_VERSION="' + meson.project_version() + '"', languag
 if is_linux
     executable('sgsr-kms-server', 'kms/server/kms_server.c', dependencies : dependency('libdrm'), c_args : '-fstack-protector-all', install : true)
 endif
-executable('sgsr-cli', ['tools/gsr-cli/main.c', 'src/json.c', 'src/log.c'], install : true)
+sgsr_cli_deps = []
+if is_windows
+    sgsr_cli_deps += [cc.find_library('ws2_32', required : true)]
+endif
+executable('sgsr-cli', ['tools/gsr-cli/main.c', 'src/json.c', 'src/log.c'], dependencies : sgsr_cli_deps, install : true)
 executable('sgsr', src, dependencies : dep, build_rpath : ffmpeg_build_rpath, install : true)
 
 # Embeddable engine for the Rust SDK (same sources as the CLI minus main).
@@ -335,7 +339,7 @@ if is_windows
         'src/platform/platform_windows.c',
         'src/log.c'
     ],
-        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('dxgi'), cc.find_library('dxguid', required : true), cc.find_library('mmdevapi', required : true), win_cpp.find_library('windowsapp')],
+        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('dxgi'), cc.find_library('dxguid', required : true), cc.find_library('mmdevapi', required : true), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')],
         include_directories : include_directories('include'))
     test('windows CLI argument parser and commands parity', test_cli_parity)
 
