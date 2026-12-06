@@ -288,7 +288,7 @@ if is_windows
         include_directories : include_directories('include'))
     test('win32 window and monitor enumeration', test_win32_window)
 
-    win_cap_deps = [m_dep, win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('windowsapp'), dependency('libavutil'), dependency('libavcodec')]
+    win_cap_deps = [m_dep, win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), win_c.find_library('dxguid'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('windowsapp'), dependency('libavutil'), dependency('libavcodec')]
     test_capture_win = executable('test-capture-win', [
         'tests/test_capture_win.cpp',
         'src/capture/win/wgc.cpp',
@@ -320,10 +320,14 @@ if is_windows
     test_audio_wasapi = executable('test-audio-wasapi', [
         'tests/test_audio_wasapi.cpp',
         'src/souris_win_audio_wasapi.cpp',
+        'src/souris_scaler.c',
+        'src/window/window.c',
+        'src/window/win32.c',
+        'src/platform/platform_windows.c',
         'src/utils.c',
         'src/log.c'
     ],
-        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('mmdevapi'), win_cpp.find_library('windowsapp')],
+        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('oleaut32'), win_cpp.find_library('user32'), win_cpp.find_library('gdi32'), win_cpp.find_library('avrt'), win_cpp.find_library('mmdevapi'), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')],
         include_directories : include_directories('include'))
     test('windows WASAPI audio subsystem and loopback capture', test_audio_wasapi)
 
@@ -335,6 +339,7 @@ if is_windows
         'src/codec_query/win.c',
         'src/encoder/video/souris_win_encode.c',
         'src/souris_scaler.c',
+        'src/window/window.c',
         'src/utils.c',
         'src/platform/platform_windows.c',
         'src/log.c'
