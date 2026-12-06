@@ -213,7 +213,10 @@ typedef struct {
 
 static DWORD WINAPI win32_thread_proc(LPVOID lpParam) {
     thread_wrapper_t *w = (thread_wrapper_t*)lpParam;
-    w->retval = w->func(w->arg);
+    platform_thread_func func = w->func;
+    void *arg = w->arg;
+    free(w);
+    func(arg);
     return 0;
 }
 
@@ -344,8 +347,19 @@ platform_socket_t platform_ipc_server_create(const char *socket_path) {
 
 platform_socket_t platform_ipc_server_accept(platform_socket_t server_sock) {
     if (server_sock == SOURIS_INVALID_SOCKET) return SOURIS_INVALID_SOCKET;
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET((SOCKET)server_sock, &readfds);
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    int sel = select(0, &readfds, NULL, NULL, &tv);
+    if (sel <= 0) return SOURIS_INVALID_SOCKET;
+
     SOCKET s = accept((SOCKET)server_sock, NULL, NULL);
     if (s == INVALID_SOCKET) return SOURIS_INVALID_SOCKET;
+    DWORD rcv_timeout_ms = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcv_timeout_ms, sizeof(rcv_timeout_ms));
     return (platform_socket_t)s;
 }
 
@@ -354,6 +368,9 @@ platform_socket_t platform_ipc_client_connect(const char *socket_path) {
 
     SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s == INVALID_SOCKET) return SOURIS_INVALID_SOCKET;
+
+    DWORD rcv_timeout_ms = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcv_timeout_ms, sizeof(rcv_timeout_ms));
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));

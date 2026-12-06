@@ -47,7 +47,12 @@ static void test_dirname_and_mkdir(void) {
 #if defined(SOURIS_OS_WINDOWS)
     assert(platform_dirname("C:\\Videos\\Clip.mp4", dir, sizeof(dir)));
     assert(strcmp(dir, "C:\\Videos") == 0);
-    const char *test_path = "C:\\Users\\sebas\\AppData\\Local\\Temp\\souris_test_dir\\nested\\test";
+    const char *tmp_env = getenv("TEMP");
+    if (!tmp_env || !tmp_env[0]) tmp_env = getenv("TMP");
+    if (!tmp_env || !tmp_env[0]) tmp_env = "C:\\Windows\\Temp";
+    char test_path_buf[512];
+    snprintf(test_path_buf, sizeof(test_path_buf), "%s\\souris_test_dir\\nested\\test", tmp_env);
+    const char *test_path = test_path_buf;
 #else
     const char *test_path = "/tmp/souris_test_dir/nested/test";
 #endif
@@ -129,7 +134,15 @@ static void test_ipc_af_unix(void) {
     assert(platform_ipc_init());
 
 #if defined(SOURIS_OS_WINDOWS)
-    const char *sock_path = "sgsr_test.sock";
+    const char *tmp_env = getenv("TEMP");
+    if (!tmp_env || !tmp_env[0]) tmp_env = getenv("TMP");
+    char sock_path_buf[256];
+    if (tmp_env && tmp_env[0]) {
+        snprintf(sock_path_buf, sizeof(sock_path_buf), "%s\\sgsr_test.sock", tmp_env);
+    } else {
+        snprintf(sock_path_buf, sizeof(sock_path_buf), "sgsr_test.sock");
+    }
+    const char *sock_path = sock_path_buf;
 #else
     const char *sock_path = "/tmp/sgsr_test.sock";
 #endif
@@ -169,13 +182,20 @@ static void test_ipc_af_unix(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     printf("=== SOURIS PLATFORM LAYER STRICT UNIT TESTS ===\n");
     test_clock_monotonic();
+    fflush(stdout);
     test_random_chars();
+    fflush(stdout);
     test_dirname_and_mkdir();
+    fflush(stdout);
     test_threads_and_mutex();
+    fflush(stdout);
     test_user_dirs();
+    fflush(stdout);
     test_ipc_af_unix();
+    fflush(stdout);
     printf("=== ALL PLATFORM TESTS PASSED SUCCESSFULLY ===\n");
     return 0;
 }
