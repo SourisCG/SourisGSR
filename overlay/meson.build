@@ -13,6 +13,7 @@ endif
 is_windows = host_machine.system() == 'windows'
 
 if is_windows
+    add_project_arguments(['-DUNICODE', '-D_UNICODE'], language : ['c', 'cpp'])
     cpp = meson.get_compiler('cpp')
     fs = import('fs')
     win_inc_dirs = ['include']

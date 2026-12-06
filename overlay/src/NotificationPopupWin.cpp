@@ -243,8 +243,9 @@ void NotificationPopup::Impl::render_layered(uint8_t global_alpha) {
         }
     }
 
-    POINT dst_pos{};
-    compute_position(dst_pos.x, dst_pos.y);
+    int px = 0, py = 0;
+    compute_position(px, py);
+    POINT dst_pos{px, py};
     SIZE wnd_size{POPUP_WIDTH, POPUP_HEIGHT};
     POINT src_pos{0, 0};
     BLENDFUNCTION blend{};

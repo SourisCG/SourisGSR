@@ -200,7 +200,7 @@ void TrayIcon::thread_main() {
     nid.uID = TRAY_ICON_ID;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = custom_icon ? custom_icon : LoadIconW(NULL, IDI_APPLICATION);
+    nid.hIcon = custom_icon ? custom_icon : LoadIconW(NULL, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
     nid.uVersion = NOTIFYICON_VERSION_4;
     wcsncpy_s(nid.szTip, L"SourisGSR", _TRUNCATE);
 

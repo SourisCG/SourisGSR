@@ -141,7 +141,7 @@ bool OverlayWin::init() {
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.lpfnWndProc = OverlayWin::WndProc;
     wc.hInstance = hInstance;
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.hCursor = LoadCursorW(NULL, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     wc.lpszClassName = OVERLAY_WND_CLASS;
     if (RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
         class_registered_ = true;

@@ -22,7 +22,7 @@ jobs:
             libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev \
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libavfilter-dev \
-            libglvnd-dev linux-libc-dev
+            libglvnd-dev libvulkan-dev linux-libc-dev
       - name: Configure
         working-directory: core
         run: meson setup /tmp/build-core -Dcapabilities=false -Dsystemd=false
@@ -65,7 +65,7 @@ jobs:
             libglvnd-dev libpulse-dev libdrm-dev libdbus-1-dev \
             libcap-dev libpango1.0-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libswresample-dev libswscale-dev libva-dev
+            libswresample-dev libswscale-dev libva-dev desktop-file-utils
       - name: Configure and build
         run: |
           meson setup /tmp/build-overlay overlay
@@ -87,7 +87,7 @@ jobs:
             libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev \
             libavcodec-dev libavformat-dev libavutil-dev \
             libswresample-dev libavfilter-dev \
-            libglvnd-dev linux-libc-dev
+            libglvnd-dev libvulkan-dev linux-libc-dev
       - name: Unit tests (no engine link)
         run: cargo test --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
       - name: FFI typecheck (no linking)
