@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Tests rely on assert() (and its side effects): never compile out. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 
 static void test_clock_monotonic(void) {
