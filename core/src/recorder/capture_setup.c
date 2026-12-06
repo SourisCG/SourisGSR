@@ -361,7 +361,7 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
         }
         if(win_params.hwnd == 0) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: target window '%s' not found", capture_source->name);
-            *error = GSR_ERROR_NOT_FOUND;
+            *error = GSR_ERROR_CAPTURE_FAILED;
             return NULL;
         }
         capture = gsr_capture_win_create(&win_params);
@@ -374,7 +374,7 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
         win_params.hwnd = (unsigned long long)(uintptr_t)GetForegroundWindow();
         if(win_params.hwnd == 0) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: no focused foreground window found");
-            *error = GSR_ERROR_NOT_FOUND;
+            *error = GSR_ERROR_CAPTURE_FAILED;
             return NULL;
         }
         capture = gsr_capture_win_create(&win_params);

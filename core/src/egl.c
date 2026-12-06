@@ -455,6 +455,10 @@ bool gsr_egl_load(gsr_egl *self, gsr_window *window, bool is_monitor_capture, bo
     const bool use_monitor_gpu = card_path && card_path[0] != '\0' && gsr_window_get_display_server(self->window) == GSR_DISPLAY_SERVER_WAYLAND;
     bool display_created = false;
 #ifdef _WIN32
+    (void)use_monitor_gpu;
+#ifndef EGL_DEFAULT_DISPLAY
+#define EGL_DEFAULT_DISPLAY ((EGLNativeDisplayType)0)
+#endif
     self->egl_display = self->eglGetDisplay(EGL_DEFAULT_DISPLAY);
     display_created = (self->egl_display != NULL);
 #else
