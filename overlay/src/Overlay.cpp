@@ -68,6 +68,14 @@ namespace gsr {
     static const uint32_t ui_timer_recording = 1 << 1;
     static const uint32_t ui_timer_streaming = 1 << 2;
 
+    static const Monitor* find_monitor_at_position(const std::vector<Monitor> &monitors, mgl::vec2i pos) {
+        for(const Monitor &monitor : monitors) {
+            if(mgl::IntRect(monitor.position, monitor.size).contains(pos))
+                return &monitor;
+        }
+        return nullptr;
+    }
+
     static const Monitor* find_monitor_by_name(const std::vector<Monitor> &monitors, const std::string &name) {
         for(const Monitor &monitor : monitors) {
             if(monitor_names_equal(monitor.name, name))
@@ -1142,6 +1150,9 @@ namespace gsr {
         auto replay_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::REPLAY, &gsr_info, config, &page_stack, supports_window_title);
         replay_settings_page->on_config_changed = [this]() {
             replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
+            if(replay_dropdown_button_ptr) {
+                replay_dropdown_button_ptr->set_item_label("save", TR("Save"));
+            }
             if(recording_status == RecordingStatus::REPLAY)
                 show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
         };
@@ -1237,50 +1248,6 @@ namespace gsr {
     void Overlay::reset_portal_selection() {
         remove_portal_restore_token();
         show_notification(TR("Portal selection reset. The portal will ask what you want to record the next time you use it."), 5.0, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::NOTICE, nullptr, NotificationLevel::ERROR);
-    }
-
-    void Overlay::open_replay_settings_page() {
-        auto replay_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::REPLAY, &gsr_info, config, &page_stack, supports_window_title);
-        replay_settings_page->on_config_changed = [this]() {
-            replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
-            if(replay_dropdown_button_ptr) {
-                replay_dropdown_button_ptr->set_item_label("save", TR("Save"));
-            }
-            if(recording_status == RecordingStatus::REPLAY)
-                show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
-        };
-        page_stack.push(std::move(replay_settings_page));
-    }
-
-    void Overlay::open_record_settings_page() {
-        auto record_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::RECORD, &gsr_info, config, &page_stack, supports_window_title);
-        record_settings_page->on_config_changed = [this]() {
-            if(recording_status == RecordingStatus::RECORD)
-                show_notification(TR("Recording settings have been modified. You may need to restart recording to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::RECORD);
-
-            update_led_indicator_after_settings_change();
-        };
-        page_stack.push(std::move(record_settings_page));
-    }
-
-    void Overlay::open_stream_settings_page() {
-        auto stream_settings_page = std::make_unique<SettingsPage>(SettingsPage::Type::STREAM, &gsr_info, config, &page_stack, supports_window_title);
-        stream_settings_page->on_config_changed = [this]() {
-            if(recording_status == RecordingStatus::STREAM)
-                show_notification(TR("Streaming settings have been modified. You may need to restart streaming to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::STREAM);
-
-            update_led_indicator_after_settings_change();
-        };
-        page_stack.push(std::move(stream_settings_page));
-    }
-
-    void Overlay::open_screenshot_settings_page() {
-        const bool properly_supports_clipboard_image = wayland_native_clipboard;
-        auto screenshot_settings_page = std::make_unique<ScreenshotSettingsPage>(&gsr_info, config, &page_stack, supports_window_title, properly_supports_clipboard_image);
-        screenshot_settings_page->on_config_changed = [this]() {
-            update_led_indicator_after_settings_change();
-        };
-        page_stack.push(std::move(screenshot_settings_page));
     }
 
     void Overlay::open_settings_page(int scroll_y) {

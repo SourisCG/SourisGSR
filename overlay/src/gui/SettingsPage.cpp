@@ -1405,8 +1405,6 @@ namespace gsr {
                 video_resolution_list_ptr->set_visible(!focused_selected && change_video_resolution_checkbox_ptr && change_video_resolution_checkbox_ptr->is_checked());
             if(change_video_resolution_checkbox_ptr)
                 change_video_resolution_checkbox_ptr->set_visible(!focused_selected);
-            if(restore_portal_session_list_ptr)
-                restore_portal_session_list_ptr->set_visible(portal_selected);
             if(portal_controls_row_ptr)
                 portal_controls_row_ptr->set_visible(portal_selected);
             if(reset_portal_selection_list_ptr)
@@ -2226,8 +2224,6 @@ namespace gsr {
         //record_options.overclock = false;
         if(record_cursor_checkbox_ptr)
             record_cursor_checkbox_ptr->set_checked(record_options.record_cursor);
-        if(restore_portal_session_checkbox_ptr)
-            restore_portal_session_checkbox_ptr->set_checked(record_options.restore_portal_session);
         show_notification_checkbox_ptr->set_checked(record_options.show_notifications);
         led_indicator_checkbox_ptr->set_checked(record_options.use_led_indicator);
         low_power_mode_checkbox_ptr->set_checked(record_options.low_power_mode);
@@ -2444,8 +2440,6 @@ namespace gsr {
         //record_options.overclock = false;
         if(record_cursor_checkbox_ptr)
             record_options.record_cursor = record_cursor_checkbox_ptr->is_checked();
-        if(restore_portal_session_checkbox_ptr)
-            record_options.restore_portal_session = restore_portal_session_checkbox_ptr->is_checked();
         if(show_notification_checkbox_ptr)
             record_options.show_notifications = show_notification_checkbox_ptr->is_checked();
         if(led_indicator_checkbox_ptr)
