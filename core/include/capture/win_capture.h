@@ -31,6 +31,9 @@ typedef struct {
     /* SourisGSR scaler settings (mirrors gsr_recorder_settings) */
     int scaler_mode;      /* souris_scaler_mode_t */
     float cas_sharpness;  /* 0.0 .. 1.0 */
+    /* Requested encoder/capture output size (-s). {0,0} keeps the native
+       monitor/window or region crop size. */
+    vec2i output_resolution;
     bool full_range;      /* color_range=full */
     bool ten_bit;         /* P010 output for 10-bit encoders */
 } souris_win_capture_params;
@@ -53,6 +56,8 @@ typedef struct {
     uint64_t frames_captured;
     uint64_t frames_damaged;
     uint64_t scaler_time_ns;
+    int output_width;
+    int output_height;
     bool using_wgc;
     bool zero_copy_hint;
 } souris_win_capture_stats;

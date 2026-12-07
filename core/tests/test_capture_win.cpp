@@ -274,6 +274,8 @@ int main(void) {
         params.monitor_index = 0;
         params.fps = 60;
         params.record_cursor = true;
+        params.output_resolution.x = 640;
+        params.output_resolution.y = 360;
 
         gsr_capture *cap_dxgi = gsr_capture_win_create(&params);
         assert(cap_dxgi != NULL);
@@ -284,9 +286,21 @@ int main(void) {
         if (start_res == 0) {
             assert(meta.video_size.x > 0);
             assert(meta.video_size.y > 0);
+            assert(meta.video_size.x == 640 && meta.video_size.y == 360);
+            assert(meta.recording_size.x == 640 && meta.recording_size.y == 360);
             printf("STARTED (dimensions: %dx%d)\n", meta.video_size.x, meta.video_size.y);
             int cap_res = gsr_capture_capture(cap_dxgi, &meta, NULL);
             printf("DXGI Frame capture tick result: %d (0=frame ready, 1=no change/wait, OK)\n", cap_res);
+            souris_win_capture_stats stats;
+            memset(&stats, 0, sizeof(stats));
+            const bool got_stats = souris_win_capture_get_stats(cap_dxgi, &stats);
+            assert(got_stats);
+            if (cap_res == 0 && stats.frames_captured > 0) {
+                assert(stats.output_width == 640 && stats.output_height == 360);
+                printf("DXGI scaled output: %dx%d\n", stats.output_width, stats.output_height);
+            } else {
+                printf("DXGI scaled output check skipped (no frame in this session)\n");
+            }
         } else {
             printf("FAILED to start DXGI (start_res=%d)\n", start_res);
         }

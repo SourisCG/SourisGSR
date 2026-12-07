@@ -65,6 +65,8 @@ typedef struct {
     uint64_t frames_captured;
     uint64_t frames_damaged;
     uint64_t scaler_time_ns;
+    int output_width;
+    int output_height;
     platform_mmcss_token mmcss;
     bool mmcss_registered;
 } gsr_capture_win_priv;
@@ -183,10 +185,25 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
         }
     }
 
-    capture_metadata->video_size.x = priv->has_region ? priv->crop_w : priv->width;
-    capture_metadata->video_size.y = priv->has_region ? priv->crop_h : priv->height;
-    if (capture_metadata->recording_size.x <= 0 || capture_metadata->recording_size.y <= 0)
-        capture_metadata->recording_size = capture_metadata->video_size;
+    const vec2i native_size = {
+        priv->has_region ? priv->crop_w : priv->width,
+        priv->has_region ? priv->crop_h : priv->height
+    };
+    /* -s must be applied by the Windows scaler. Recording the native size was
+       the root cause of 1080p output even though the child command line said
+       -s 1280x720. WGC content-size changes later must not overwrite this. */
+    const vec2i requested_size = priv->params.output_resolution;
+    vec2i output_size = requested_size;
+    /* Height presets (-s 720p) use x=16384 as "fit while keeping aspect".
+       Resolve it against the native/region size so the Windows scaler never
+       emits a 16384-wide frame. */
+    if (requested_size.x == 16384 && requested_size.y > 0 && native_size.y > 0) {
+        output_size.x = (native_size.x * requested_size.y + native_size.y / 2) / native_size.y;
+        output_size.x = (output_size.x + 1) & ~1;
+    }
+    const bool has_requested_size = output_size.x > 0 && output_size.y > 0;
+    capture_metadata->video_size = has_requested_size ? output_size : native_size;
+    capture_metadata->recording_size = capture_metadata->video_size;
     cap->started = true;
     return 0;
 }
@@ -295,6 +312,12 @@ static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *captu
     }
 
     gsr_video_encoder_d3d11_submit_texture(priv->d3d_device, priv->d3d_context, out_tex);
+    if (out_tex) {
+        D3D11_TEXTURE2D_DESC out_desc;
+        out_tex->GetDesc(&out_desc);
+        priv->output_width = (int)out_desc.Width;
+        priv->output_height = (int)out_desc.Height;
+    }
     ++priv->frames_captured;
     if (priv->pending_damage)
         ++priv->frames_damaged;
@@ -364,6 +387,8 @@ bool souris_win_capture_get_stats(gsr_capture *cap, souris_win_capture_stats *ou
     out_stats->frames_captured = priv->frames_captured;
     out_stats->frames_damaged = priv->frames_damaged;
     out_stats->scaler_time_ns = priv->scaler_time_ns;
+    out_stats->output_width = priv->output_width;
+    out_stats->output_height = priv->output_height;
     out_stats->using_wgc = priv->using_wgc;
     out_stats->zero_copy_hint = priv->d3d_device != NULL;
     return true;
