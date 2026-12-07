@@ -5,20 +5,24 @@
 # from an elevated PowerShell while a representative game is running.
 #
 #   powershell -ExecutionPolicy Bypass -File tools/benchmark-win.ps1 `
-#       -Sgsr .\build\sgsr.exe -FfmpegDir C:\ffmpeg -Seconds 600
+#       -Sgsr .\dist\windows\sgsr.exe -FfmpegDir C:\ffmpeg -Seconds 600
 #
 # The script intentionally does not touch the overlay or settings files; it
 # passes everything through the CLI so it can be run against a dist build.
+# Use -DryRun to validate/print the command without starting a recording.
 
 param(
-    [string]$Sgsr = "$PSScriptRoot\..\build\sgsr.exe",
+    [string]$Sgsr = "$PSScriptRoot\..\dist\windows\sgsr.exe",
     [string]$FfmpegDir = "C:\proyectos\SourisGSR\.deps\ffmpeg",
     [string]$OutDir = "$env:USERPROFILE\Videos\SourisGSR\benchmark",
     [int]$Seconds = 600,
     [int]$Fps = 60,
     [string]$Encoder = "auto",
     [string]$Codec = "h264",
-    [switch]$Verbose
+    [string]$Source = "screen",
+    [string]$Audio = "default_output",
+    [switch]$Verbose,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,18 +38,23 @@ $logFile = Join-Path $OutDir "benchmark_${stamp}.log"
 $ffprobe = Join-Path $FfmpegDir "bin\ffprobe.exe"
 
 $arguments = @(
-    "-w", "monitor",
+    "-w", $Source,
     "-f", "$Fps",
     "-s", "1920x1080",
     "-c", "mp4",
-    "-v", $Codec,
+    "-k", $Codec,
     "-encoder", $Encoder,
+    "-a", $Audio,
     "-o", $outFile
 )
-if ($Verbose) { $arguments += "-verbose" }
+if ($Verbose) { $arguments += "-v" }
 
 Write-Host "Recording $Seconds s at ${Fps} fps to $outFile"
 Write-Host "Command: $Sgsr $($arguments -join ' ')"
+if ($DryRun) {
+    Write-Host "Dry run: not starting sgsr."
+    return
+}
 
 $timer = [System.Diagnostics.Stopwatch]::StartNew()
 $proc = Start-Process -FilePath $Sgsr -ArgumentList $arguments -PassThru -NoNewWindow `
