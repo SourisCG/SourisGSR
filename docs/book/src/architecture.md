@@ -11,7 +11,7 @@ core/  CLI + AV pipeline (FFmpeg / D3D11) + gsr_capture vtable
   Windows 11:
     src/capture/win/wgc.cpp       Windows.Graphics.Capture (windows & monitors)
     src/capture/win/dxgi.cpp      DXGI Desktop Duplication monitor fallback
-    src/capture/win/d3d11_scaler  GPU scaler, CAS, NV12/P010, damage hash
+    src/capture/win/d3d11_scaler  GPU scaler, CAS, NV12/P010, content-mode hash
     src/souris_win_audio_wasapi   WASAPI system loopback, mic, & per-app audio
     src/encoder/video/d3d11.c     D3D11 frame handoff + CPU/staging fallback
     src/encoder/video/souris_win_encode.c  NVENC/AMF/QSV/MF mapping

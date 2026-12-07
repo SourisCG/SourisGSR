@@ -54,6 +54,15 @@
 
 ## Windows settings and replay
 
+- **MP4 looks stuttery although the game ran at 60 FPS.** Variable-framerate
+  (VFR) output uses the timestamps of the frames WGC actually delivered; uneven
+  delivery makes players repeat/drop frames even when the game was smooth.
+  Select **Constant** (or **Auto**, which is CFR in the Windows overlay) at
+  60 FPS, or pass `-fm cfr` on the CLI. The verified output is 60/1 CFR with
+  16.67 ms PTS. Use **Variable** only when smaller VFR files matter.
+- **`-fm content` behaves differently.** Content mode keeps the WGC 64×40
+  fingerprint and skips static frames; normal CFR/VFR records every delivered
+  frame and avoids the per-frame readback. Do not use content mode for gameplay.
 - **Video settings changed nothing while recording.** Codec, container,
   bitrate/quality, FPS, resolution/scaler/CAS, pixel format/color range, audio
   codec/tracks and replay storage apply to the **next** recording, replay or

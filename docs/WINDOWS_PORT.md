@@ -75,8 +75,12 @@ while using Windows capture, encode, audio, overlay and IPC primitives.
 ### 2.4 Damage tracking
 
 - WGC has no dirty-rect API and delivers frames even for static content.
-  `gsr_capture_win_is_damaged()` fingerprints frames with a cheap 64×40
-  downscale hash and skips re-encoding unchanged content.
+- **Content mode only:** with `-fm content`, `gsr_capture_win_is_damaged()`
+  fingerprints frames with a cheap 64×40 downscale hash and skips re-encoding
+  unchanged content.
+- **Normal CFR/VFR:** a newly delivered WGC frame is damaged by definition, so
+  no fingerprint/readback runs. Every delivered frame is recorded. This avoids
+  a per-frame GPU readback stall in the common recording path.
 - DXGI acquires a frame and treats it as damaged; the already-copied frame is
   kept for the capture call.
 
@@ -186,6 +190,16 @@ codec names to FFmpeg encoders and reports unavailable hardware cleanly.
 
 ## 6. Settings behaviour
 
+- **Framerate Auto = CFR on Windows**: the Windows overlay resolves the
+  **Auto** framerate option to **Constant (CFR)** at the selected FPS (verified
+  60/1, 16.67 ms PTS). Constant timestamps keep players from juddering on
+  uneven WGC delivery. **Variable (VFR)** remains an explicit choice for
+  smaller files; Linux keeps Auto as VFR. CLI `-fm` accepts `cfr`, `vfr` or
+  `content` (use `-fm cfr` for constant), and the SDK can pass
+  `FramerateMode::Cfr`.
+- **Content mode and readback**: only `-fm content` uses the 64×40 WGC
+  fingerprint to skip static frames. Normal CFR/VFR records every delivered
+  frame without a per-frame GPU fingerprint readback.
 - **Live immediately**: recording-only volume sliders (`sgsr_set_volumes` /
   IPC `set-volumes`), tray visibility, notifications, overlay/hotkey toggles
   that are re-read by the UI.
@@ -324,9 +338,10 @@ PageHeap/Application Verifier/ASan/TSan instructions and
 
 ## 9. Known limitations
 
-- **WGC damage fingerprint**: WGC has no dirty-rect API; the 64×40 hash can
-  miss very small changes and still costs a GPU downscale/readback. Static
-  content is skipped, moving content is encoded normally.
+- **WGC damage fingerprint (content mode)**: WGC has no dirty-rect API. Only
+  `-fm content` uses the 64×40 hash, which can miss very small changes and
+  costs a GPU downscale/readback. Normal CFR/VFR records every delivered frame
+  and does no fingerprint readback.
 - **DXGI cursor shapes**: only `DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR` is
   composed; monochrome/masked cursors are not drawn in DXGI fallback capture.
 - **Multi-source staging**: single-source WGC/DXGI capture can use the

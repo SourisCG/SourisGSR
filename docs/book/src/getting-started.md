@@ -29,6 +29,11 @@ Stop with `Ctrl-C` or `pkill -SIGINT -f "^sgsr"`.
 screen/window picker. The overlay normally opens its own Win32 picker instead
 (see Instant Replay below). Use `Ctrl-C` to stop a CLI recording.
 
+**Framerate on Windows:** in the overlay, **Auto** means **Constant (CFR)**
+at the selected FPS (60/1, 16.67 ms PTS) for smooth playback. Choose
+**Variable** only if you prefer smaller VFR files. On the CLI use `-fm cfr`
+or `-fm vfr` explicitly; Linux keeps Auto → VFR.
+
 ## List devices
 
 ```sh

@@ -22,6 +22,9 @@
   region crops and 720p-style presets.
 - UTF-8 paths, hidden/UNC/Unicode/long-path support (`WinPath`), atomic config
   saves and screenshot-specific scaler/resolution settings.
+- Windows overlay **Auto** framerate now resolves to **CFR** (selected FPS;
+  verified 60/1 at 16.67 ms PTS) for smooth playback. **Variable** remains an
+  explicit option; Linux Auto stays VFR.
 - `packaging/windows/build_dist.ps1` stages `sgsr.exe`, `sgsr-cli.exe`,
   `sgsr-ui.exe`, the DLL/static library, FFmpeg DLLs and helper tools.
 
@@ -29,6 +32,8 @@
 
 - Bounded packet writer queue moves mux/disk writes off the capture thread and
   drops the oldest packet instead of stalling.
+- WGC fingerprint/readback now runs only in `-fm content`; normal CFR/VFR
+  records every delivered frame and avoids per-frame GPU readback stalls.
 - Frame pacing deadline math with a capped catch-up (max 2 duplicate frames)
   and stale-frame skipping.
 - MMCSS capture/audio thread priorities; once-per-second `-verbose` metrics for

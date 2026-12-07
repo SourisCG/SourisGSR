@@ -85,6 +85,10 @@ per process; lifecycle calls are rejected from event callbacks.
 - **Encode**: NVENC, AMF, QSV and MediaFoundation, with libx264/CPU fallback.
   Vendor low-latency option tables (`win_encoder_settings.c`) and 8/10-bit
   NV12/P010 output.
+- **Framerate**: in the Windows overlay, **Auto maps to Constant (CFR)** at the
+  selected FPS (60/1, 16.67 ms PTS) for smooth playback. Choose **Variable**
+  explicitly only when smaller VFR files matter; Linux keeps Auto → VFR. CLI
+  users pass `-fm cfr` or `-fm vfr` explicitly.
 - **Audio**: WASAPI system loopback, microphone and per-process loopback;
   recording-only gain/limiter/VU.
 - **Overlay**: Win32 layered overlay, native tray icon, `RegisterHotKey`
