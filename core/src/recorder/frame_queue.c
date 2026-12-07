@@ -106,7 +106,8 @@ void gsr_frame_queue_destroy(gsr_frame_queue *queue) {
 }
 
 bool gsr_frame_queue_push(gsr_frame_queue *queue, AVFrame *frame, int64_t pts,
-                          int64_t duplicates, bool force_iframe, bool drop_oldest) {
+                          int64_t duplicates, bool force_iframe,
+                          bool repeated_content, bool drop_oldest) {
     if (!queue || !frame)
         return false;
 
@@ -156,6 +157,7 @@ bool gsr_frame_queue_push(gsr_frame_queue *queue, AVFrame *frame, int64_t pts,
     item->pts = pts;
     item->duplicates = duplicates > 0 ? duplicates : 0;
     item->force_iframe = force_iframe;
+    item->repeated_content = repeated_content;
     ++queue->count;
 
     platform_condvar_signal(&queue->not_empty);

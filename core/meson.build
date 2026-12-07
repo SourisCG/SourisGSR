@@ -273,7 +273,7 @@ test_frame_pacing = executable('test-recorder-timing', ['tests/test_recorder_tim
     include_directories : include_directories('include'))
 test('recorder frame pacing 60/144/240, behind, pause, content', test_frame_pacing)
 
-test_perf_metrics = executable('test-perf-metrics', ['tests/test_perf_metrics.c', 'src/recorder/perf_metrics.c'],
+test_perf_metrics = executable('test-perf-metrics', ['tests/test_perf_metrics.c', 'src/recorder/perf_metrics.c', 'src/recorder/frame_pacing.c'],
     dependencies : [m_dep],
     include_directories : include_directories('include'))
 test('recording metrics counters and per-second rates', test_perf_metrics)

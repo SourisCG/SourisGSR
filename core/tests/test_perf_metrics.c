@@ -2,6 +2,7 @@
    CHECK evaluates its expression in release builds too (assert is compiled
    out with MSVC release, which would silently skip gsr_perf_metrics_collect). */
 #include "../include/recorder/perf_metrics.h"
+#include "../include/recorder/frame_pacing.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,7 +72,39 @@ int main(void) {
     CHECK(report.encoder_queue_dropped == 0);
     CHECK(report.total_dropped == 1);
 
+    /* Regression: a 45 fps damage source recorded as 60 fps CFR emits one
+       duplicate on every tick with no new damage. Those ticks must count as
+       duplicate frames even though each queue entry contains a single frame. */
+    {
+        gsr_perf_metrics window;
+        gsr_perf_metrics_init(&window, 10.0);
+        int64_t duplicates = 0;
+        for (int tick = 0; tick < 60; ++tick) {
+            const bool new_damage = tick < 45;
+            if (new_damage)
+                gsr_perf_metrics_add_capture(&window, 1000000);
+            gsr_perf_metrics_add_encode(&window, 2000000);
+            duplicates += gsr_cfr_emitted_duplicates(1, !new_damage);
+        }
+        CHECK(duplicates == 15);
+        gsr_perf_metrics_add_duplicate_frames(&window, (uint64_t)duplicates);
+
+        CHECK(gsr_perf_metrics_collect(&window, 11.0, 1.0, &report));
+        CHECK(near(report.capture_fps, 45.0, 1e-6));
+        CHECK(near(report.encode_fps, 60.0, 1e-6)); /* actual send calls */
+        CHECK(near(report.duplicate_fps, 15.0, 1e-6));
+        CHECK(report.timeline_skips == 0);
+
+        /* Catch-up slots are duplicates; a no-damage tick duplicates even its
+           first (and only) frame. */
+        CHECK(gsr_cfr_emitted_duplicates(4, false) == 3);
+        CHECK(gsr_cfr_emitted_duplicates(2, true) == 2);
+        CHECK(gsr_cfr_emitted_duplicates(1, false) == 0);
+        CHECK(gsr_cfr_emitted_duplicates(0, true) == 0);
+    }
+
     printf("counters, per-second rates, queue high-water mark: OK\n");
+    printf("CFR 45 fps source -> 60 fps: 15 duplicates/s, skips 0: OK\n");
     printf("=== ALL PERF METRICS TESTS PASSED ===\n");
     return 0;
 }

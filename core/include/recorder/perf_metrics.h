@@ -19,6 +19,13 @@ extern "C" {
 #endif
 
 typedef struct {
+    /* captured: capture ticks that produced new damaged pixels.
+       encoded:  avcodec_send_frame calls, i.e. actual emitted video frames
+                 (new frames plus CFR duplicates), not capture-queue entries.
+       duplicate: encoded frames that repeat previously emitted content. For
+                 CFR this includes both catch-up slots and ticks where damage
+                 was false, so captured + duplicate == encoded (modulo queue
+                 gap fills, which are also duplicates). */
     atomic_uint_fast64_t captured_frames;
     atomic_uint_fast64_t encoded_frames;
     atomic_uint_fast64_t duplicate_frames;

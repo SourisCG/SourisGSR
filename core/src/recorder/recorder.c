@@ -580,7 +580,7 @@ static void recorder_update_fps_counters(gsr_recorder *self) {
         gsr_perf_metrics_report report;
         if(gsr_perf_metrics_collect(&self->perf_metrics, time_now, 1.0, &report) && self->settings.verbose) {
             gsr_log(GSR_LOG_LEVEL_INFO,
-                    "update fps: %d, damage fps: %d, captured: %.1f/s, encoded: %.1f/s, dup: %.1f/s, eq_drop: %llu, max_catchup: %llu, skips: %llu, eq: %llu, writer_drops: %.1f/s, wq: %llu, capture: %.2f ms, scaler: %.2f ms, encode: %.2f ms, mux: %.2f ms",
+                    "update fps: %d, damage fps: %d, captured: %.1f/s, encoded/send: %.1f/s, dup: %.1f/s, eq_drop: %llu, max_catchup: %llu, skips: %llu, eq: %llu, writer_drops: %.1f/s, wq: %llu, capture: %.2f ms, scaler: %.2f ms, encode: %.2f ms, mux: %.2f ms",
                     self->fps_counter, self->damage_fps_counter,
                     report.capture_fps, report.encode_fps, report.duplicate_fps,
                     (unsigned long long)report.encoder_queue_dropped,
@@ -726,10 +726,16 @@ static void* recorder_encoder_thread_main(void *userdata) {
             }
         }
 
-        for(int64_t i = 0; i < count; ++i) {
+        for(int64_t i = 0; i < count; ++i)
             recorder_dispatch_frame(self, item.frame, item.pts + i, item.force_iframe && i == 0);
-            if(i > 0)
-                gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, 1);
+
+        if(cfr) {
+            /* A tick with no new damaged frame repeats the previous content, so
+               its first frame is a duplicate too. Catch-up slots are always
+               duplicates. */
+            const int64_t duplicates = gsr_cfr_emitted_duplicates(count, item.repeated_content);
+            if(duplicates > 0)
+                gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)duplicates);
         }
 
         if(cfr && self->encoder_last_frame) {
@@ -866,7 +872,8 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
             return;
 
         if(self->use_async_pipeline) {
-            gsr_frame_queue_push(self->frame_queue, self->video_frame, pts, 0, self->force_iframe_frame, true);
+            gsr_frame_queue_push(self->frame_queue, self->video_frame, pts, 0,
+                                 self->force_iframe_frame, false, true);
             gsr_perf_metrics_set_encoder_queue_depth(&self->perf_metrics, gsr_frame_queue_depth(self->frame_queue));
         } else {
             recorder_dispatch_frame(self, self->video_frame, pts, self->force_iframe_frame);
@@ -890,11 +897,14 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
     }
 
     const int64_t pts = self->video_pts_counter;
+    /* A tick without new damaged content repeats the previous frame. That is a
+       duplicate even when it is the only frame in the entry. */
+    const bool repeated_content = !captured;
     if(self->use_async_pipeline) {
         /* Push never waits for NVENC, replay or disk. Overflow drops the
            oldest entry; the encoder thread fills the gap with duplicates. */
         gsr_frame_queue_push(self->frame_queue, self->video_frame, pts, frames_to_encode - 1,
-                             self->force_iframe_frame, true);
+                             self->force_iframe_frame, repeated_content, true);
         gsr_perf_metrics_set_encoder_queue_depth(&self->perf_metrics, gsr_frame_queue_depth(self->frame_queue));
         const uint64_t queue_dropped = gsr_frame_queue_dropped(self->frame_queue);
         if(queue_dropped > self->perf_last_encoder_dropped) {
@@ -904,8 +914,9 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
     } else {
         for(int64_t i = 0; i < frames_to_encode; ++i)
             recorder_dispatch_frame(self, self->video_frame, pts + i, self->force_iframe_frame && i == 0);
-        if(frames_to_encode > 1)
-            gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)(frames_to_encode - 1));
+        const int64_t duplicates = gsr_cfr_emitted_duplicates(frames_to_encode, repeated_content);
+        if(duplicates > 0)
+            gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)duplicates);
         recorder_poll_writer_metrics(self);
     }
 

@@ -60,6 +60,12 @@ void gsr_cfr_timeline_init(gsr_cfr_timeline *timeline);
    returned duplicate PTS range is [old next_pts, frame_pts). */
 int64_t gsr_cfr_timeline_plan(gsr_cfr_timeline *timeline, int64_t frame_pts, int64_t frame_count);
 
+/* Number of frames in one CFR entry that repeat previously emitted content.
+   |source_repeated| is true when the capture tick had no new damaged frame, so
+   even the first frame is a duplicate. A new frame with catch-up slots only
+   counts the extra slots. */
+int64_t gsr_cfr_emitted_duplicates(int64_t frame_count, bool source_repeated);
+
 #ifdef __cplusplus
 }
 #endif

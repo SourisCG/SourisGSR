@@ -143,6 +143,22 @@ static void test_cfr_half_second_stall(void) {
     CHECK(timeline.next_pts == 30);
 }
 
+static void test_cfr_duplicate_classification(void) {
+    /* New content with catch-up slots duplicates only the extra slots. */
+    CHECK(gsr_cfr_emitted_duplicates(1, false) == 0);
+    CHECK(gsr_cfr_emitted_duplicates(4, false) == 3);
+    /* A no-damage tick repeats the previous frame, including its first one. */
+    CHECK(gsr_cfr_emitted_duplicates(1, true) == 1);
+    CHECK(gsr_cfr_emitted_duplicates(3, true) == 3);
+    CHECK(gsr_cfr_emitted_duplicates(0, true) == 0);
+
+    /* 60 CFR ticks from a 45 fps damage source: 15 repeated-content ticks. */
+    int64_t duplicates = 0;
+    for (int tick = 0; tick < 60; ++tick)
+        duplicates += gsr_cfr_emitted_duplicates(1, tick >= 45);
+    CHECK(duplicates == 15);
+}
+
 static void test_cfr_queue_drop_fills_gap(void) {
     gsr_cfr_timeline timeline;
     gsr_cfr_timeline_init(&timeline);
@@ -185,6 +201,8 @@ int main(void) {
     printf("CFR 0.5 s stall duplicates without a hole: OK\n");
     test_cfr_queue_drop_fills_gap();
     printf("CFR queue drop gap fill: OK\n");
+    test_cfr_duplicate_classification();
+    printf("CFR duplicate classification (45 fps source -> 60 fps): OK\n");
     printf("=== ALL FRAME PACING TESTS PASSED ===\n");
     return 0;
 }

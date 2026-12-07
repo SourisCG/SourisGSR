@@ -38,12 +38,12 @@ static void test_bounded_queue_drop_oldest(void) {
     AVFrame *src = make_source_frame();
 
     for (int i = 0; i < 4; ++i)
-        CHECK(gsr_frame_queue_push(queue, src, i, 0, false, true));
+        CHECK(gsr_frame_queue_push(queue, src, i, 0, false, false, true));
     CHECK(gsr_frame_queue_depth(queue) == 4);
     CHECK(gsr_frame_queue_dropped(queue) == 0);
 
     /* Full: drop the oldest (PTS 0) and accept PTS 4. */
-    CHECK(!gsr_frame_queue_push(queue, src, 4, 0, false, true));
+    CHECK(!gsr_frame_queue_push(queue, src, 4, 0, false, false, true));
     CHECK(gsr_frame_queue_depth(queue) == 4);
     CHECK(gsr_frame_queue_dropped(queue) == 1);
 
@@ -58,7 +58,7 @@ static void test_bounded_queue_drop_oldest(void) {
 
     /* Shutdown rejects pushes, but the queue can still be drained. */
     gsr_frame_queue_shutdown(queue);
-    CHECK(!gsr_frame_queue_push(queue, src, 5, 0, false, true));
+    CHECK(!gsr_frame_queue_push(queue, src, 5, 0, false, false, true));
     gsr_queued_frame item;
     CHECK(!gsr_frame_queue_pop(queue, &item, 0));
 
@@ -72,7 +72,7 @@ static void test_shutdown_drain(void) {
     AVFrame *src = make_source_frame();
 
     for (int i = 0; i < 3; ++i)
-        CHECK(gsr_frame_queue_push(queue, src, i, 0, false, true));
+        CHECK(gsr_frame_queue_push(queue, src, i, 0, false, false, true));
     gsr_frame_queue_shutdown(queue);
     CHECK(gsr_frame_queue_is_shutdown(queue));
 
@@ -105,7 +105,7 @@ static void *stall_producer(void *userdata) {
     AVFrame *src = make_source_frame();
     for (int i = 0; i < ctx->frames; ++i) {
         const double start = platform_clock_get_monotonic_seconds();
-        gsr_frame_queue_push(ctx->queue, src, i, 0, false, true);
+        gsr_frame_queue_push(ctx->queue, src, i, 0, false, false, true);
         const double elapsed_ms = (platform_clock_get_monotonic_seconds() - start) * 1000.0;
         if (elapsed_ms > ctx->max_push_ms)
             ctx->max_push_ms = elapsed_ms;

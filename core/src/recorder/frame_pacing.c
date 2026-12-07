@@ -93,3 +93,9 @@ int64_t gsr_cfr_timeline_plan(gsr_cfr_timeline *timeline, int64_t frame_pts, int
     timeline->has_frame = true;
     return gap;
 }
+
+int64_t gsr_cfr_emitted_duplicates(int64_t frame_count, bool source_repeated) {
+    if (frame_count <= 0)
+        return 0;
+    return source_repeated ? frame_count : frame_count - 1;
+}

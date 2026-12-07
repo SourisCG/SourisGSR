@@ -26,6 +26,10 @@ typedef struct {
     /* Additional identical frames that must be emitted after |frame|.
        CFR catch-up uses this instead of dropping PTS slots. */
     int64_t duplicates;
+    /* True when |frame| itself repeats the previously captured frame because
+       the capture tick had no new damaged content. Used for duplicate metrics
+       and to avoid miscounting static-scene CFR frames as new content. */
+    bool repeated_content;
     bool force_iframe;
 } gsr_queued_frame;
 
@@ -41,7 +45,8 @@ void gsr_frame_queue_destroy(gsr_frame_queue *queue);
    encoder fills the resulting PTS gap with duplicates). Returns false when an
    entry was dropped or the queue is full/shut down. */
 bool gsr_frame_queue_push(gsr_frame_queue *queue, AVFrame *frame, int64_t pts,
-                          int64_t duplicates, bool force_iframe, bool drop_oldest);
+                          int64_t duplicates, bool force_iframe,
+                          bool repeated_content, bool drop_oldest);
 
 /* Pops one entry. |timeout_ms| <= 0 waits forever. Returns false on timeout or
    when the queue is shut down and empty. The caller owns out->frame until it
