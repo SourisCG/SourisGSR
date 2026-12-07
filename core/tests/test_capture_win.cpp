@@ -14,6 +14,14 @@ extern "C" {
 #include <assert.h>
 #include <windows.h>
 
+static void require_true(bool condition, const char *expression, int line) {
+    if (!condition) {
+        fprintf(stderr, "REQUIRE failed: %s (%s:%d)\n", expression, __FILE__, line);
+        exit(1);
+    }
+}
+#define REQUIRE(expression) require_true((expression), #expression, __LINE__)
+
 static void test_full_range_color_conversion(void) {
     printf("Testing BGRA -> NV12 full/limited range math... ");
     enum { W = 4, H = 4 };
@@ -284,19 +292,19 @@ int main(void) {
         memset(&meta, 0, sizeof(meta));
         int start_res = gsr_capture_start(cap_dxgi, &meta);
         if (start_res == 0) {
-            assert(meta.video_size.x > 0);
-            assert(meta.video_size.y > 0);
-            assert(meta.video_size.x == 640 && meta.video_size.y == 360);
-            assert(meta.recording_size.x == 640 && meta.recording_size.y == 360);
+            REQUIRE(meta.video_size.x > 0);
+            REQUIRE(meta.video_size.y > 0);
+            REQUIRE(meta.video_size.x == 640 && meta.video_size.y == 360);
+            REQUIRE(meta.recording_size.x == 640 && meta.recording_size.y == 360);
             printf("STARTED (dimensions: %dx%d)\n", meta.video_size.x, meta.video_size.y);
             int cap_res = gsr_capture_capture(cap_dxgi, &meta, NULL);
             printf("DXGI Frame capture tick result: %d (0=frame ready, 1=no change/wait, OK)\n", cap_res);
             souris_win_capture_stats stats;
             memset(&stats, 0, sizeof(stats));
             const bool got_stats = souris_win_capture_get_stats(cap_dxgi, &stats);
-            assert(got_stats);
+            REQUIRE(got_stats);
             if (cap_res == 0 && stats.frames_captured > 0) {
-                assert(stats.output_width == 640 && stats.output_height == 360);
+                REQUIRE(stats.output_width == 640 && stats.output_height == 360);
                 printf("DXGI scaled output: %dx%d\n", stats.output_width, stats.output_height);
             } else {
                 printf("DXGI scaled output check skipped (no frame in this session)\n");
