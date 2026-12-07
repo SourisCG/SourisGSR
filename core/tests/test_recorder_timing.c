@@ -1,4 +1,4 @@
-/* Headless tests for the pure recorder frame pacing math.
+/* Headless tests for the pure recorder frame pacing math and CFR timeline.
    CHECK evaluates in release builds too; assert would disappear with MSVC. */
 #include "../include/recorder/frame_pacing.h"
 #include <math.h>
@@ -33,16 +33,23 @@ static void test_nominal_fps(double fps) {
     CHECK(near(r.delay_seconds, interval * 0.5, 1e-6));
 }
 
-static void test_behind_catchup_cap(void) {
+static void test_behind_encodes_every_slot(void) {
     /* 10 frame times have passed but nothing was encoded yet. */
     gsr_frame_pacing_result r = gsr_frame_pacing_compute(10.0 / 60.0, 0.0, 60.0, 0, false, false);
     CHECK(r.behind);
     CHECK(r.missed_frames == 10);
-    CHECK(r.frames_to_encode == GSR_FRAME_PACING_MAX_CATCHUP);
-    CHECK(r.frames_to_skip == 10 - GSR_FRAME_PACING_MAX_CATCHUP);
+    CHECK(r.frames_to_encode == 10);
+    CHECK(r.frames_to_skip == 0);
     /* Bound the delay so a behind recorder yields but does not stall. */
     CHECK(r.delay_seconds >= 0.0005);
     CHECK(r.delay_seconds <= 0.005);
+
+    /* A pathological 10 second stall must still emit every slot. */
+    r = gsr_frame_pacing_compute(10.0, 0.0, 60.0, 0, false, false);
+    CHECK(r.behind);
+    CHECK(r.missed_frames == 600);
+    CHECK(r.frames_to_encode == 600);
+    CHECK(r.frames_to_skip == 0);
 }
 
 static void test_content_mode_behind_does_not_duplicate(void) {
@@ -73,6 +80,82 @@ static void test_clock_reset_and_invalid(void) {
     CHECK(near(r.delay_seconds, 1.0 / 60.0, 1e-9));
 }
 
+/* Feed 10 seconds of wall-clock capture ticks at |capture_hz| through the
+   pacing math and the CFR timeline. The output must always cover PTS
+   0..(60*10-1) exactly once, even when the capture tick is slower than 60 Hz. */
+static void test_cfr_timeline_tick_rate(double capture_hz) {
+    const double target_fps = 60.0;
+    const int total_frames = 600; /* 10 s */
+    gsr_cfr_timeline timeline;
+    gsr_cfr_timeline_init(&timeline);
+
+    int64_t pts_counter = 0;
+    const int ticks = (int)(capture_hz * 10.0);
+    for (int tick = 0; tick <= ticks; ++tick) {
+        const double now = (double)tick / capture_hz;
+        gsr_frame_pacing_result r = gsr_frame_pacing_compute(now, 0.0, target_fps, pts_counter, false, false);
+        if (r.missed_frames < 1)
+            continue;
+
+        CHECK(r.frames_to_encode == r.missed_frames);
+        CHECK(r.frames_to_skip == 0);
+        const int64_t gap = gsr_cfr_timeline_plan(&timeline, pts_counter, r.frames_to_encode);
+        CHECK(gap == 0); /* no queue drop: every PTS comes from a capture tick */
+        pts_counter += r.frames_to_encode;
+    }
+
+    CHECK(pts_counter == total_frames);
+    CHECK(timeline.next_pts == total_frames);
+}
+
+static void test_cfr_bursts(void) {
+    const int64_t bursts[] = {2, 6, 1, 4, 3, 5, 2, 2};
+    gsr_cfr_timeline timeline;
+    gsr_cfr_timeline_init(&timeline);
+
+    int64_t pts_counter = 0;
+    for (size_t i = 0; i < sizeof(bursts) / sizeof(bursts[0]); ++i) {
+        const int64_t count = bursts[i];
+        const double now = (double)(pts_counter + count) / 60.0;
+        gsr_frame_pacing_result r = gsr_frame_pacing_compute(now, 0.0, 60.0, pts_counter, false, false);
+        CHECK(r.missed_frames == count);
+        CHECK(r.frames_to_encode == count);
+        CHECK(gsr_cfr_timeline_plan(&timeline, pts_counter, count) == 0);
+        pts_counter += count;
+    }
+    CHECK(timeline.next_pts == pts_counter);
+}
+
+static void test_cfr_half_second_stall(void) {
+    gsr_cfr_timeline timeline;
+    gsr_cfr_timeline_init(&timeline);
+
+    /* First frame at PTS 0. */
+    CHECK(gsr_cfr_timeline_plan(&timeline, 0, 1) == 0);
+    CHECK(timeline.next_pts == 1);
+
+    /* 0.5 s later the recorder owes 30 frames (1 already emitted). */
+    gsr_frame_pacing_result r = gsr_frame_pacing_compute(0.5, 0.0, 60.0, 1, false, false);
+    CHECK(r.missed_frames == 29);
+    CHECK(r.frames_to_encode == 29);
+    CHECK(r.frames_to_skip == 0);
+    CHECK(gsr_cfr_timeline_plan(&timeline, 1, 29) == 0);
+    CHECK(timeline.next_pts == 30);
+}
+
+static void test_cfr_queue_drop_fills_gap(void) {
+    gsr_cfr_timeline timeline;
+    gsr_cfr_timeline_init(&timeline);
+
+    CHECK(gsr_cfr_timeline_plan(&timeline, 0, 1) == 0);
+    /* Simulate the bounded queue dropping PTS 1..4. The encoder must emit
+       four duplicates before the next real frame at PTS 5. */
+    CHECK(gsr_cfr_timeline_plan(&timeline, 5, 1) == 4);
+    CHECK(timeline.next_pts == 6);
+    CHECK(gsr_cfr_timeline_plan(&timeline, 6, 1) == 0);
+    CHECK(timeline.next_pts == 7);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("=== SOURIS FRAME PACING TESTS ===\n");
@@ -82,14 +165,26 @@ int main(void) {
     printf("144 fps pacing: OK\n");
     test_nominal_fps(240.0);
     printf("240 fps pacing: OK\n");
-    test_behind_catchup_cap();
-    printf("behind / catch-up cap: OK\n");
+    test_behind_encodes_every_slot();
+    printf("behind / 10 s stall encodes every slot: OK\n");
     test_content_mode_behind_does_not_duplicate();
     printf("content mode behind: OK\n");
     test_pause();
     printf("pause: OK\n");
     test_clock_reset_and_invalid();
     printf("clock reset / invalid fps: OK\n");
+    test_cfr_timeline_tick_rate(45.0);
+    printf("CFR timeline 45 Hz capture -> 60 fps contiguous: OK\n");
+    test_cfr_timeline_tick_rate(50.0);
+    printf("CFR timeline 50 Hz capture -> 60 fps contiguous: OK\n");
+    test_cfr_timeline_tick_rate(60.0);
+    printf("CFR timeline 60 Hz capture -> 60 fps contiguous: OK\n");
+    test_cfr_bursts();
+    printf("CFR 2-6 frame bursts: OK\n");
+    test_cfr_half_second_stall();
+    printf("CFR 0.5 s stall duplicates without a hole: OK\n");
+    test_cfr_queue_drop_fills_gap();
+    printf("CFR queue drop gap fill: OK\n");
     printf("=== ALL FRAME PACING TESTS PASSED ===\n");
     return 0;
 }

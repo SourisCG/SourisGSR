@@ -288,6 +288,16 @@ test_packet_queue = executable('test-packet-queue', ['tests/test_packet_queue.c'
     include_directories : include_directories('include'))
 test('bounded writer queue backpressure and shutdown', test_packet_queue)
 
+frame_queue_deps = [m_dep, dependency('libavutil'), dependency('threads')]
+if is_windows
+    frame_queue_deps += [cc.find_library('ws2_32'), cc.find_library('shell32'), cc.find_library('bcrypt'), cc.find_library('winmm'), cc.find_library('avrt')]
+endif
+test_frame_queue = executable('test-frame-queue',
+    ['tests/test_frame_queue.c', 'src/recorder/frame_queue.c', 'src/recorder/frame_pacing.c', packet_queue_platform_src],
+    dependencies : frame_queue_deps,
+    include_directories : include_directories('include'))
+test('bounded capture->encoder queue, stall drops and CFR timeline', test_frame_queue)
+
 
 test_window_list = executable('test-window-list', ['tests/test_window_list.c', 'src/souris_window_list.c'],
     include_directories : include_directories('include'))

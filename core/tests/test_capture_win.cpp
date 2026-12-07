@@ -221,6 +221,60 @@ static void test_scaler_output_formats(void) {
     device->Release();
 }
 
+/* WGC ring/ref smoke test. The recorder copies each delivered texture into its
+   own AVFrame ring and releases the WGC texture immediately; this exercises
+   repeated acquire/release without a running encoder. Skips cleanly on a
+   headless CI desktop or when WGC is unavailable. */
+static void test_wgc_frame_ring_ref(void) {
+    printf("Testing WGC frame pool/ref handoff... ");
+    if (souris_win_capture_available(SOURIS_WIN_CAPTURE_WGC) != 0) {
+        printf("SKIP (WGC unavailable)\n");
+        return;
+    }
+
+    souris_win_capture_params params;
+    memset(&params, 0, sizeof(params));
+    params.backend = SOURIS_WIN_CAPTURE_WGC;
+    params.monitor_index = 0;
+    params.fps = 60;
+    params.record_cursor = true;
+    params.output_resolution.x = 160;
+    params.output_resolution.y = 90;
+
+    gsr_capture *cap = gsr_capture_win_create(&params);
+    if (!cap) {
+        printf("SKIP (capture create failed)\n");
+        return;
+    }
+    gsr_capture_metadata meta;
+    memset(&meta, 0, sizeof(meta));
+    if (gsr_capture_start(cap, &meta) != 0 || meta.video_size.x <= 0) {
+        gsr_capture_destroy(cap);
+        printf("SKIP (no interactive WGC desktop)\n");
+        return;
+    }
+
+    int captured = 0;
+    for (int i = 0; i < 10; ++i) {
+        cap->clear_damage(cap);
+        const bool damaged = cap->is_damaged ? cap->is_damaged(cap) : true;
+        if (!damaged) {
+            Sleep(16);
+            continue;
+        }
+        if (gsr_capture_capture(cap, &meta, NULL) == 0)
+            ++captured;
+        Sleep(16);
+    }
+
+    souris_win_capture_stats stats;
+    memset(&stats, 0, sizeof(stats));
+    REQUIRE(souris_win_capture_get_stats(cap, &stats));
+    REQUIRE(stats.frames_captured >= (uint64_t)captured);
+    gsr_capture_destroy(cap);
+    printf("OK (%d captured, refs released)\n", captured);
+}
+
 static int fake_damage_state = 1;
 static bool fake_is_damaged(gsr_capture *cap) { (void)cap; return fake_damage_state != 0; }
 static void fake_clear_damage(gsr_capture *cap) { (void)cap; fake_damage_state = 0; }
@@ -268,6 +322,7 @@ int main(void) {
         test_zero_copy_device_shared();
         test_scaler_output_formats();
         test_fake_capture_damage_dispatch();
+        test_wgc_frame_ring_ref();
 
         int wgc_avail = souris_win_capture_available(SOURIS_WIN_CAPTURE_WGC);
         int dxgi_avail = souris_win_capture_available(SOURIS_WIN_CAPTURE_DXGI);

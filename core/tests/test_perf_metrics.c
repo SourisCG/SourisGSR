@@ -38,6 +38,10 @@ int main(void) {
     gsr_perf_metrics_set_queue_depth(&metrics, 3);
     gsr_perf_metrics_set_queue_depth(&metrics, 7);
     gsr_perf_metrics_set_queue_depth(&metrics, 2);
+    gsr_perf_metrics_set_max_catchup(&metrics, 4);
+    gsr_perf_metrics_set_max_catchup(&metrics, 9);
+    gsr_perf_metrics_set_encoder_queue_depth(&metrics, 3);
+    gsr_perf_metrics_add_encoder_dropped(&metrics, 2);
 
     CHECK(gsr_perf_metrics_collect(&metrics, 1.0, 1.0, &report));
     CHECK(near(report.seconds, 1.0, 1e-9));
@@ -51,6 +55,10 @@ int main(void) {
     CHECK(near(report.mux_ms, 0.5, 1e-6));
     CHECK(report.max_queue_depth == 7);
     CHECK(report.total_dropped == 1);
+    CHECK(report.timeline_skips == 0);
+    CHECK(report.max_catchup == 9);
+    CHECK(report.encoder_queue_depth == 3);
+    CHECK(report.encoder_queue_dropped == 2);
 
     /* The next window is empty and must not repeat the previous rates. */
     CHECK(!gsr_perf_metrics_collect(&metrics, 1.5, 1.0, &report));
@@ -58,6 +66,10 @@ int main(void) {
     CHECK(gsr_perf_metrics_collect(&metrics, 2.0, 1.0, &report));
     CHECK(near(report.capture_fps, 1.0, 1e-6)); /* 1 frame / 1 s window */
     CHECK(near(report.capture_ms, 1.0, 1e-6));
+    /* Per-window high-water marks reset; cumulative drops do not. */
+    CHECK(report.max_catchup == 0);
+    CHECK(report.encoder_queue_dropped == 0);
+    CHECK(report.total_dropped == 1);
 
     printf("counters, per-second rates, queue high-water mark: OK\n");
     printf("=== ALL PERF METRICS TESTS PASSED ===\n");
