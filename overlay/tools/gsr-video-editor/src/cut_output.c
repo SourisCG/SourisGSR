@@ -6,8 +6,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+
+static bool replace_file(const char *from, const char *to) {
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+static void delete_file(const char *path) {
+    DeleteFileA(path);
+}
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+
+static bool replace_file(const char *from, const char *to) {
+    return rename(from, to) == 0;
+}
+
+static void delete_file(const char *path) {
+    unlink(path);
+}
+#endif
 
 static unsigned int output_codec_tag(const AVOutputFormat *format, const AVCodecParameters *codecpar) {
     unsigned int supported_codec_tag = 0;
@@ -87,6 +112,23 @@ bool cut_output_copy_hdr_metadata(cut_output *self, int output_stream_index, con
 }
 
 static bool create_temp_file(cut_output *self, const char *filepath) {
+#ifdef _WIN32
+    if (snprintf(self->temp_filepath, sizeof(self->temp_filepath), "%s.tmp", filepath) >= (int)sizeof(self->temp_filepath)) {
+        self->temp_filepath[0] = '\0';
+        fprintf(stderr, "gsr-video-editor: output filepath is too long: %s\n", filepath);
+        return false;
+    }
+
+    DeleteFileA(self->temp_filepath);
+    const HANDLE file = CreateFileA(self->temp_filepath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "gsr-video-editor: failed to create %s, error: %lu\n", self->temp_filepath, (unsigned long)GetLastError());
+        self->temp_filepath[0] = '\0';
+        return false;
+    }
+    CloseHandle(file);
+    return true;
+#else
     if (snprintf(self->temp_filepath, sizeof(self->temp_filepath), "%s.XXXXXX", filepath) >= (int)sizeof(self->temp_filepath)) {
         self->temp_filepath[0] = '\0';
         fprintf(stderr, "gsr-video-editor: output filepath is too long: %s\n", filepath);
@@ -105,6 +147,7 @@ static bool create_temp_file(cut_output *self, const char *filepath) {
     fchmod(fd, 0666 & ~file_creation_mask);
     close(fd);
     return true;
+#endif
 }
 
 bool cut_output_create(cut_output *self, const char *filepath, const cut_input *input) {
@@ -210,8 +253,12 @@ bool cut_output_finish(cut_output *self, const char *filepath) {
         return false;
     }
 
-    if (rename(self->temp_filepath, filepath) != 0) {
+    if (!replace_file(self->temp_filepath, filepath)) {
+#ifdef _WIN32
+        fprintf(stderr, "gsr-video-editor: failed to rename %s to %s, error: %lu\n", self->temp_filepath, filepath, (unsigned long)GetLastError());
+#else
         fprintf(stderr, "gsr-video-editor: failed to rename %s to %s, error: %s\n", self->temp_filepath, filepath, strerror(errno));
+#endif
         return false;
     }
 
@@ -227,7 +274,7 @@ void cut_output_close(cut_output *self) {
     }
 
     if (!self->finished && self->temp_filepath[0] != '\0')
-        unlink(self->temp_filepath);
+        delete_file(self->temp_filepath);
 
     free(self->stream_map);
     self->stream_map = NULL;

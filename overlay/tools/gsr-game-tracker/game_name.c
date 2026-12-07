@@ -1,9 +1,34 @@
 #include "game_name.h"
 
-#include <stdio.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+
+/* Steam is not the game launcher on Windows; the overlay uses the foreground
+   window's executable name instead. These stubs keep the interface available. */
+bool is_valid_app_id(const char *app_id) {
+    if (!app_id || app_id[0] < '1' || app_id[0] > '9' || strlen(app_id) > 20)
+        return false;
+
+    for (const char *p = app_id; *p; ++p) {
+        if (*p < '0' || *p > '9')
+            return false;
+    }
+    return true;
+}
+
+void game_name_resolve(const char *app_id, const char *steam_base_folder, char *name, size_t name_size) {
+    (void)app_id;
+    (void)steam_base_folder;
+    if (name_size > 0)
+        name[0] = '\0';
+}
+
+#else
+
+#include <stdio.h>
+#include <stdlib.h>
 #include <strings.h>
 #include <stdint.h>
 #include <limits.h>
@@ -354,3 +379,5 @@ void game_name_resolve(const char *app_id, const char *steam_base_folder, char *
     else
         name[0] = '\0';
 }
+
+#endif

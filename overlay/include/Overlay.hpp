@@ -1,5 +1,8 @@
 #pragma once
 
+#ifdef _WIN32
+#include "Win32Compat.hpp"
+#endif
 #include "gui/PageStack.hpp"
 #include "gui/CustomRendererWidget.hpp"
 #include "GsrInfo.hpp"
@@ -223,6 +226,8 @@ namespace gsr {
 
         void add_region_command(std::vector<const char*> &args, char *region_str, int region_str_size);
         void add_common_gpu_screen_recorder_args(std::vector<const char*> &args, const MainConfig &main_config, const RecordOptions &record_options, const std::vector<std::string> &audio_tracks, const std::string &video_bitrate, const char *region, char *region_str, int region_str_size, const std::string &region_area_option, RecordForceType force_type = RecordForceType::NONE);
+        void send_gsr_ipc_command(const char *command);
+        void set_live_recording_volumes(int mic, int system, int app);
 
         std::string get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options);
 
@@ -337,6 +342,7 @@ namespace gsr {
 
         std::string recording_capture_target;
         std::string screenshot_capture_target;
+        std::string selected_window_target;
 
         std::unique_ptr<CursorTracker> cursor_tracker;
         double cursor_tracker_update_time = 0.0;
@@ -354,5 +360,7 @@ namespace gsr {
         bool supports_window_title = false;
         std::unique_ptr<DesktopEnvironment> desktop_environment;
         std::unique_ptr<VideoEditorJobs> video_editor_jobs;
+
+        std::string gsr_ipc_socket_path;
     };
 }

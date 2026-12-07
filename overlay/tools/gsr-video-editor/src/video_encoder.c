@@ -43,8 +43,45 @@ static const encoder_preset_options encoder_presets[] = {
     { "h264_nvenc", NULL,                                                             "preset=p6:tune=hq:multipass=fullres" },
     { "hevc_nvenc", NULL,                                                             "preset=p6:tune=hq:multipass=fullres" },
     { "av1_nvenc",  NULL,                                                             "preset=p6:tune=hq:multipass=fullres" },
+    { "h264_qsv",   "preset=veryfast",                                                "preset=slow" },
+    { "hevc_qsv",   "preset=veryfast",                                                "preset=slow" },
+    { "av1_qsv",    "preset=veryfast",                                                "preset=slow" },
+    { "h264_amf",   "quality=speed",                                                  "quality=quality" },
+    { "hevc_amf",   "quality=speed",                                                  "quality=quality" },
+    { "av1_amf",    "quality=speed",                                                  "quality=quality" },
 };
 
+#ifdef _WIN32
+static const encoder_candidate h264_encoders[] = {
+    { "h264_nvenc", AV_HWDEVICE_TYPE_CUDA },
+    { "h264_qsv",   AV_HWDEVICE_TYPE_NONE },
+    { "h264_amf",   AV_HWDEVICE_TYPE_NONE },
+    { "libx264",    AV_HWDEVICE_TYPE_NONE },
+};
+
+static const encoder_candidate hevc_encoders[] = {
+    { "hevc_nvenc", AV_HWDEVICE_TYPE_CUDA },
+    { "hevc_qsv",   AV_HWDEVICE_TYPE_NONE },
+    { "hevc_amf",   AV_HWDEVICE_TYPE_NONE },
+    { "libx265",    AV_HWDEVICE_TYPE_NONE },
+};
+
+static const encoder_candidate av1_encoders[] = {
+    { "av1_nvenc",  AV_HWDEVICE_TYPE_CUDA },
+    { "av1_qsv",    AV_HWDEVICE_TYPE_NONE },
+    { "av1_amf",    AV_HWDEVICE_TYPE_NONE },
+    { "libsvtav1",  AV_HWDEVICE_TYPE_NONE },
+    { "libaom-av1", AV_HWDEVICE_TYPE_NONE },
+};
+
+static const encoder_candidate vp9_encoders[] = {
+    { "libvpx-vp9", AV_HWDEVICE_TYPE_NONE },
+};
+
+static const encoder_candidate vp8_encoders[] = {
+    { "libvpx", AV_HWDEVICE_TYPE_NONE },
+};
+#else
 static const encoder_candidate h264_encoders[] = {
     { "h264_vaapi", AV_HWDEVICE_TYPE_VAAPI },
     { "h264_nvenc", AV_HWDEVICE_TYPE_CUDA },
@@ -73,6 +110,7 @@ static const encoder_candidate vp8_encoders[] = {
     { "vp8_vaapi", AV_HWDEVICE_TYPE_VAAPI },
     { "libvpx", AV_HWDEVICE_TYPE_NONE },
 };
+#endif
 
 static int get_encoder_candidates(enum AVCodecID codec_id, const encoder_candidate **candidates) {
     switch (codec_id) {
@@ -212,6 +250,10 @@ static enum AVPixelFormat candidate_sw_format(const encoder_candidate *candidate
 
 static bool is_encoder(const encoder_choice *choice, const char *name) {
     return strcmp(choice->codec->name, name) == 0;
+}
+
+static bool is_software_encoder_name(const char *name) {
+    return strncmp(name, "lib", 3) == 0;
 }
 
 static bool is_libvpx_or_libaom(const encoder_choice *choice) {
@@ -409,6 +451,9 @@ static bool find_encoder_for_format(encoder_choice *self, const AVStream *stream
     const encoder_candidate *candidates = NULL;
     const int num_candidates = get_encoder_candidates(target->codec_id, &candidates);
     for (int i = 0; i < num_candidates && !self->codec; ++i) {
+        if (devices->gpu && devices->gpu->cpu_only && !is_software_encoder_name(candidates[i].name))
+            continue;
+
         const AVCodec *codec = avcodec_find_encoder_by_name(candidates[i].name);
         const enum AVPixelFormat sw_format = codec ? candidate_sw_format(&candidates[i], codec, format) : AV_PIX_FMT_NONE;
         const bool keeps_bit_depth = (pixel_format_depth(sw_format) > 8) == (pixel_format_depth(format) > 8);

@@ -78,6 +78,7 @@ namespace gsr {
         bool region = false;
         bool focused = false;
         bool portal = false;
+        bool screen = false;
         std::vector<GsrMonitor> monitors;
         std::vector<GsrCamera> cameras;
     };

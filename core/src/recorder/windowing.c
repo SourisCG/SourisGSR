@@ -10,10 +10,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
-#ifdef _WIN32
+#if defined(_WIN32)
+#define COBJMACROS
+#include <windows.h>
+#include <dxgi.h>
 #define unsetenv(name) _putenv_s((name), "")
 #endif
 
+#if !defined(_WIN32)
 static bool is_using_prime_run(void) {
     const char *prime_render_offload = getenv("__NV_PRIME_RENDER_OFFLOAD");
     return (prime_render_offload && strcmp(prime_render_offload, "1") == 0) || getenv("DRI_PRIME");
@@ -32,6 +36,7 @@ static void disable_prime_run(void) {
     unsetenv("__VK_LAYER_NV_optimus");
     unsetenv("DRI_PRIME");
 }
+#endif
 
 bool monitor_capture_use_drm(const gsr_window *window, gsr_gpu_vendor vendor) {
 #if defined(_WIN32)
@@ -69,6 +74,7 @@ int gsr_windowing_init(gsr_windowing *self, const gsr_windowing_params *params) 
 #endif
 }
 
+#if !defined(_WIN32)
 static void monitor_found_callback(const gsr_monitor *monitor, void *userdata) {
     (void)monitor;
     *(bool*)userdata = true;
@@ -107,8 +113,66 @@ static bool get_monitor_to_capture_card_path(const gsr_window *window, const gsr
 
     return true;
 }
+#endif /* !_WIN32 */
 
 int gsr_windowing_load_egl(gsr_windowing *self, const gsr_windowing_params *params) {
+#if defined(_WIN32)
+    /* Windows uses the D3D11 capture/encode pipeline directly, so there is no
+       OpenGL/EGL context to load (loading libEGL.dll would fail). We only need
+       to know which GPU vendor to use for encoder selection. */
+    (void)params;
+    self->egl.window = self->window;
+    self->egl.gpu_info.vendor = GSR_GPU_VENDOR_UNKNOWN;
+    self->egl.gpu_info.gpu_version = 0;
+    self->card_path_found = true;
+
+    IDXGIFactory1 *factory = NULL;
+    if (SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&factory)) && factory) {
+        for (UINT adapter_index = 0; ; ++adapter_index) {
+            IDXGIAdapter1 *adapter = NULL;
+            const HRESULT adapter_result = IDXGIFactory1_EnumAdapters1(factory, adapter_index, &adapter);
+            if (adapter_result == DXGI_ERROR_NOT_FOUND || !adapter)
+                break;
+            if (FAILED(adapter_result)) {
+                IDXGIAdapter1_Release(adapter);
+                break;
+            }
+
+            DXGI_ADAPTER_DESC1 adapter_desc;
+            memset(&adapter_desc, 0, sizeof(adapter_desc));
+            if (SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter, &adapter_desc)) && !(adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                switch (adapter_desc.VendorId) {
+                    case 0x10DE:
+                        self->egl.gpu_info.vendor = GSR_GPU_VENDOR_NVIDIA;
+                        break;
+                    case 0x1002:
+                    case 0x1022:
+                    case 0x15DD:
+                        self->egl.gpu_info.vendor = GSR_GPU_VENDOR_AMD;
+                        break;
+                    case 0x8086:
+                    case 0x8087:
+                        self->egl.gpu_info.vendor = GSR_GPU_VENDOR_INTEL;
+                        break;
+                    default:
+                        self->egl.gpu_info.vendor = GSR_GPU_VENDOR_UNKNOWN;
+                        break;
+                }
+                self->egl.gpu_info.gpu_version = (int)adapter_desc.DeviceId;
+                IDXGIAdapter1_Release(adapter);
+                break;
+            }
+
+            IDXGIAdapter1_Release(adapter);
+        }
+        IDXGIFactory1_Release(factory);
+    }
+
+    if (self->egl.gpu_info.vendor == GSR_GPU_VENDOR_UNKNOWN)
+        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to detect the primary DXGI adapter vendor, using generic encoder selection");
+
+    return GSR_ERROR_OK;
+#else
     const bool monitor_to_capture_specified = params->monitor_to_capture && params->monitor_to_capture[0] != '\0';
     char monitor_card_path[GSR_DRI_CARD_PATH_MAX_SIZE];
     const bool monitor_card_path_found = get_monitor_to_capture_card_path(self->window, params, monitor_card_path);
@@ -143,6 +207,7 @@ int gsr_windowing_load_egl(gsr_windowing *self, const gsr_windowing_params *para
         gsr_log(GSR_LOG_LEVEL_INFO, "the monitor \"%s\" is connected to %s, capturing and encoding on that gpu", params->monitor_to_capture, monitor_card_path);
 
     return GSR_ERROR_OK;
+#endif
 }
 
 void gsr_windowing_deinit(gsr_windowing *self) {

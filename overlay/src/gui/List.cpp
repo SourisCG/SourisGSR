@@ -1,11 +1,11 @@
 #include "../../include/gui/List.hpp"
 #include "../../include/Theme.hpp"
 
-static float floor(float f) {
-    return (int)f;
-}
-
 namespace gsr {
+    static float floor(float f) {
+        return (float)(int)f;
+    }
+
     // TODO: Add homogeneous option, using a specified max size of this list.
 
     List::List(Orientation orientation, Alignment content_alignment) : orientation(orientation), content_alignment(content_alignment) {}

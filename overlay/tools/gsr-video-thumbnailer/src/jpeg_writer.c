@@ -8,7 +8,46 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+typedef int file_io_size;
+
+static int close_file(int fd) {
+    return _close(fd);
+}
+
+static int unlink_file(const char *filepath) {
+    return _unlink(filepath);
+}
+
+#else
+
 #include <unistd.h>
+
+typedef ssize_t file_io_size;
+
+static int close_file(int fd) {
+    return close(fd);
+}
+
+static int unlink_file(const char *filepath) {
+    return unlink(filepath);
+}
+
+#endif
 
 #define JPEG_QSCALE 3
 
@@ -49,7 +88,11 @@ static AVPacket *encode_jpeg(AVFrame *yuv_image) {
 static bool write_all(int fd, const uint8_t *data, size_t size) {
     size_t written = 0;
     while (written < size) {
-        const ssize_t result = write(fd, data + written, size - written);
+#ifdef _WIN32
+        const file_io_size result = _write(fd, data + written, (unsigned int)(size - written));
+#else
+        const file_io_size result = write(fd, data + written, size - written);
+#endif
         if (result < 0) {
             if (errno == EINTR)
                 continue;
@@ -67,17 +110,31 @@ static bool write_file_atomically(const char *filepath, const uint8_t *data, siz
         return false;
     }
 
+#ifdef _WIN32
+    if (_mktemp_s(temp_filepath, strlen(temp_filepath) + 1) != 0) {
+        fprintf(stderr, "gsr-video-thumbnailer: failed to create a temporary file for %s\n", filepath);
+        return false;
+    }
+    const int fd = _open(temp_filepath, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
     const int fd = mkstemp(temp_filepath);
+#endif
     if (fd == -1) {
         fprintf(stderr, "gsr-video-thumbnailer: failed to create %s, error: %s\n", temp_filepath, strerror(errno));
         return false;
     }
 
     const bool written = write_all(fd, data, size);
-    const bool closed = close(fd) == 0;
-    if (!written || !closed || rename(temp_filepath, filepath) != 0) {
+    const bool closed = close_file(fd) == 0;
+
+#ifdef _WIN32
+    const bool renamed = written && closed && MoveFileExA(temp_filepath, filepath, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    const bool renamed = written && closed && rename(temp_filepath, filepath) == 0;
+#endif
+    if (!renamed) {
         fprintf(stderr, "gsr-video-thumbnailer: failed to write %s, error: %s\n", filepath, strerror(errno));
-        unlink(temp_filepath);
+        unlink_file(temp_filepath);
         return false;
     }
     return true;

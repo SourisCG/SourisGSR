@@ -17,7 +17,11 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#else
 #include <unistd.h>
+#endif
 
 namespace gsr {
     static std::atomic<uint64_t> recorded_videos_change_counter = 0;
@@ -122,16 +126,14 @@ namespace gsr {
 
         const std::string recorded_videos_filepath = get_recorded_videos_filepath();
         std::lock_guard<std::mutex> lock(recorded_videos_file_mutex);
-        const int fd = open(recorded_videos_filepath.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-        if(fd == -1) {
-            fprintf(stderr, "gsr-ui error: failed to open %s, error: %s\n", recorded_videos_filepath.c_str(), strerror(errno));
-            return false;
-        }
 
-        const bool written = write_all(fd, recorded_video_to_json_line(video));
+        std::string existing_content;
+        file_get_content(recorded_videos_filepath.c_str(), existing_content);
+        existing_content += recorded_video_to_json_line(video);
+
+        const bool written = file_overwrite(recorded_videos_filepath.c_str(), existing_content);
         if(!written)
-            fprintf(stderr, "gsr-ui error: failed to write to %s, error: %s\n", recorded_videos_filepath.c_str(), strerror(errno));
-        close(fd);
+            fprintf(stderr, "gsr-ui error: failed to write to %s\n", recorded_videos_filepath.c_str());
         return written;
     }
 
@@ -219,7 +221,7 @@ namespace gsr {
         });
 
         const std::string temp_filepath = recorded_videos_filepath + ".tmp";
-        if(!file_overwrite(temp_filepath.c_str(), new_content) || rename(temp_filepath.c_str(), recorded_videos_filepath.c_str()) != 0)
+        if(!file_overwrite(temp_filepath.c_str(), new_content) || !file_rename(temp_filepath.c_str(), recorded_videos_filepath.c_str()))
             fprintf(stderr, "gsr-ui error: failed to write %s\n", recorded_videos_filepath.c_str());
     }
 
@@ -231,8 +233,8 @@ namespace gsr {
     }
 
     bool delete_recorded_video(const std::string &filepath) {
-        if(unlink(filepath.c_str()) != 0 && errno != ENOENT) {
-            fprintf(stderr, "gsr-ui error: failed to delete %s, error: %s\n", filepath.c_str(), strerror(errno));
+        if(!file_remove(filepath.c_str())) {
+            fprintf(stderr, "gsr-ui error: failed to delete %s\n", filepath.c_str());
             return false;
         }
 

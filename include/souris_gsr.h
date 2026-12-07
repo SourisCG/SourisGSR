@@ -14,6 +14,24 @@
 extern "C" {
 #endif
 
+/* SGSR_API: DLL export/import decoration for the sgsr_* C ABI.
+   - SGSR_BUILDING_DLL is defined when compiling souris_gsr_shared.
+   - SGSR_USE_DLL is defined by embedders that link the shared library.
+   Static linking and non-Windows builds use an empty decoration. */
+#ifndef SGSR_API
+#if defined(_WIN32)
+#if defined(SGSR_BUILDING_DLL)
+#define SGSR_API __declspec(dllexport)
+#elif defined(SGSR_USE_DLL)
+#define SGSR_API __declspec(dllimport)
+#else
+#define SGSR_API
+#endif
+#else
+#define SGSR_API
+#endif
+#endif
+
 #define SGSR_API_VERSION 3
 
 typedef struct sgsr_recorder sgsr_recorder;
@@ -133,53 +151,53 @@ typedef struct {
     const char *pixel_format;      /* "auto", "yuv420", "yuv444" */
 } sgsr_config;
 
-const char* sgsr_version(void);
-int sgsr_api_version(void);
+SGSR_API const char* sgsr_version(void);
+SGSR_API int sgsr_api_version(void);
 
 /* Embedded engine lifecycle (no child processes spawned). */
-sgsr_error sgsr_init(void);
-void sgsr_shutdown(void);
+SGSR_API sgsr_error sgsr_init(void);
+SGSR_API void sgsr_shutdown(void);
 
 /* Enumeration (caller frees with sgsr_free_*). */
-sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n);
-sgsr_error sgsr_enumerate_windows(sgsr_source **out, size_t *out_n);
-sgsr_error sgsr_enumerate_audio_devices(sgsr_audio_device **out, size_t *out_n);
-void sgsr_free_video_sources(sgsr_source *p);
-void sgsr_free_audio_devices(sgsr_audio_device *p);
+SGSR_API sgsr_error sgsr_enumerate_video_sources(sgsr_source **out, size_t *out_n);
+SGSR_API sgsr_error sgsr_enumerate_windows(sgsr_source **out, size_t *out_n);
+SGSR_API sgsr_error sgsr_enumerate_audio_devices(sgsr_audio_device **out, size_t *out_n);
+SGSR_API void sgsr_free_video_sources(sgsr_source *p);
+SGSR_API void sgsr_free_audio_devices(sgsr_audio_device *p);
 
 /* Full control. config must stay alive during start (it is copied).
    start() brings up windowing+EGL and runs the real engine on a worker
    thread; stop() joins it. All control calls are thread-safe. */
-sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out);
-sgsr_error sgsr_stop(sgsr_recorder *r);
-sgsr_error sgsr_pause(sgsr_recorder *r);
-sgsr_error sgsr_resume(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out);
+SGSR_API sgsr_error sgsr_stop(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_pause(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_resume(sgsr_recorder *r);
 /* Save the replay buffer. The engine writes a timestamped file into the
    replay directory; when path differs it is renamed into place and the
    final path is reported via SGSR_EVENT_REPLAY_SAVED. Requires replay mode,
    else SGSR_ERR_UNSUPPORTED. */
-sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path);
+SGSR_API sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path);
 /* Save the last `seconds` of the replay buffer (0 = full buffer duration). */
-sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path);
+SGSR_API sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path);
 /* Single screenshot into path (format from extension, JPEG fallback).
    Requires a running recorder, else SGSR_ERR_NOT_RUNNING. */
-sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path);
+SGSR_API sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path);
 
 /* Hot 0-200 volumes (recording only). Rejects <0 or >200 with SGSR_ERR_INVALID_ARG. */
-sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app);
+SGSR_API sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app);
 
 /* Query real-time stereo post-fader VU meter levels (OBS-style dBFS) */
-sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels);
+SGSR_API sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels);
 
 /* Explicit replay recording control (v3+) */
-sgsr_error sgsr_start_replay_recording(sgsr_recorder *r);
-sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r);
-sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_start_replay_recording(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r);
+SGSR_API sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r);
 
 /* Query system/GPU/version information formatted as key-value pairs (v3+) */
-sgsr_error sgsr_query_info(char *buf, size_t buf_size);
+SGSR_API sgsr_error sgsr_query_info(char *buf, size_t buf_size);
 
-const char* sgsr_strerror(sgsr_error e);
+SGSR_API const char* sgsr_strerror(sgsr_error e);
 
 #ifdef __cplusplus
 }

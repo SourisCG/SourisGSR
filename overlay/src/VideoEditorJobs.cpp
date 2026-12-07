@@ -8,10 +8,14 @@
 #include <cmath>
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#else
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 namespace gsr {
     static std::string seconds_to_string(double seconds) {
@@ -31,9 +35,11 @@ namespace gsr {
         return argument;
     }
 
+#ifndef _WIN32
     static bool process_exited_successfully(int status) {
         return WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
+#endif
 
     static const auto cancel_timeout = std::chrono::seconds(2);
 
@@ -56,7 +62,7 @@ namespace gsr {
         for(const Job &job : jobs) {
             const auto time_left = std::chrono::duration_cast<std::chrono::milliseconds>(kill_deadline - std::chrono::steady_clock::now());
             kill_process_after_timeout(job.pid, std::max(0, (int)time_left.count()));
-            close(job.progress_pipe.fd);
+            close_program_pipe(job.progress_pipe.fd);
         }
     }
 
@@ -179,7 +185,7 @@ namespace gsr {
         if(pid == -1)
             return false;
 
-        fcntl(progress_fd, F_SETFL, fcntl(progress_fd, F_GETFL) | O_NONBLOCK);
+        set_program_pipe_nonblocking(progress_fd);
 
         Job job;
         job.info = { next_job_id++, input_video.filepath, output_filepath, input_video.game_title, get_output_duration_seconds(input_video, sections), options };
@@ -195,7 +201,7 @@ namespace gsr {
         if(job.cancelled)
             return;
 
-        kill(job.pid, SIGTERM);
+        terminate_process(job.pid);
         job.cancelled = true;
         job.cancel_time = std::chrono::steady_clock::now();
         ++active_jobs_change_counter;
@@ -252,6 +258,23 @@ namespace gsr {
         for(auto it = jobs.begin(); it != jobs.end();) {
             read_progress(it->progress_pipe);
 
+#ifdef _WIN32
+            const bool still_running = process_is_running(it->pid);
+            if(still_running) {
+                if(it->cancelled && std::chrono::steady_clock::now() - it->cancel_time >= cancel_timeout)
+                    kill_process(it->pid);
+
+                if(!it->cancelled && !it->reported_taking_long && has_taken_longer_than(it->start_time, taking_long_timeout_seconds)) {
+                    it->reported_taking_long = true;
+                    taking_long_job_outputs.push_back(it->info.output_filepath);
+                }
+                ++it;
+                continue;
+            }
+
+            const int exit_code = process_get_exit_code(it->pid);
+            const bool success = exit_code == 0;
+#else
             int status = 0;
             const pid_t result = waitpid(it->pid, &status, WNOHANG);
             if(result == 0 || (result == -1 && errno == EINTR)) {
@@ -267,11 +290,12 @@ namespace gsr {
             }
 
             const bool success = result == it->pid && process_exited_successfully(status);
+#endif
             if(!it->cancelled || success) {
                 finished_jobs.push_back({std::move(it->info.output_filepath), std::move(it->info.game_title), success});
                 ++active_jobs_change_counter;
             }
-            close(it->progress_pipe.fd);
+            close_program_pipe(it->progress_pipe.fd);
             it = jobs.erase(it);
         }
     }

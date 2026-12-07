@@ -8,7 +8,16 @@
 #include "audio_input.h"
 #include "windowing.h"
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 #include "../pipewire_audio.h"
+#else
+/* Windows captures app audio through WASAPI process loopback, so only an
+   opaque pointer to the PipeWire state crosses this header. */
+#ifndef GSR_PIPEWIRE_AUDIO_TYPE_DEFINED
+#define GSR_PIPEWIRE_AUDIO_TYPE_DEFINED
+typedef struct gsr_pipewire_audio gsr_pipewire_audio;
+#endif
+#endif
 #endif
 
 /* Records video and audio to a file, or to a replay buffer that can be saved to a file at any time */
@@ -50,11 +59,14 @@ void gsr_recorder_stop(gsr_recorder *self);
 void gsr_recorder_toggle_pause(gsr_recorder *self);
 /* Does nothing when the recording is already paused/unpaused */
 void gsr_recorder_set_paused(gsr_recorder *self, bool paused);
-/* SourisGSR: live update of recording-only volumes 0-100 (OBS style).
+/* SourisGSR: live update of recording-only volumes 0-200 (OBS style).
    Thread-safe, never touches the system mixer. */
 void gsr_recorder_set_volumes(gsr_recorder *self, int mic_volume_percent, int system_volume_percent, int app_volume_percent);
 /* SourisGSR VU 0.0-1.0 peak (thread-safe). 0 when no audio. */
 float gsr_recorder_get_audio_level(const gsr_recorder *self);
+/* SourisGSR: independent stereo L/R peak levels (post recording gain) for
+   the mic/system/app buses. Any output pointer may be NULL. Thread-safe. */
+void gsr_recorder_get_bus_levels(const gsr_recorder *self, float *mic_l, float *mic_r, float *sys_l, float *sys_r, float *app_l, float *app_r);
 void gsr_recorder_toggle_replay_recording(gsr_recorder *self);
 /* Does nothing when a recording is already running */
 void gsr_recorder_start_replay_recording(gsr_recorder *self);

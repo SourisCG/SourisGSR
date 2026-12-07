@@ -9,16 +9,22 @@
 #include "../include/Theme.hpp"
 #include "../include/Tray/Tray.hpp"
 #include "../include/Translation.hpp"
-#include "../include/WaylandHostBridge.hpp"
 
-#include <wayland-client.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h> // getenv
 #include <string.h>
 #include <limits.h>
 #include <locale.h> // setlocale
+
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#else
+#include "../include/WaylandHostBridge.hpp"
+#include <wayland-client.h>
 #include <malloc.h>
 #include <unistd.h>
+#endif
 
 #include <mglpp/mglpp.hpp>
 #include <mglpp/system/Clock.hpp>
@@ -45,15 +51,37 @@ static void signal_ignore(int) {
 }
 
 static void set_display_server_environment_variables() {
+#ifndef _WIN32
     // Some users dont have properly setup environments (no display manager that does systemctl --user import-environment WAYLAND_DISPLAY)
     const char *wayland_display = getenv("WAYLAND_DISPLAY");
     if(!wayland_display) {
         wayland_display = "wayland-0";
         setenv("WAYLAND_DISPLAY", wayland_display, true);
     }
+#endif
 }
 
 static void show_standalone_wayland_notification(const std::string &icon_path, const char *text, bool rounded_corners) {
+#ifdef _WIN32
+    gsr::NotificationPopup popup(nullptr);
+    gsr::NotificationPopupOptions opts;
+    opts.title = "SourisGSR";
+    opts.message = text ? text : "";
+    opts.icon_path = icon_path;
+    opts.accent_color = mgl::Color(255, 0, 0);
+    opts.timeout_seconds = 5.0;
+    opts.rounded_corners = rounded_corners;
+    opts.tint_icon = false;
+    if(!popup.show(opts)) {
+        fprintf(stderr, "Notification: %s\n", text ? text : "");
+        return;
+    }
+
+    while(popup.is_visible()) {
+        popup.update();
+        Sleep(16);
+    }
+#else
     struct wl_display *dpy = gsr::wayland_connect_to_host();
     if(!dpy) {
         fprintf(stderr, "Notification: %s\n", text);
@@ -77,6 +105,7 @@ static void show_standalone_wayland_notification(const std::string &icon_path, c
         }
     }
     wl_display_disconnect(dpy);
+#endif
 }
 
 static std::string get_recording_status_text(const gsr::Overlay *overlay) {
@@ -181,6 +210,27 @@ int main(int argc, char **argv) {
     mallopt(M_MMAP_THRESHOLD, 65536);
 #endif
 
+#ifdef _WIN32
+    const std::string exe_directory = gsr::get_executable_directory();
+    const std::string resources_candidates[] = {
+        exe_directory + "/",
+        exe_directory + "/resources/",
+        exe_directory + "/../share/sgsr-ui/",
+        "./",
+    };
+    std::string resources_path = exe_directory + "/";
+    // Pick the first directory that contains the images folder.
+    for(const std::string &candidate : resources_candidates) {
+        std::string probe = candidate + "images/sourisgsr_logo.png";
+        FILE *probe_file = fopen(probe.c_str(), "rb");
+        if(probe_file) {
+            fclose(probe_file);
+            resources_path = candidate;
+            break;
+        }
+    }
+    gsr::set_runtime_paths(resources_path, exe_directory);
+#else
     std::string resources_path;
     if(access("sibs-build/linux_x86_64/debug/sgsr-ui", F_OK) == 0) {
         resources_path = "./";
@@ -191,14 +241,17 @@ int main(int argc, char **argv) {
         resources_path = "/usr/share/sgsr-ui/";
 #endif
     }
+#endif
 
     std::optional<gsr::Config> config = read_config(gsr::SupportedCaptureOptions{});
     gsr::Translation::instance().init((resources_path + "translations/").c_str(), config.has_value() ? config.value().main_config.language.c_str() : nullptr);
 
+#ifndef _WIN32
     if(geteuid() == 0) {
         fprintf(stderr, "Error: don't run sgsr-ui as the root user\n");
         return 1;
     }
+#endif
 
     LaunchAction launch_action = LaunchAction::LAUNCH_HIDE;
     if(argc == 1) {
@@ -268,6 +321,14 @@ int main(int argc, char **argv) {
             rounded_corners);
     }
 
+#ifdef _WIN32
+    struct wl_display *wayland_dpy = nullptr;
+    const int mgl_init_result = mgl_init(MGL_WINDOW_SYSTEM_NATIVE);
+    if(mgl_init_result != 0) {
+        fprintf(stderr, "Error: failed to initialize mgl on Windows\n");
+        return 1;
+    }
+#else
     // Open the Wayland display ourselves (so we can route through the flatpak
     // host bridge) and lend it to mgl. Owned and disconnected by main(), see
     // the bottom of this function.
@@ -291,9 +352,11 @@ int main(int argc, char **argv) {
     unsetenv("__GL_SYNC_TO_VBLANK");
     // Same as above, but for amd/intel
     unsetenv("vblank_mode");
+#endif
 
     signal(SIGINT, sigint_handler);
     signal(SIGTERM, sigint_handler);
+#ifndef _WIN32
     signal(SIGUSR1, signal_ignore);
     signal(SIGUSR2, signal_ignore);
     signal(SIGRTMIN, signal_ignore);
@@ -303,6 +366,7 @@ int main(int argc, char **argv) {
     signal(SIGRTMIN+4, signal_ignore);
     signal(SIGRTMIN+5, signal_ignore);
     signal(SIGRTMIN+6, signal_ignore);
+#endif
 
     gsr::GsrInfo gsr_info;
     // TODO: Show the error in ui
@@ -314,9 +378,9 @@ int main(int argc, char **argv) {
 
     gsr::SupportedCaptureOptions capture_options = gsr::get_supported_capture_options(gsr_info);
 
-    mgl_context *context = mgl_get_context();
-
     gsr::egl_functions egl_funcs;
+#ifndef _WIN32
+    mgl_context *context = mgl_get_context();
     egl_funcs.eglGetError = (decltype(egl_funcs.eglGetError))context->gl.eglGetProcAddress("eglGetError");
     egl_funcs.eglCreateImage = (decltype(egl_funcs.eglCreateImage))context->gl.eglGetProcAddress("eglCreateImage");
     egl_funcs.eglDestroyImage = (decltype(egl_funcs.eglDestroyImage))context->gl.eglGetProcAddress("eglDestroyImage");
@@ -328,6 +392,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Error: required opengl functions not available on your system\n");
         exit(1);
     }
+#endif
 
     fprintf(stderr, "Info: gsr ui is now ready, waiting for inputs. Press %s to show/hide the overlay\n", show_hide_hotkey_str.c_str());
 
@@ -409,10 +474,12 @@ int main(int argc, char **argv) {
     tray.reset();
     overlay.reset();
     mgl_deinit();
+#ifndef _WIN32
     /* Disconnect the borrowed Wayland display only after mgl_deinit and the
-       overlay destructor â€” both may use the connection during teardown. */
+       overlay destructor - both may use the connection during teardown. */
     if(wayland_dpy)
         wl_display_disconnect(wayland_dpy);
+#endif
 
     if(exit_reason == "exit") {
         return 0;
@@ -426,3 +493,9 @@ int main(int argc, char **argv) {
 
     return 0;
 }
+
+#ifdef _WIN32
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+    return main(__argc, __argv);
+}
+#endif

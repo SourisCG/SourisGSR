@@ -345,7 +345,12 @@ namespace gsr {
     }
 
     void ScreenshotSettingsPage::load() {
-        record_area_box_ptr->set_selected_item(config.screenshot_config.record_area_option);
+        std::string screenshot_record_area_option = config.screenshot_config.record_area_option;
+#ifdef _WIN32
+        if(screenshot_record_area_option == "screen" && !capture_options.monitors.empty())
+            screenshot_record_area_option = capture_options.monitors.front().name;
+#endif
+        record_area_box_ptr->set_selected_item(screenshot_record_area_option);
         change_image_resolution_checkbox_ptr->set_checked(config.screenshot_config.change_image_resolution);
         image_quality_box_ptr->set_selected_item(config.screenshot_config.image_quality);
         image_format_box_ptr->set_selected_item(config.screenshot_config.image_format);

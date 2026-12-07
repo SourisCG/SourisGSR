@@ -1,12 +1,30 @@
 #ifndef GSR_PLAYER_H
 #define GSR_PLAYER_H
 
+#ifdef _WIN32
+#include "gpu_device.h"
+#include "shared_texture.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    unsigned int framebuffer;
+    int width;
+    int height;
+    SourisSharedVideoHeader *header;
+} render_target;
+
+#else
+
 #include "egl_context.h"
 #include "gpu_device.h"
 #include "renderer.h"
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#endif
 
 typedef struct player player;
 

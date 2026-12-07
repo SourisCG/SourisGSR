@@ -61,9 +61,11 @@ static void usage(void) {
     printf("    saved when no number of seconds is given. Waits until the replay has been saved and prints\n");
     printf("    the path of the saved file. restart-replay overrides the -restart-replay-on-save option\n");
     printf("    of GPU Screen Recorder for this save.\n");
-    printf("  set-volumes <mic 0-100> <system 0-100> <app 0-100>\n");
+    printf("  set-volumes <mic 0-200> <system 0-200> <app 0-200>\n");
     printf("    Live update of recording-only volumes (never the system mixer). Example:\n");
     printf("    gsr-cli -ipc \"$XDG_RUNTIME_DIR/gsr.sock\" set-volumes 80 100 90\n");
+    printf("  get-level\n");
+    printf("    Print the current mic/system/app stereo L/R peak levels as json.\n");
     printf("\n");
     printf("EXAMPLES:\n");
     printf("  gsr-cli -ipc \"$XDG_RUNTIME_DIR/gsr.sock\" status\n");
@@ -361,6 +363,25 @@ int main(int argc, char **argv) {
         return send_request(socket_filepath, request, GSR_CLI_NO_REPLY_TIMEOUT);
     }
 
+    if(strcmp(command, "set-volumes") == 0) {
+        /* set-volumes <mic> <system> <app>; allow partial via repeated parsing of argv[4..5] */
+        if(argc < 7) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "the 'set-volumes' command expects three 0-200 values: mic system app");
+            usage();
+            return 1;
+        }
+        int64_t mic = 0, system = 0, app = 0;
+        if(!string_to_int64(argv[4], &mic) || mic < 0 || mic > 200 ||
+           !string_to_int64(argv[5], &system) || system < 0 || system > 200 ||
+           !string_to_int64(argv[6], &app) || app < 0 || app > 200) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "the 'set-volumes' command expects three 0-200 values: mic system app");
+            return 1;
+        }
+        snprintf(request, sizeof(request), "{\"id\":%d,\"name\":\"set-volumes\",\"data\":{\"mic\":%" PRIi64 ",\"system\":%" PRIi64 ",\"app\":%" PRIi64 "}}\n",
+            GSR_CLI_REQUEST_ID, mic, system, app);
+        return send_request(socket_filepath, request, GSR_CLI_REPLY_TIMEOUT_SECONDS);
+    }
+
     if(command_argument2) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "the '%s' command doesn't take more than one argument", command);
         usage();
@@ -377,22 +398,8 @@ int main(int argc, char **argv) {
         return send_request(socket_filepath, request, GSR_CLI_REPLY_TIMEOUT_SECONDS);
     }
 
-    if(strcmp(command, "set-volumes") == 0) {
-        /* set-volumes <mic> <system> <app>; allow partial via repeated parsing of argv[4..5] */
-        if(argc < 7) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "the 'set-volumes' command expects three 0-100 values: mic system app");
-            usage();
-            return 1;
-        }
-        int64_t mic = 0, system = 0, app = 0;
-        if(!string_to_int64(argv[4], &mic) || mic < 0 || mic > 100 ||
-           !string_to_int64(argv[5], &system) || system < 0 || system > 100 ||
-           !string_to_int64(argv[6], &app) || app < 0 || app > 100) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "the 'set-volumes' command expects three 0-100 values: mic system app");
-            return 1;
-        }
-        snprintf(request, sizeof(request), "{\"id\":%d,\"name\":\"set-volumes\",\"data\":{\"mic\":%" PRIi64 ",\"system\":%" PRIi64 ",\"app\":%" PRIi64 "}}\n",
-            GSR_CLI_REQUEST_ID, mic, system, app);
+    if(strcmp(command, "get-level") == 0) {
+        snprintf(request, sizeof(request), "{\"id\":%d,\"name\":\"get-level\"}\n", GSR_CLI_REQUEST_ID);
         return send_request(socket_filepath, request, GSR_CLI_REPLY_TIMEOUT_SECONDS);
     }
 

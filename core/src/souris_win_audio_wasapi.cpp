@@ -18,6 +18,7 @@
 #include <audioclientactivationparams.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,24 +175,100 @@ private:
     HRESULT activate_hr_ = E_FAIL;
 };
 
-static DWORD parse_app_loopback_pid(const char *name) {
-    if (!name || !name[0]) return 0;
-    const char *p = nullptr;
-    if (strncmp(name, "pid:", 4) == 0) p = name + 4;
-    else if (strncmp(name, "app:", 4) == 0) p = name + 4;
-    if (!p || !*p) return 0;
-    char *endp = nullptr;
-    unsigned long pid = strtoul(p, &endp, 10);
-    if (endp != p && *endp == '\0' && pid > 0)
-        return (DWORD)pid;
-    return 0;
+static bool process_exe_name_matches(const char *exe_name, const char *target) {
+    if (!exe_name || !target || !exe_name[0] || !target[0])
+        return false;
+    if (_stricmp(exe_name, target) == 0)
+        return true;
+
+    /* Accept the name with or without the ".exe" suffix. */
+    const size_t exe_len = strlen(exe_name);
+    if (exe_len > 4 && _stricmp(exe_name + exe_len - 4, ".exe") == 0) {
+        if (_stricmp(exe_name, target) == 0)
+            return true;
+        if (strlen(target) == exe_len - 4 && _strnicmp(exe_name, target, exe_len - 4) == 0)
+            return true;
+    } else {
+        char with_exe[64];
+        snprintf(with_exe, sizeof(with_exe), "%s.exe", exe_name);
+        if (_stricmp(with_exe, target) == 0)
+            return true;
+    }
+    return false;
 }
 
-static IAudioClient* activate_process_loopback_client(DWORD pid) {
+static DWORD resolve_process_pid(const char *target) {
+    if (!target || !target[0])
+        return 0;
+
+    char *endp = nullptr;
+    unsigned long pid = strtoul(target, &endp, 10);
+    if (endp != target && *endp == '\0' && pid > 0)
+        return (DWORD)pid;
+
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+
+    DWORD found_pid = 0;
+    PROCESSENTRY32W entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            char exe_utf8[MAX_PATH] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, -1, exe_utf8, sizeof(exe_utf8), NULL, NULL);
+            if (process_exe_name_matches(exe_utf8, target)) {
+                found_pid = entry.th32ProcessID;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return found_pid;
+}
+
+/* Parses "app:<pid|exe>", "app-inverse:<pid|exe>" and "pid:<pid>".
+   Returns 1 on success (sets |pid|/|exclude|), 0 when |name| isn't an app
+   target, and -1 when it is an app target but the process can't be resolved. */
+static int parse_app_loopback_target(const char *name, DWORD *pid, bool *exclude) {
+    if (!name || !name[0])
+        return 0;
+
+    const char *target = nullptr;
+    bool inverted = false;
+    if (strncmp(name, "app-inverse:", 12) == 0) {
+        target = name + 12;
+        inverted = true;
+    } else if (strncmp(name, "app:", 4) == 0) {
+        target = name + 4;
+    } else if (strncmp(name, "pid:", 4) == 0) {
+        target = name + 4;
+    } else {
+        return 0;
+    }
+
+    if (!target || !target[0])
+        return -1;
+
+    const DWORD resolved_pid = resolve_process_pid(target);
+    if (resolved_pid == 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: failed to resolve process \"%s\" to a pid", target);
+        return -1;
+    }
+
+    *pid = resolved_pid;
+    *exclude = inverted;
+    return 1;
+}
+
+static IAudioClient* activate_process_loopback_client(DWORD pid, bool exclude) {
     AUDIOCLIENT_ACTIVATION_PARAMS params = {};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     params.ProcessLoopbackParams.TargetProcessId = pid;
-    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = exclude
+        ? PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        : PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
 
     PROPVARIANT activate_params = {};
     activate_params.vt = VT_BLOB;
@@ -287,15 +364,20 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
     w->target_format = audio_format;
     w->target_sample_rate = 48000;
 
-    DWORD target_pid = parse_app_loopback_pid(device_name);
-    if (target_pid == 0)
-        target_pid = parse_app_loopback_pid(node_name);
+    DWORD target_pid = 0;
+    bool exclude_process_tree = false;
+    int app_target = parse_app_loopback_target(device_name, &target_pid, &exclude_process_tree);
+    if (app_target == 0 && node_name && (!device_name || strcmp(node_name, device_name) != 0))
+        app_target = parse_app_loopback_target(node_name, &target_pid, &exclude_process_tree);
 
     HRESULT hr = S_OK;
-    if (target_pid != 0) {
+    if (app_target < 0) {
+        wasapi_free(w);
+        return -1;
+    } else if (app_target > 0) {
         w->is_loopback = true;
         w->is_process_loopback = true;
-        w->client = activate_process_loopback_client(target_pid);
+        w->client = activate_process_loopback_client(target_pid, exclude_process_tree);
         if (!w->client) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: process loopback activation failed for pid %lu",
                     (unsigned long)target_pid);
@@ -316,14 +398,10 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
         w->mix_format->nBlockAlign = (WORD)(w->mix_format->nChannels * (w->mix_format->wBitsPerSample / 8));
         w->mix_format->nAvgBytesPerSec = w->mix_format->nSamplesPerSec * w->mix_format->nBlockAlign;
     } else {
-        bool is_mic = false;
-        if (device_name && (strcmp(device_name, "default_input") == 0 ||
-                            strstr(device_name, "input") ||
-                            strstr(device_name, "mic") ||
-                            strstr(device_name, "Microphone"))) {
-            is_mic = true;
-        }
-        w->is_loopback = !is_mic;
+        const bool is_default_input = device_name && strcmp(device_name, "default_input") == 0;
+        const bool is_default_output = device_name && strcmp(device_name, "default_output") == 0;
+        const bool has_named_device = device_name && device_name[0] && !is_default_input && !is_default_output;
+        w->is_loopback = !is_default_input;
 
         IMMDeviceEnumerator *enumerator = NULL;
         hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
@@ -335,14 +413,14 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
         }
 
         IMMDevice *mm_device = NULL;
-        if (device_name && strcmp(device_name, "default_output") != 0 && strcmp(device_name, "default_input") != 0 && strlen(device_name) > 0) {
+        if (has_named_device) {
             wchar_t wdev[256];
             MultiByteToWideChar(CP_UTF8, 0, device_name, -1, wdev, 256);
             hr = enumerator->GetDevice(wdev, &mm_device);
         }
 
         if (!mm_device) {
-            EDataFlow flow = w->is_loopback ? eRender : eCapture;
+            EDataFlow flow = is_default_input ? eCapture : eRender;
             hr = enumerator->GetDefaultAudioEndpoint(flow, eConsole, &mm_device);
         }
         enumerator->Release();
@@ -351,6 +429,19 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
             gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: failed to get audio endpoint: 0x%08X", (unsigned int)hr);
             wasapi_free(w);
             return -1;
+        }
+
+        /* For a specific endpoint id the data flow is authoritative:
+           eCapture = microphone, eRender = system output loopback. Never
+           guess from substrings in the endpoint name/id. */
+        if (has_named_device) {
+            IMMEndpoint *endpoint = NULL;
+            if (SUCCEEDED(mm_device->QueryInterface(__uuidof(IMMEndpoint), (void**)&endpoint)) && endpoint) {
+                EDataFlow flow = eRender;
+                if (SUCCEEDED(endpoint->GetDataFlow(&flow)))
+                    w->is_loopback = (flow == eRender);
+                endpoint->Release();
+            }
         }
 
         hr = mm_device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&w->client);

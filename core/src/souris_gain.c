@@ -310,6 +310,12 @@ bool souris_device_name_is_mic(const char *name) {
         return true;
     if(strcasecmp(name, "default_output") == 0)
         return false;
+    /* Windows WASAPI endpoint ids: "{0.0.1." is a capture (mic) device and
+       "{0.0.0." is a render (system output) device. */
+    if(strncmp(name, "{0.0.1.", 7) == 0)
+        return true;
+    if(strncmp(name, "{0.0.0.", 7) == 0)
+        return false;
     char lower[256];
     size_t i = 0;
     for(; name[i] && i < sizeof(lower) - 1; ++i) {

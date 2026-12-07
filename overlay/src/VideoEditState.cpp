@@ -8,7 +8,11 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#else
 #include <unistd.h>
+#endif
 
 namespace gsr {
     static std::string get_video_edit_states_dir() {
@@ -215,6 +219,6 @@ namespace gsr {
     }
 
     void remove_video_edit_state(const std::string &video_filepath) {
-        unlink(get_video_edit_state_filepath(video_filepath).c_str());
+        file_remove(get_video_edit_state_filepath(video_filepath).c_str());
     }
 }

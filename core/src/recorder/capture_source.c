@@ -300,12 +300,23 @@ static bool parse_capture_source_arg_callback(const char *sub, size_t size, void
     snprintf(capture_source.name, sizeof(capture_source.name), "%.*s", (int)capture_source_size, sub);
 
     if(capture_source.type == GSR_CAPTURE_SOURCE_TYPE_WINDOW) {
+#ifdef _WIN32
+        /* Windows accepts window titles as well as numeric HWNDs;
+           capture_setup.c resolves titles with FindWindowA. */
+        if(capture_source.name[0] == '\0') {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "invalid empty window name");
+            args_parser_print_usage();
+            parse_userdata->error = GSR_ERROR_GENERIC;
+            return false;
+        }
+#else
         if(!gsr_string_to_int64(capture_source.name, strlen(capture_source.name), &capture_source.window_id)) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "invalid window number %s", capture_source.name);
             args_parser_print_usage();
             parse_userdata->error = GSR_ERROR_GENERIC;
             return false;
         }
+#endif
     }
 
     if(parse_userdata->has_multiple_capture_sources) {

@@ -13,16 +13,32 @@
 
 #include <errno.h>
 #include <math.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sched.h>
 #include <signal.h>
+#include <unistd.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define CANCEL_EXIT_TIMEOUT_SECONDS 5
 
+#ifdef _WIN32
+static volatile LONG cancelled = 0;
+
+static BOOL WINAPI console_ctrl_handler(DWORD control_type) {
+    (void)control_type;
+    InterlockedExchange(&cancelled, 1);
+    return TRUE;
+}
+#else
 static volatile sig_atomic_t cancelled = 0;
 
 static void cancel(int signal_number) {
@@ -30,6 +46,7 @@ static void cancel(int signal_number) {
     cancelled = 1;
     alarm(CANCEL_EXIT_TIMEOUT_SECONDS);
 }
+#endif
 
 static int is_cancelled(void *opaque) {
     (void)opaque;
@@ -172,11 +189,17 @@ static void print_gpus(void) {
     }
 }
 
+#ifndef _WIN32
 static void use_idle_cpu_priority(void) {
     const struct sched_param param = {0};
     if (sched_setscheduler(0, SCHED_IDLE, &param) != 0)
         fprintf(stderr, "gsr-video-editor: warning: failed to set the cpu priority to idle, error: %s\n", strerror(errno));
 }
+#else
+static void use_idle_cpu_priority(void) {
+    /* Windows has no SCHED_IDLE equivalent; the encoder threads are already low priority. */
+}
+#endif
 
 static void print_usage(const char *program_name) {
     fprintf(stderr, "usage: %s [--precise] [--progress] [--audio-streams <streams>] [--merge-audio] [--audio-codec <codec>] [--video-codec <codec>] [--target-size <size>] [--resolution <resolution>] [--tonemap] [--yuv420] [--device <id>] [--sections <sections>] <input-filepath> <output-filepath>\n", program_name);
@@ -219,10 +242,15 @@ int main(int argc, char **argv) {
     install_cuda_no_stable_perf_limit("gsr-video-editor");
 
     av_log_set_level(AV_LOG_ERROR);
+#ifdef _WIN32
+    _putenv_s("SVT_LOG", "1");
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+#else
     setenv("SVT_LOG", "1", false);
     signal(SIGINT, cancel);
     signal(SIGTERM, cancel);
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     cut_sections sections = {0};
     audio_selection audio = {0};

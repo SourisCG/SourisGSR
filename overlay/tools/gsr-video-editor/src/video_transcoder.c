@@ -275,7 +275,11 @@ static bool open_codecs(video_transcoder *self, cut_input *input, AVPacket *pack
     if (encoder_device_type != AV_HWDEVICE_TYPE_NONE && open_codecs_with_decoder_device(self, input, packet, self->encoder_choice.device_ctx))
         return true;
 
+#ifdef _WIN32
+    static const enum AVHWDeviceType decoder_device_types[] = { AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_CUDA };
+#else
     static const enum AVHWDeviceType decoder_device_types[] = { AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA };
+#endif
     for (size_t i = 0; i < FF_ARRAY_ELEMS(decoder_device_types); ++i) {
         if (decoder_device_types[i] == encoder_device_type)
             continue;

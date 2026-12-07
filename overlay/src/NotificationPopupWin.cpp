@@ -8,6 +8,9 @@
 #include <windows.h>
 #include <ole2.h>
 #include <objidl.h>
+#include <algorithm>
+using std::min;
+using std::max;
 #include <gdiplus.h>
 
 #include <algorithm>
@@ -145,11 +148,53 @@ void NotificationPopup::Impl::destroy_window() {
     visible = false;
 }
 
+struct FindMonitorData {
+    const std::string *monitor_name = nullptr;
+    RECT work_area{};
+    bool found = false;
+};
+
+static BOOL CALLBACK find_popup_monitor(HMONITOR monitor, HDC, LPRECT, LPARAM lparam) {
+    FindMonitorData *data = reinterpret_cast<FindMonitorData*>(lparam);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info))
+        return TRUE;
+
+    if (data->monitor_name && !data->monitor_name->empty()) {
+        const std::wstring wanted = utf8_to_wide(*data->monitor_name);
+        if (_wcsicmp(info.szDevice, wanted.c_str()) != 0)
+            return TRUE;
+    }
+
+    data->work_area = info.rcWork;
+    data->found = true;
+    return FALSE;
+}
+
 void NotificationPopup::Impl::compute_position(int &x_out, int &y_out) const {
-    RECT work_area{0, 0, 1920, 1080};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
-    x_out = work_area.right - POPUP_WIDTH - POPUP_MARGIN;
-    y_out = work_area.top + POPUP_MARGIN;
+    FindMonitorData data;
+    data.monitor_name = &current_options.monitor_name;
+
+    // Use the requested monitor first, then the monitor under the cursor and
+    // finally the primary monitor.
+    if (!current_options.monitor_name.empty())
+        EnumDisplayMonitors(NULL, NULL, find_popup_monitor, reinterpret_cast<LPARAM>(&data));
+
+    if (!data.found) {
+        POINT cursor_position{};
+        GetCursorPos(&cursor_position);
+        const HMONITOR monitor = MonitorFromPoint(cursor_position, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info))
+            data.work_area = info.rcWork;
+        else
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &data.work_area, 0);
+    }
+
+    x_out = data.work_area.right - POPUP_WIDTH - POPUP_MARGIN;
+    y_out = data.work_area.top + POPUP_MARGIN;
 }
 
 void NotificationPopup::Impl::render_layered(uint8_t global_alpha) {
@@ -275,10 +320,20 @@ NotificationPopup::~NotificationPopup() {
 }
 
 bool NotificationPopup::show(const NotificationPopupOptions &options) {
-    if (!impl || !impl->ensure_window())
+    if (!impl)
         return false;
 
     impl->current_options = options;
+    if (!impl->ensure_window())
+        return false;
+
+    if (impl->hwnd) {
+        int x = 0;
+        int y = 0;
+        impl->compute_position(x, y);
+        SetWindowPos(impl->hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
     impl->timeout_seconds = std::max(0.5, options.timeout_seconds);
     impl->show_time = std::chrono::steady_clock::now();
     impl->visible = true;

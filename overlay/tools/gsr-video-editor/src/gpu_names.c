@@ -57,6 +57,12 @@ static void copy_name(char *dst, size_t dst_size, const char *name) {
 }
 
 static void lookup_pci_names(unsigned int vendor_id, unsigned int device_id, pci_names *names) {
+#ifdef _WIN32
+    /* Windows adapter names come from DXGI (stored in gpu->primary_node_path). */
+    (void)vendor_id;
+    (void)device_id;
+    (void)names;
+#else
     FILE *file = open_pci_ids();
     if (!file)
         return;
@@ -85,6 +91,7 @@ static void lookup_pci_names(unsigned int vendor_id, unsigned int device_id, pci
 
     free(line);
     fclose(file);
+#endif
 }
 
 static const char *get_short_vendor_name(unsigned int vendor_id) {
@@ -105,6 +112,13 @@ static void get_model_name(const char *device_name, char *model, size_t model_si
 }
 
 void gpu_device_get_name(const gpu_device *gpu, char *name, size_t name_size) {
+#ifdef _WIN32
+    if (gpu->primary_node_path[0]) {
+        snprintf(name, name_size, "%s", gpu->primary_node_path);
+        return;
+    }
+#endif
+
     if (!gpu->is_pci) {
         snprintf(name, name_size, "GPU");
         return;

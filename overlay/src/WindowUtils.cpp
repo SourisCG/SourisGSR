@@ -1,3 +1,80 @@
+#ifdef _WIN32
+
+#include "../include/WindowUtils.hpp"
+#include "../include/Win32Compat.hpp"
+#include <mglpp/system/Utf8.hpp>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+namespace gsr {
+    static BOOL CALLBACK enum_monitor_callback(HMONITOR monitor, HDC, LPRECT, LPARAM lparam) {
+        std::vector<Monitor> *monitors = (std::vector<Monitor>*)lparam;
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if(!GetMonitorInfoW(monitor, &info))
+            return TRUE;
+
+        const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, info.szDevice, -1, nullptr, 0, nullptr, nullptr);
+        std::string name;
+        if(utf8_size > 1) {
+            name.resize((size_t)utf8_size - 1);
+            WideCharToMultiByte(CP_UTF8, 0, info.szDevice, -1, name.data(), utf8_size, nullptr, nullptr);
+        }
+
+        monitors->push_back(Monitor{
+            mgl::vec2i{info.rcMonitor.left, info.rcMonitor.top},
+            mgl::vec2i{info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top},
+            std::move(name)
+        });
+        return TRUE;
+    }
+
+    std::string window_title_utf8_sanitize(const char *str, int size) {
+        const uint32_t zero_width_space_codepoint = 0x200b;
+        const uint32_t zero_width_no_break_space_codepoint = 0xfeff;
+
+        std::string result;
+        for(int i = 0; i < size;) {
+            if(i + 3 <= size && memcmp(str + i, "\xEF\xBB\xBF", 3) == 0) {
+                i += 3;
+                continue;
+            }
+
+            uint32_t codepoint = 0;
+            size_t codepoint_length = 1;
+            if(mgl::utf8_decode((uint8_t*)str + i, size - i, &codepoint, &codepoint_length) && codepoint != zero_width_space_codepoint && codepoint != zero_width_no_break_space_codepoint)
+                result.append((const char*)str + i, codepoint_length);
+            i += (int)codepoint_length;
+        }
+        return result;
+    }
+
+    bool monitor_names_equal(std::string_view name1, std::string_view name2) {
+        return name1 == name2;
+    }
+
+    std::vector<Monitor> get_monitors_wayland(struct wl_display*) {
+        std::vector<Monitor> monitors;
+        EnumDisplayMonitors(NULL, NULL, enum_monitor_callback, (LPARAM)&monitors);
+        if(monitors.empty()) {
+            RECT work_area{};
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
+            monitors.push_back(Monitor{
+                mgl::vec2i{work_area.left, work_area.top},
+                mgl::vec2i{work_area.right - work_area.left, work_area.bottom - work_area.top},
+                "\\\\.\\DISPLAY1"
+            });
+        }
+        return monitors;
+    }
+}
+
+#else
+
 #include "../include/WindowUtils.hpp"
 
 #include <xf86drmMode.h>
@@ -330,3 +407,5 @@ namespace gsr {
         return monitors;
     }
 }
+
+#endif

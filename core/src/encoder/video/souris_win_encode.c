@@ -4,9 +4,52 @@
 #include <string.h>
 #include <stdbool.h>
 
+static bool codec_name_is(const char *codec, const char *name) {
+    return codec && strcmp(codec, name) == 0;
+}
+
+static bool codec_is_hevc(const char *codec) {
+    return codec_name_is(codec, "hevc") ||
+           codec_name_is(codec, "h265") ||
+           codec_name_is(codec, "hevc_10bit") ||
+           codec_name_is(codec, "hevc_hdr");
+}
+
+static bool codec_is_av1(const char *codec) {
+    return codec_name_is(codec, "av1") ||
+           codec_name_is(codec, "av1_10bit") ||
+           codec_name_is(codec, "av1_hdr");
+}
+
 const char* souris_win_ffmpeg_encoder_name(souris_win_encoder enc, const char *codec) {
-    const bool hevc = codec && (strcmp(codec, "hevc") == 0 || strcmp(codec, "h265") == 0);
-    const bool av1 = codec && strcmp(codec, "av1") == 0;
+    /* Vulkan encoders are vendor independent and are selected by their FFmpeg
+       name directly. */
+    if(codec_name_is(codec, "h264_vulkan"))
+        return "h264_vulkan";
+    if(codec_name_is(codec, "hevc_vulkan") || codec_name_is(codec, "hevc_10bit_vulkan") || codec_name_is(codec, "hevc_hdr_vulkan"))
+        return "hevc_vulkan";
+    if(codec_name_is(codec, "av1_vulkan") || codec_name_is(codec, "av1_10bit_vulkan") || codec_name_is(codec, "av1_hdr_vulkan"))
+        return "av1_vulkan";
+
+    /* Explicit software encoder requests. */
+    if(codec_name_is(codec, "h264_software") || codec_name_is(codec, "libx264"))
+        return "libx264";
+    if(codec_name_is(codec, "libx265"))
+        return "libx265";
+    if(codec_name_is(codec, "libsvtav1"))
+        return "libsvtav1";
+
+    /* WebM codecs. VP8 always uses libvpx. VP9 uses QSV when that vendor was
+       selected, otherwise the libvpx-vp9 software encoder. */
+    if(codec_name_is(codec, "vp8") || codec_name_is(codec, "libvpx"))
+        return "libvpx";
+    if(codec_name_is(codec, "libvpx-vp9"))
+        return "libvpx-vp9";
+    if(codec_name_is(codec, "vp9"))
+        return enc == SOURIS_WIN_ENCODER_QSV ? "vp9_qsv" : "libvpx-vp9";
+
+    const bool hevc = codec_is_hevc(codec);
+    const bool av1 = codec_is_av1(codec);
 
     switch(enc) {
         case SOURIS_WIN_ENCODER_NVENC:
@@ -34,6 +77,7 @@ const char* souris_win_ffmpeg_encoder_name(souris_win_encoder enc, const char *c
 #ifdef _WIN32
             souris_win_encoder_check_experimental(enc);
 #endif
+            if(av1) return "av1_mf";
             if(hevc) return "hevc_mf";
             return "h264_mf";
 
@@ -49,7 +93,8 @@ const char* souris_win_ffmpeg_encoder_name(souris_win_encoder enc, const char *c
                 }
 #endif
                 // CPU software fallback
-                gsr_log(GSR_LOG_LEVEL_WARNING, "[SourisGSR WARNING] Falling back to CPU encoder (libx264/libx265 - EXPERIMENTAL)");
+                gsr_log(GSR_LOG_LEVEL_WARNING, "[SourisGSR WARNING] Falling back to CPU encoder (libx264/libx265/libsvtav1 - EXPERIMENTAL)");
+                if(av1) return "libsvtav1";
                 if(hevc) return "libx265";
                 return "libx264";
             }

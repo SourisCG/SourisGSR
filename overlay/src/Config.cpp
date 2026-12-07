@@ -7,7 +7,9 @@
 #include <limits>
 #include <limits.h>
 #include <inttypes.h>
+#ifndef _WIN32
 #include <libgen.h>
+#endif
 #include <string.h>
 #include <assert.h>
 #include <mglpp/window/Keyboard.hpp>
@@ -761,12 +763,12 @@ namespace gsr {
 
         const std::string config_path = get_config_path();
 
-        char dir_tmp[PATH_MAX];
-        snprintf(dir_tmp, sizeof(dir_tmp), "%s", config_path.c_str());
-        char *dir = dirname(dir_tmp);
+        std::string dir = filepath_get_directory(config_path.c_str());
+        std::vector<char> dir_buffer(dir.begin(), dir.end());
+        dir_buffer.push_back('\0');
 
-        if(create_directory_recursive(dir) != 0) {
-            fprintf(stderr, "Warning: Failed to create config directory: %s\n", dir);
+        if(create_directory_recursive(dir_buffer.data()) != 0) {
+            fprintf(stderr, "Warning: Failed to create config directory: %s\n", dir.c_str());
             return;
         }
 

@@ -1,12 +1,15 @@
 #include "hardware.h"
 #include "cuda_loader.h"
 
-#include <libavutil/hwcontext_vaapi.h>
 #include <libavutil/log.h>
 
 #include <stdio.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <libavutil/hwcontext_vaapi.h>
 #include <va/va.h>
+#endif
 
 #define CPU_DEVICE_ID "cpu"
 
@@ -32,9 +35,18 @@ static int find_cuda_ordinal(const gpu_device *gpu) {
     if (!cuda_loader_init(&cuda))
         return -1;
 
+#ifdef _WIN32
+    /* DXGI doesn't expose the PCI bus address, so use the first CUDA device
+       of the selected NVIDIA adapter. */
+    int ordinal = 0;
+    int num_devices = 0;
+    if (cuda.cuDeviceGetCount(&num_devices) != CUDA_SUCCESS || num_devices <= 0)
+        ordinal = -1;
+#else
     int ordinal = -1;
     if (!cuda_loader_find_device_ordinal(&cuda, gpu->pci, &ordinal))
         ordinal = -1;
+#endif
     cuda_loader_deinit(&cuda);
     return ordinal;
 }
@@ -56,9 +68,10 @@ bool hardware_gpu_select_device(hardware_gpu *self, const char *device_id) {
 
 enum AVPixelFormat hardware_pixel_format(enum AVHWDeviceType device_type) {
     switch (device_type) {
-    case AV_HWDEVICE_TYPE_VAAPI: return AV_PIX_FMT_VAAPI;
-    case AV_HWDEVICE_TYPE_CUDA:  return AV_PIX_FMT_CUDA;
-    default:                     return AV_PIX_FMT_NONE;
+    case AV_HWDEVICE_TYPE_VAAPI:   return AV_PIX_FMT_VAAPI;
+    case AV_HWDEVICE_TYPE_CUDA:    return AV_PIX_FMT_CUDA;
+    case AV_HWDEVICE_TYPE_D3D11VA: return AV_PIX_FMT_D3D11;
+    default:                       return AV_PIX_FMT_NONE;
     }
 }
 
@@ -73,7 +86,7 @@ int silence_ffmpeg_log(void) {
 }
 
 AVBufferRef *hardware_device_create(enum AVHWDeviceType device_type, const hardware_gpu *gpu) {
-    if (gpu->cpu_only)
+    if (!gpu || gpu->cpu_only)
         return NULL;
 
     char cuda_device[16];
@@ -85,6 +98,9 @@ AVBufferRef *hardware_device_create(enum AVHWDeviceType device_type, const hardw
             return NULL;
         snprintf(cuda_device, sizeof(cuda_device), "%d", gpu->cuda_ordinal);
         device = cuda_device;
+    } else if (device_type == AV_HWDEVICE_TYPE_D3D11VA) {
+        /* A NULL device lets ffmpeg pick the default D3D11 adapter. */
+        device = NULL;
     }
 
     const int log_level = silence_ffmpeg_log();
@@ -98,6 +114,10 @@ AVBufferRef *hardware_device_create(enum AVHWDeviceType device_type, const hardw
 }
 
 int hardware_vaapi_best_quality_level(const AVBufferRef *device_ctx) {
+#ifdef _WIN32
+    (void)device_ctx;
+    return -1;
+#else
     const AVVAAPIDeviceContext *vaapi = ((const AVHWDeviceContext*)device_ctx->data)->hwctx;
     const char *vendor = vaQueryVendorString(vaapi->display);
     if (!vendor)
@@ -109,4 +129,5 @@ int hardware_vaapi_best_quality_level(const AVBufferRef *device_ctx) {
     if (strstr(vendor, "Intel iHD"))
         return 1;
     return -1;
+#endif
 }

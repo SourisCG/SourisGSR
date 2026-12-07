@@ -273,6 +273,11 @@ static int recorder_setup_video_encoder(gsr_recorder *self) {
 
     }
 
+#ifdef _WIN32
+    /* Windows uses the D3D11 capture/encode pipeline directly, so there is no
+       OpenGL/EGL color conversion to initialize. Plugins are also EGL-based. */
+    self->output_color_conversion = &self->color_conversion;
+#else
     gsr_color_conversion_params color_conversion_params;
     memset(&color_conversion_params, 0, sizeof(color_conversion_params));
     color_conversion_params.color_range = self->settings.color_range;
@@ -292,6 +297,7 @@ static int recorder_setup_video_encoder(gsr_recorder *self) {
     gsr_color_conversion_clear(&self->color_conversion);
 
     self->output_color_conversion = self->plugins.num_plugins > 0 ? &self->plugins.color_conversion : &self->color_conversion;
+#endif
 
     if(self->settings.video_encoder == GSR_VIDEO_ENCODER_HW_CPU) {
         if(!open_video_software(self->video_codec_context, &self->settings)) {
@@ -374,7 +380,7 @@ static int recorder_setup_audio_track(gsr_recorder *self, const gsr_merged_audio
     if(gsr_audio_inputs_has_app_audio(merged_audio_inputs)) {
         assert(!use_amix);
 #ifdef GSR_APP_AUDIO
-        return gsr_audio_track_init_application_input(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, self->pipewire_audio, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent, self->settings.audio_limiter_enabled);
+        return gsr_audio_track_init_application_input(audio_track, merged_audio_inputs, audio_track->codec_context, num_channels, num_audio_frames_shift, self->pipewire_audio, self->settings.mic_volume_percent, self->settings.system_volume_percent, self->settings.app_volume_percent, self->settings.audio_limiter_enabled, self->settings.mic_noise_suppression);
 #else
         return GSR_ERROR_UNSUPPORTED;
 #endif
@@ -618,10 +624,12 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
                 video_source->capture->pre_capture(video_source->capture, &video_source->metadata, self->output_color_conversion);
         }
 
+#ifndef _WIN32
         if(self->output_color_conversion->schedule_clear) {
             self->output_color_conversion->schedule_clear = false;
             gsr_color_conversion_clear(self->output_color_conversion);
         }
+#endif
 
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
             gsr_video_source *video_source = &self->video_sources->items[video_source_index];
@@ -630,6 +638,7 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
 
         gsr_capture_deps_cleanup_kms_fds(self->capture_deps);
 
+#ifndef _WIN32
         if(self->plugins.num_plugins > 0) {
             gsr_plugins_draw(&self->plugins);
             gsr_color_conversion_draw(&self->color_conversion, self->plugins.texture,
@@ -637,13 +646,16 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
             (vec2i){0, 0}, self->video_size,
             self->video_size, GSR_ROT_0, GSR_FLIP_NONE, GSR_SOURCE_COLOR_RGB, false);
         }
+#endif
 
         if(capture_has_synchronous_task) {
             self->paused = false;
             gsr_recording_clock_set_paused(self->recording_clock, false);
         }
 
+#ifndef _WIN32
         gsr_egl_swap_buffers(self->egl);
+#endif
         gsr_video_encoder_copy_textures_to_frame(self->video_encoder, self->video_frame, &self->color_conversion);
 
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
@@ -957,8 +969,10 @@ void gsr_recorder_destroy(gsr_recorder *self, bool exiting) {
     gsr_audio_capture_deinit(&self->audio_capture);
     gsr_plugins_deinit(&self->plugins);
 
+#ifndef _WIN32
     if(self->color_conversion_initialized)
         gsr_color_conversion_deinit(&self->color_conversion);
+#endif
 
     if(self->video_frame)
         av_frame_free(&self->video_frame);
@@ -996,7 +1010,7 @@ void gsr_recorder_set_paused(gsr_recorder *self, bool paused) {
     atomic_store(&self->set_paused_request, paused ? GSR_SET_PAUSED_REQUEST_PAUSE : GSR_SET_PAUSED_REQUEST_UNPAUSE);
 }
 
-/* SourisGSR: live update of recording-only volumes (0-100, OBS style).
+/* SourisGSR: live update of recording-only volumes (0-200, OBS style).
    Safe to call from another thread: device threads read volume_gain
    atomically. Per-input vol= keeps overriding the globals. */
 void gsr_recorder_set_volumes(gsr_recorder *self, int mic_volume_percent, int system_volume_percent, int app_volume_percent) {
@@ -1004,16 +1018,16 @@ void gsr_recorder_set_volumes(gsr_recorder *self, int mic_volume_percent, int sy
         return;
     if(mic_volume_percent < 0)
         mic_volume_percent = 0;
-    if(mic_volume_percent > 100)
-        mic_volume_percent = 100;
+    if(mic_volume_percent > 200)
+        mic_volume_percent = 200;
     if(system_volume_percent < 0)
         system_volume_percent = 0;
-    if(system_volume_percent > 100)
-        system_volume_percent = 100;
+    if(system_volume_percent > 200)
+        system_volume_percent = 200;
     if(app_volume_percent < 0)
         app_volume_percent = 0;
-    if(app_volume_percent > 100)
-        app_volume_percent = 100;
+    if(app_volume_percent > 200)
+        app_volume_percent = 200;
     self->settings.mic_volume_percent = mic_volume_percent;
     self->settings.system_volume_percent = system_volume_percent;
     self->settings.app_volume_percent = app_volume_percent;
@@ -1035,6 +1049,20 @@ float gsr_recorder_get_audio_level(const gsr_recorder *self) {
     if(!self)
         return 0.0f;
     return gsr_audio_capture_get_level(&self->audio_capture);
+}
+
+void gsr_recorder_get_bus_levels(const gsr_recorder *self, float *mic_l, float *mic_r, float *sys_l, float *sys_r, float *app_l, float *app_r) {
+    if(!self) {
+        if(mic_l) *mic_l = 0.0f;
+        if(mic_r) *mic_r = 0.0f;
+        if(sys_l) *sys_l = 0.0f;
+        if(sys_r) *sys_r = 0.0f;
+        if(app_l) *app_l = 0.0f;
+        if(app_r) *app_r = 0.0f;
+        return;
+    }
+
+    gsr_audio_capture_get_bus_levels((gsr_audio_capture*)&self->audio_capture, mic_l, mic_r, sys_l, sys_r, app_l, app_r);
 }
 
 void gsr_recorder_toggle_replay_recording(gsr_recorder *self) {

@@ -1,6 +1,7 @@
 #ifdef _WIN32
 
 #include "../../include/GlobalHotkeys/GlobalHotkeysWin.hpp"
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -9,8 +10,15 @@ namespace gsr {
 static const wchar_t *HOTKEY_WINDOW_CLASS_NAME = L"SourisGSROverlayHotkeyWindow";
 
 static LRESULT CALLBACK HotkeyWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW *create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
     if (msg == WM_HOTKEY) {
-        // Handled via PeekMessage in poll_events()
+        GlobalHotkeysWin *self = reinterpret_cast<GlobalHotkeysWin*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self)
+            self->enqueue_hotkey(static_cast<int>(wParam));
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -36,7 +44,7 @@ GlobalHotkeysWin::GlobalHotkeysWin() {
         HWND_MESSAGE,
         NULL,
         hInstance,
-        NULL
+        this
     );
     if (!message_hwnd) {
         // Fallback to hidden popup if HWND_MESSAGE is unavailable in a restricted session.
@@ -49,7 +57,7 @@ GlobalHotkeysWin::GlobalHotkeysWin() {
             NULL,
             NULL,
             hInstance,
-            NULL
+            this
         );
     }
 }
@@ -178,6 +186,7 @@ bool GlobalHotkeysWin::bind_key_press(Hotkey hotkey, const std::string &id, Glob
 
     const int current_id = next_hotkey_id++;
     if (!RegisterHotKey(message_hwnd, current_id, fsModifiers, vk)) {
+        fprintf(stderr, "Warning: failed to register global hotkey '%s' (error %lu)\n", id.c_str(), (unsigned long)GetLastError());
         return false;
     }
 
@@ -209,17 +218,33 @@ void GlobalHotkeysWin::poll_events() {
     if (!message_hwnd)
         return;
 
+    auto invoke_hotkey = [this](int hotkey_num) {
+        auto it = id_by_hotkey_num.find(hotkey_num);
+        if (it == id_by_hotkey_num.end())
+            return;
+
+        auto bound_it = bounds_by_id.find(it->second);
+        if (bound_it != bounds_by_id.end() && bound_it->second.callback) {
+            bound_it->second.callback(it->second);
+        }
+    };
+
     MSG msg;
     while (PeekMessageW(&msg, message_hwnd, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
-        const int hotkey_num = static_cast<int>(msg.wParam);
-        auto it = id_by_hotkey_num.find(hotkey_num);
-        if (it != id_by_hotkey_num.end()) {
-            auto bound_it = bounds_by_id.find(it->second);
-            if (bound_it != bounds_by_id.end() && bound_it->second.callback) {
-                bound_it->second.callback(it->second);
-            }
-        }
+        invoke_hotkey(static_cast<int>(msg.wParam));
     }
+
+    // WM_HOTKEY retrieved via PeekMessage above is never dispatched to
+    // HotkeyWndProc, so pending_hotkeys stays empty in the normal path. If a
+    // message was ever dispatched, HotkeyWndProc queues it here instead.
+    std::vector<int> pending;
+    pending.swap(pending_hotkeys);
+    for (int hotkey_num : pending)
+        invoke_hotkey(hotkey_num);
+}
+
+void GlobalHotkeysWin::enqueue_hotkey(int hotkey_id) {
+    pending_hotkeys.push_back(hotkey_id);
 }
 
 } // namespace gsr

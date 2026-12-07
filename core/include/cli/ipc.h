@@ -44,6 +44,8 @@ typedef struct {
     */
     bool (*save_replay)(int seconds, bool has_restart_replay, bool restart_replay, char *error_message, size_t error_message_size, void *userdata);
     bool (*set_volumes)(int mic, int system, int app, char *error_message, size_t error_message_size, void *userdata);
+    /* Fills |out_json| with a JSON object of current bus levels. */
+    bool (*get_level)(char *out_json, size_t out_json_size, char *error_message, size_t error_message_size, void *userdata);
     void *userdata;
 } gsr_ipc_handlers;
 

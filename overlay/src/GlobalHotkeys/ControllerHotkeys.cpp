@@ -1,4 +1,16 @@
 #include "../../include/GlobalHotkeys/ControllerHotkeys.hpp"
+
+#ifdef _MSC_VER
+#include <intrin.h>
+static inline int souris_popcount32(uint32_t v) { return (int)__popcnt(v); }
+static inline int souris_ctz32(uint32_t v) {
+    unsigned long idx = 0;
+    return _BitScanForward(&idx, v) ? (int)idx : 32;
+}
+#else
+static inline int souris_popcount32(uint32_t v) { return __builtin_popcount(v); }
+static inline int souris_ctz32(uint32_t v) { return __builtin_ctz(v); }
+#endif
 #include <algorithm>
 
 namespace gsr {
@@ -49,7 +61,7 @@ namespace gsr {
     }
 
     int controller_buttons_count(uint32_t buttons) {
-        return __builtin_popcount(buttons);
+        return souris_popcount32(buttons);
     }
 
     bool controller_buttons_is_valid_hotkey(uint32_t buttons) {
@@ -58,7 +70,7 @@ namespace gsr {
 
         const int num_buttons = controller_buttons_count(buttons);
         if(num_buttons == 1)
-            return controller_button_can_be_used_alone((ControllerButton)__builtin_ctz(buttons));
+            return controller_button_can_be_used_alone((ControllerButton)souris_ctz32(buttons));
         return num_buttons >= 1 && num_buttons <= controller_hotkey_max_buttons;
     }
 

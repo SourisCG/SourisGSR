@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <atomic>
 #include <thread>
 #include <mutex>
@@ -28,8 +29,10 @@ public:
     void stop();
     void set_active(bool active);
 
-    /* Get instantaneous smoothed levels scaled by fader linear gain */
-    AudioMeterLevel get_levels(MeterSourceType type, float fader_gain = 1.0f);
+    /* Get instantaneous smoothed levels scaled by fader linear gain.
+       |device_id| selects a specific endpoint; empty/"default_output"/
+       "default_input" keeps monitoring the system default. */
+    AudioMeterLevel get_levels(MeterSourceType type, float fader_gain = 1.0f, std::string_view device_id = {});
 
 private:
     AudioMeterManager();

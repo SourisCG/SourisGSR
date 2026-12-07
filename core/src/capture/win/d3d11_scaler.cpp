@@ -220,7 +220,7 @@ static void safe_release(T *&ptr) {
 }
 
 static bool init_hlsl_pipeline(souris_d3d11_scaler *s) {
-    HMODULE d3dcompiler = LoadLibraryA("d3dcompiler_47.dll");
+    HMODULE d3dcompiler = LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!d3dcompiler) {
         gsr_log(GSR_LOG_LEVEL_WARNING, "d3d11_scaler: d3dcompiler_47.dll not found, falling back to ID3D11VideoProcessor");
         return false;
@@ -334,16 +334,25 @@ static bool ensure_bgra_targets(souris_d3d11_scaler *s, int dst_w, int dst_h) {
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
 
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex)))
-        return false;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex))) {
+        /* Some drivers reject SHARED render targets; fall back to a private one. */
+        desc.MiscFlags = 0;
+        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex)))
+            return false;
+    }
     if (FAILED(s->device->CreateRenderTargetView(s->bgra_tex, nullptr, &s->bgra_rtv)))
         return false;
     if (FAILED(s->device->CreateShaderResourceView(s->bgra_tex, nullptr, &s->bgra_srv)))
         return false;
 
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex)))
-        return false;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex))) {
+        desc.MiscFlags = 0;
+        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex)))
+            return false;
+    }
     if (FAILED(s->device->CreateRenderTargetView(s->cas_tex, nullptr, &s->cas_rtv)))
         return false;
 
@@ -398,15 +407,27 @@ static bool ensure_nv12_target(souris_d3d11_scaler *s, int dst_w, int dst_h) {
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
 
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
-        return false;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex))) {
+        desc.MiscFlags = 0;
+        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
+            return false;
+    }
 
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC pov_desc = {};
     pov_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
     pov_desc.Texture2D.MipSlice = 0;
-    if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov)))
-        return false;
+    if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov))) {
+        /* VideoProcessorOutputView rejects some shared NV12 textures; retry
+           without D3D11_RESOURCE_MISC_SHARED. */
+        safe_release(s->nv12_tex);
+        desc.MiscFlags = 0;
+        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
+            return false;
+        if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov)))
+            return false;
+    }
 
     s->nv12_w = dst_w;
     s->nv12_h = dst_h;
@@ -516,6 +537,8 @@ static ID3D11Texture2D* convert_via_video_processor(souris_d3d11_scaler *s, ID3D
     if (out_fmt != SOURIS_D3D11_OUTPUT_NV12 && pov)
         pov->Release();
 
+    if (SUCCEEDED(hr))
+        s->context->Flush(); /* Make the result visible to other devices/screenshots */
     return SUCCEEDED(hr) ? out_tex : nullptr;
 }
 
@@ -607,6 +630,7 @@ ID3D11Texture2D* souris_d3d11_scaler_process(
             if (!ensure_bgra_targets(s, dst_w, dst_h))
                 return nullptr;
             s->context->CopyResource(s->bgra_tex, src_tex);
+            s->context->Flush(); /* Cross-device OpenSharedResource / readback */
             return s->bgra_tex;
         }
         return convert_via_video_processor(s, src_tex, src_w, src_h, dst_w, dst_h, SOURIS_D3D11_OUTPUT_NV12);
@@ -647,8 +671,10 @@ ID3D11Texture2D* souris_d3d11_scaler_process(
         return convert_via_video_processor(s, src_tex, src_w, src_h, dst_w, dst_h, out_fmt);
     }
 
-    if (out_fmt == SOURIS_D3D11_OUTPUT_BGRA)
+    if (out_fmt == SOURIS_D3D11_OUTPUT_BGRA) {
+        s->context->Flush(); /* Cross-device OpenSharedResource / readback */
         return scaled_bgra;
+    }
 
     return convert_via_video_processor(s, scaled_bgra, dst_w, dst_h, dst_w, dst_h, SOURIS_D3D11_OUTPUT_NV12);
 }

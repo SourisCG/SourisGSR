@@ -19,10 +19,30 @@ fn main() {
     let dir = std::env::var("SOURIS_GSR_LIB_DIR").unwrap();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
-    println!("cargo::rustc-link-search=native={dir}");
-    println!("cargo::rustc-link-lib=static=souris_gsr");
-
     if target_os == "windows" {
+        // Meson's MSVC static_library output is `libsouris_gsr.a`. Rust/MSVC
+        // expects `souris_gsr.lib`, so copy it into OUT_DIR under that name
+        // instead of forcing users to rename it by hand.
+        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR is not set");
+        let lib_path = std::path::Path::new(&dir).join("souris_gsr.lib");
+        let archive_path = std::path::Path::new(&dir).join("libsouris_gsr.a");
+        let mut search_dir = dir.clone();
+        if !lib_path.exists() && archive_path.exists() {
+            let copied_lib = std::path::Path::new(&out_dir).join("souris_gsr.lib");
+            std::fs::copy(&archive_path, &copied_lib).unwrap_or_else(|err| {
+                panic!(
+                    "failed to copy {} to {}: {err}",
+                    archive_path.display(),
+                    copied_lib.display()
+                )
+            });
+            println!("cargo::rerun-if-changed={}", archive_path.display());
+            search_dir = out_dir;
+        }
+
+        println!("cargo::rustc-link-search=native={search_dir}");
+        println!("cargo::rustc-link-lib=static=souris_gsr");
+
         let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
         // FFmpeg libraries
         for lib in ["avcodec", "avformat", "avutil", "swresample", "avfilter"] {
@@ -44,6 +64,8 @@ fn main() {
             "d3d11",
             "dxgi",
             "dxguid",
+            "dwmapi",
+            "shcore",
             "mmdevapi",
             "avrt",
             "winmm",
@@ -57,6 +79,9 @@ fn main() {
         }
         return;
     }
+
+    println!("cargo::rustc-link-search=native={dir}");
+    println!("cargo::rustc-link-lib=static=souris_gsr");
 
     let mut pkg_path = std::env::var("PKG_CONFIG_PATH").unwrap_or_default();
     if let Ok(extra) = std::env::var("SOURIS_GSR_PKG_CONFIG_PATH") {

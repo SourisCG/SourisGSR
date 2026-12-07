@@ -23,7 +23,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
+#ifdef _WIN32
+#include "../../include/Win32Compat.hpp"
+#else
 #include <unistd.h>
+#endif
 #include <string.h>
 #include <charconv>
 
@@ -78,13 +82,17 @@ namespace gsr {
 
     // SourisGSR per-input recording-only volume slider (0-200, default 100).
     // Narrow bar with OBS-style stereo VU meter.
-    static std::unique_ptr<Slider> souris_make_vol_slider(MeterSourceType meter_source = MeterSourceType::OUTPUT) {
+    static std::unique_ptr<Slider> souris_make_vol_slider(SettingsPage *page, MeterSourceType meter_source, int volume_category) {
         const char *font_desc = get_theme().body_font_desc.c_str();
         const float bar_w = 12.0f * mgl::Text::get_font_size_from_font_description(font_desc);
         auto slider = std::make_unique<Slider>(font_desc, 0, 200, 100, bar_w);
         slider->set_meter_source(meter_source);
         slider->enable_meter(true);
         slider->set_tooltip_text(TR("Volumen (0-200%, default 100%). Arrastra, usa flechas o rueda. Doble clic resetea a 100%."));
+        slider->on_changed = [page, volume_category](int value) {
+            if(page)
+                page->on_volume_slider_changed(volume_category, value);
+        };
         return slider;
     }
 
@@ -229,11 +237,22 @@ namespace gsr {
             record_area_box->add_item(TR("Focused monitor"), "focused_monitor");
         for(const auto &monitor : capture_options.monitors) {
             char name[256];
-            snprintf(name, sizeof(name), TR("Monitor %s (%dx%d)"), monitor.name.c_str(), monitor.size.x, monitor.size.y);
+            if(starts_with(monitor.name, "window:")) {
+                const size_t separator = monitor.name.find('|');
+                const char *window_title = separator == std::string::npos ? monitor.name.c_str() + 7 : monitor.name.c_str() + separator + 1;
+                snprintf(name, sizeof(name), TR("Window: %s"), window_title);
+            } else {
+                snprintf(name, sizeof(name), TR("Monitor %s (%dx%d)"), monitor.name.c_str(), monitor.size.x, monitor.size.y);
+            }
             record_area_box->add_item(name, monitor.name);
         }
-        if(capture_options.portal)
+        if(capture_options.portal) {
+#ifdef _WIN32
+            record_area_box->add_item(TR("Select Screen / Window"), "portal");
+#else
             record_area_box->add_item(TR("Select Game / Window (Wayland)"), "portal");
+#endif
+        }
         record_area_box_ptr = record_area_box.get();
         return record_area_box;
     }
@@ -372,7 +391,7 @@ namespace gsr {
         btn->set_tooltip_text(TR("Borra el token guardado del portal Wayland para que puedas volver a elegir otra ventana o monitor"));
         btn->on_click = [btn_ptr = btn.get()]() {
             const std::string token_file = get_config_dir() + "/sgsr-ui-window-capture-token";
-            unlink(token_file.c_str());
+            file_remove(token_file.c_str());
             btn_ptr->set_text(TR("¡Listo! En la próxima grabación elegirás ventana"));
         };
         return btn;
@@ -769,7 +788,14 @@ namespace gsr {
     }
 
     static bool audio_device_is_output(const std::string &audio_device_id) {
-        return audio_device_id == "default_output" || ends_with(audio_device_id, ".monitor");
+        if(audio_device_id == "default_output" || ends_with(audio_device_id, ".monitor"))
+            return true;
+#ifdef _WIN32
+        // WASAPI render endpoints use "{0.0.0." and capture endpoints "{0.0.1.".
+        if(starts_with(audio_device_id, "{0.0.0."))
+            return true;
+#endif
+        return false;
     }
 
     // SourisGSR: ComboBox sizes to its longest item, so long device descriptions
@@ -839,13 +865,23 @@ namespace gsr {
 
         auto header_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         header_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), device_type == AudioDeviceType::OUTPUT ? TR("Audio de Salida (Juego / Sistema):") : TR("Micrófono / Entrada de Voz:        "), get_color_theme().text_color));
-        header_row->add_widget(create_audio_device_selection_combobox(device_type));
+        auto audio_device_box = create_audio_device_selection_combobox(device_type);
+        ComboBox *audio_device_box_ptr = audio_device_box.get();
+        header_row->add_widget(std::move(audio_device_box));
         header_row->add_widget(create_remove_audio_device_button(audio_input_list_ptr, card.get()));
         card->add_widget(std::move(header_row));
 
         auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
-        vol_row->add_widget(souris_make_vol_slider(device_type == AudioDeviceType::OUTPUT ? MeterSourceType::OUTPUT : MeterSourceType::INPUT));
+        auto vol_slider = souris_make_vol_slider(this, device_type == AudioDeviceType::OUTPUT ? MeterSourceType::OUTPUT : MeterSourceType::INPUT, device_type == AudioDeviceType::OUTPUT ? 1 : 0);
+        Slider *vol_slider_ptr = vol_slider.get();
+        // Per-device VU meter: follow the selected endpoint, not just the default one.
+        vol_slider_ptr->set_meter_device_id(std::string(audio_device_box_ptr->get_selected_id()));
+        audio_device_box_ptr->on_selection_changed = [vol_slider_ptr](std::string_view, std::string_view id) {
+            if(vol_slider_ptr)
+                vol_slider_ptr->set_meter_device_id(std::string(id));
+        };
+        vol_row->add_widget(std::move(vol_slider));
         card->add_widget(std::move(vol_row));
 
         return card;
@@ -947,7 +983,7 @@ namespace gsr {
 
         auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
-        vol_row->add_widget(souris_make_vol_slider(MeterSourceType::OUTPUT));
+        vol_row->add_widget(souris_make_vol_slider(this, MeterSourceType::OUTPUT, 2));
         card->add_widget(std::move(vol_row));
 
         return card;
@@ -966,7 +1002,7 @@ namespace gsr {
 
         auto vol_row = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
         vol_row->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("  Volumen de Grabación: "), get_color_theme().text_color));
-        vol_row->add_widget(souris_make_vol_slider(MeterSourceType::OUTPUT));
+        vol_row->add_widget(souris_make_vol_slider(this, MeterSourceType::OUTPUT, 2));
         card->add_widget(std::move(vol_row));
 
         return card;
@@ -2074,6 +2110,18 @@ namespace gsr {
         view_radio_button_ptr->on_selection_changed(TR("Simple"), "simple");
     }
 
+    void SettingsPage::on_volume_slider_changed(int category, int value) {
+        if(category == 0)
+            live_mic_volume = value;
+        else if(category == 1)
+            live_system_volume = value;
+        else
+            live_app_volume = value;
+
+        if(on_live_volumes_changed)
+            on_live_volumes_changed(live_mic_volume, live_system_volume, live_app_volume);
+    }
+
     void SettingsPage::on_navigate_away_from_page() {
         save();
     }
@@ -2174,6 +2222,10 @@ namespace gsr {
                     ComboBox *audio_device_box = find_combobox_in_widget(audio_track_widget.get());
                     if(audio_device_box)
                         audio_device_box->set_selected_item(device_name);
+                    if(Slider *audio_device_slider = find_slider_in_widget(audio_track_widget.get())) {
+                        audio_device_slider->set_meter_device_id(audio_device_box
+                            ? std::string(audio_device_box->get_selected_id()) : device_name);
+                    }
                     set_row_vol(audio_track_widget.get());
                     audio_input_list_ptr->add_widget(std::move(audio_track_widget));
                 } else {
@@ -2185,6 +2237,10 @@ namespace gsr {
                     ComboBox *audio_device_box = find_combobox_in_widget(audio_track_widget.get());
                     if(audio_device_box)
                         audio_device_box->set_selected_item(bare);
+                    if(Slider *audio_device_slider = find_slider_in_widget(audio_track_widget.get())) {
+                        audio_device_slider->set_meter_device_id(audio_device_box
+                            ? std::string(audio_device_box->get_selected_id()) : bare);
+                    }
                     set_row_vol(audio_track_widget.get());
                     audio_input_list_ptr->add_widget(std::move(audio_track_widget));
                 }
@@ -2205,7 +2261,12 @@ namespace gsr {
     }
 
     void SettingsPage::load_common(RecordOptions &record_options) {
-        record_area_box_ptr->set_selected_item(record_options.record_area_option);
+        std::string record_area_option = record_options.record_area_option;
+#ifdef _WIN32
+        if(record_area_option == "screen" && !capture_options.monitors.empty())
+            record_area_option = capture_options.monitors.front().name;
+#endif
+        record_area_box_ptr->set_selected_item(record_area_option);
         change_video_resolution_checkbox_ptr->set_checked(record_options.change_video_resolution);
         load_audio_tracks(record_options);
         // Deprecated global volumes: still read from old configs for

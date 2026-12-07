@@ -28,6 +28,7 @@ namespace gsr {
         int get_default_value() const;
 
         void set_meter_source(MeterSourceType type);
+        void set_meter_device_id(std::string id);
         void enable_meter(bool enable);
         bool has_meter() const;
 
@@ -49,5 +50,6 @@ namespace gsr {
 
         bool meter_enabled = false;
         MeterSourceType meter_source = MeterSourceType::OUTPUT;
+        std::string meter_device_id;
     };
 }

@@ -1,6 +1,26 @@
+#ifdef _WIN32
+#define _CRT_SECURE_NO_WARNINGS
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <afunix.h>
+#include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
 #define _GNU_SOURCE
-
 #include "egl_context.h"
+#include <limits.h>
+#include <poll.h>
+#endif
+
 #include "gpu_device.h"
 #include "ipc.h"
 #include "player.h"
@@ -13,13 +33,16 @@
 #include <errno.h>
 #include <float.h>
 #include <inttypes.h>
-#include <limits.h>
-#include <poll.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <locale.h>
+
+#ifdef _WIN32
+#define strdup _strdup
+#endif
 
 #define PLAYBACK_PROGRESS_EVENT_INTERVAL_US (200 * 1000)
 #define MAX_PLAY_RANGES 256
@@ -28,7 +51,9 @@
 typedef struct {
     ipc ipc;
     gpu_device gpu;
+#ifndef _WIN32
     egl_context egl;
+#endif
     shared_texture output;
     player *player;
     uint64_t next_playback_progress_event_us;
@@ -39,6 +64,7 @@ typedef struct {
     } media;
 } video_server;
 
+#ifndef _WIN32
 static bool parse_fd(const char *str, int *fd) {
     char *end = NULL;
     errno = 0;
@@ -48,6 +74,39 @@ static bool parse_fd(const char *str, int *fd) {
     *fd = (int)value;
     return true;
 }
+#endif
+
+#ifdef _WIN32
+static ipc_socket_t connect_socket_path(const char *path) {
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    const size_t path_length = strlen(path);
+    if (path_length >= sizeof(addr.sun_path))
+        return INVALID_SOCKET;
+    memcpy(addr.sun_path, path, path_length + 1);
+    const int addr_length = (int)(offsetof(struct sockaddr_un, sun_path) + path_length + 1);
+
+    for (int waited_ms = 0; waited_ms < 5000; waited_ms += 10) {
+        const ipc_socket_t socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (socket_fd == INVALID_SOCKET)
+            return INVALID_SOCKET;
+
+        if (connect(socket_fd, (struct sockaddr*)&addr, addr_length) == 0)
+            return socket_fd;
+
+        const int error = WSAGetLastError();
+        closesocket(socket_fd);
+        if (error != WSAECONNREFUSED && error != WSAEWOULDBLOCK && error != ERROR_FILE_NOT_FOUND) {
+            WSASetLastError(error);
+            return INVALID_SOCKET;
+        }
+        Sleep(10);
+    }
+    WSASetLastError(WSAECONNREFUSED);
+    return INVALID_SOCKET;
+}
+#endif
 
 static bool parse_number_prefix(const char *str, char **end, double min, double max, double *value) {
     errno = 0;
@@ -107,12 +166,20 @@ static void send_error(video_server *self, const char *error) {
 }
 
 static void send_play_response(video_server *self) {
+#ifdef _WIN32
+    char response[512];
+    snprintf(response, sizeof(response), "ok %d %d 0 0 0 0 %.3f %s\n",
+             self->output.width, self->output.height,
+             player_get_duration_seconds(self->player), self->output.name);
+    ipc_send(&self->ipc, response, -1);
+#else
     const dmabuf_plane *dmabuf = &self->output.dmabuf;
     char response[256];
     snprintf(response, sizeof(response), "ok %d %d %" PRIu32 " %" PRId32 " %" PRId32 " %" PRIu64 " %.3f\n",
              self->output.width, self->output.height, dmabuf->fourcc, dmabuf->stride, dmabuf->offset, dmabuf->modifier,
              player_get_duration_seconds(self->player));
     ipc_send(&self->ipc, response, dmabuf->fd);
+#endif
 }
 
 static void send_playback_progress_event(video_server *self) {
@@ -137,7 +204,11 @@ static bool ensure_output_size(video_server *self, int width, int height) {
     if (shared_texture_has_size(&self->output, width, height))
         return true;
     shared_texture_deinit(&self->output);
+#ifdef _WIN32
+    return shared_texture_init(&self->output, NULL, width, height);
+#else
     return shared_texture_init(&self->output, &self->egl, width, height);
+#endif
 }
 
 static void handle_play(video_server *self, const char *argument) {
@@ -151,7 +222,11 @@ static void handle_play(video_server *self, const char *argument) {
     ++filepath;
 
     const char *error = NULL;
+#ifdef _WIN32
+    self->player = player_create(filepath, &self->gpu, NULL, &error);
+#else
     self->player = player_create(filepath, &self->gpu, &self->egl, &error);
+#endif
     if (!self->player) {
         send_error(self, error);
         return;
@@ -474,7 +549,17 @@ static bool process_received_commands(video_server *self) {
     }
 }
 
-static bool wait_for_input(int fd, const uint64_t *timeout_us) {
+static bool wait_for_input(ipc_socket_t fd, const uint64_t *timeout_us) {
+#ifdef _WIN32
+    WSAPOLLFD poll_fd = { .fd = fd, .events = POLLRDNORM, .revents = 0 };
+    const int timeout_ms = timeout_us ? (int)((*timeout_us + 999) / 1000) : -1;
+    const int result = WSAPoll(&poll_fd, 1, timeout_ms);
+    if (result == SOCKET_ERROR) {
+        Sleep(1);
+        return false;
+    }
+    return result > 0;
+#else
     struct pollfd poll_fd = { .fd = fd, .events = POLLIN };
     struct timespec timeout;
     if (timeout_us) {
@@ -482,6 +567,7 @@ static bool wait_for_input(int fd, const uint64_t *timeout_us) {
         timeout.tv_nsec = (long)(*timeout_us % 1000000) * 1000;
     }
     return ppoll(&poll_fd, 1, timeout_us ? &timeout : NULL, NULL) > 0;
+#endif
 }
 
 static uint64_t send_playback_progress_event_when_due(video_server *self) {
@@ -494,11 +580,20 @@ static uint64_t send_playback_progress_event_when_due(video_server *self) {
 }
 
 static uint64_t update_player(video_server *self) {
+#ifdef _WIN32
+    const render_target target = {
+        .framebuffer = 0,
+        .width = self->output.width,
+        .height = self->output.height,
+        .header = (SourisSharedVideoHeader*)self->output.base,
+    };
+#else
     const render_target target = {
         .framebuffer = self->output.framebuffer,
         .width = self->output.width,
         .height = self->output.height,
     };
+#endif
     uint64_t next_player_update_in_us = 0;
     player_update(self->player, &target, &next_player_update_in_us);
 
@@ -521,6 +616,38 @@ static void run(video_server *self) {
 int main(int argc, char **argv) {
     setlocale(LC_ALL, "C");
 
+#ifdef _WIN32
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <socket-path> [gpu-device-path]\n", argv[0]);
+        return 1;
+    }
+
+    WSADATA wsa_data;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
+        fprintf(stderr, "failed to initialize winsock\n");
+        return 1;
+    }
+
+    set_environment_variables();
+    install_cuda_no_stable_perf_limit("gsr-video-player");
+
+    const ipc_socket_t socket_fd = connect_socket_path(argv[1]);
+    if (socket_fd == INVALID_SOCKET) {
+        fprintf(stderr, "failed to connect to %s, error: %d\n", argv[1], WSAGetLastError());
+        WSACleanup();
+        return 1;
+    }
+
+    video_server server = {0};
+    ipc_init(&server.ipc, socket_fd);
+
+    run(&server);
+
+    stop_player(&server);
+    shared_texture_deinit(&server.output);
+    WSACleanup();
+    return 0;
+#else
     if (argc != 3) {
         fprintf(stderr, "usage: %s <socket-fd> <gpu-device-path>\n", argv[0]);
         return 1;
@@ -548,4 +675,5 @@ int main(int argc, char **argv) {
     shared_texture_deinit(&server.output);
     egl_context_deinit(&server.egl);
     return 0;
+#endif
 }

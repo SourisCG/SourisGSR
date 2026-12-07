@@ -1,5 +1,26 @@
 #include "../include/LedIndicator.hpp"
 
+#ifdef _WIN32
+
+#include <string.h>
+
+// Windows has no /sys/class/leds and the Linux keyboard LED helper is not
+// available. Keep the same interface so overlay settings still work.
+namespace gsr {
+    LedIndicator::LedIndicator() = default;
+    LedIndicator::~LedIndicator() = default;
+
+    void LedIndicator::set_led(bool enabled) { led_enabled = enabled; }
+    void LedIndicator::blink() { perform_blink = true; blink_timer.restart(); }
+    void LedIndicator::update() {}
+    bool LedIndicator::run_gsr_global_hotkeys_set_leds(bool) { return false; }
+    void LedIndicator::update_led(bool new_state) { led_indicator_on = new_state; }
+    void LedIndicator::update_led_with_active_status() {}
+    void LedIndicator::check_led_status_outdated() {}
+}
+
+#else
+
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
@@ -176,3 +197,5 @@ namespace gsr {
         }
     }
 }
+
+#endif

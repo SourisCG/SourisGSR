@@ -2,10 +2,54 @@
 
 #include "GlobalHotkeys.hpp"
 #include "ControllerHotkeys.hpp"
+
+#ifdef _WIN32
+
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace gsr {
+    // Windows build: controller hotkeys are not wired to raw HID yet. The
+    // capture UI is kept functional as a no-op so settings pages still work.
+    class GlobalHotkeysJoystick : public GlobalHotkeys {
+    public:
+        GlobalHotkeysJoystick() = default;
+        GlobalHotkeysJoystick(const GlobalHotkeysJoystick&) = delete;
+        GlobalHotkeysJoystick& operator=(const GlobalHotkeysJoystick&) = delete;
+        ~GlobalHotkeysJoystick() override = default;
+
+        bool start() { return false; }
+        void unbind_all_keys() override {}
+        bool bind_action(const std::string &id, GlobalHotkeyCallback callback) override {
+            bound_actions_by_id[id] = std::move(callback);
+            return true;
+        }
+        void set_bindings(std::vector<ControllerHotkeyBinding> bindings) { this->bindings = std::move(bindings); }
+        void poll_events() override {}
+
+        void start_capture() { capture_result = {}; }
+        void stop_capture() {}
+        uint32_t get_capture_buttons() { return 0; }
+        ControllerCaptureResult take_capture_result() {
+            const ControllerCaptureResult result = capture_result;
+            capture_result = {};
+            return result;
+        }
+    private:
+        std::unordered_map<std::string, GlobalHotkeyCallback> bound_actions_by_id;
+        std::vector<ControllerHotkeyBinding> bindings;
+        ControllerCaptureResult capture_result;
+    };
+}
+
+#else
+
 #include "../Hotplug.hpp"
 #include <unordered_map>
 #include <thread>
-#include <vector> // std::vector
+#include <vector>
 #include <mutex>
 #include <condition_variable>
 #include <poll.h>
@@ -24,16 +68,12 @@ namespace gsr {
 
         bool start();
         void unbind_all_keys() override;
-        // The action ids are the ids set with |set_bindings|
         bool bind_action(const std::string &id, GlobalHotkeyCallback callback) override;
-        // Sets which buttons trigger which action (by action id)
         void set_bindings(std::vector<ControllerHotkeyBinding> bindings);
         void poll_events() override;
 
-        // While capturing no actions are triggered. Capturing stops automatically when a hotkey has been captured.
         void start_capture();
         void stop_capture();
-        // The buttons of the hotkey that is currently being captured
         uint32_t get_capture_buttons();
         ControllerCaptureResult take_capture_result();
     private:
@@ -45,18 +85,17 @@ namespace gsr {
         bool add_device(const char *dev_input_filepath, bool print_error = true);
         bool remove_device(const char *dev_input_filepath);
         bool remove_poll_fd(int index);
-        // Returns -1 if not found
         int get_poll_fd_index_by_dev_input_id(int dev_input_id) const;
     private:
         struct TriggerAxis {
-            bool enabled = false; // False if the controller reports the trigger as a button instead
+            bool enabled = false;
             int press_threshold = 0;
             int release_threshold = 0;
         };
 
         struct ExtraData {
             int dev_input_id = 0;
-            bool xbox_x_y_buttons = false; // True if the X/Y buttons are reported as BTN_NORTH/BTN_WEST
+            bool xbox_x_y_buttons = false;
             int hat_x = 0;
             int hat_y = 0;
             bool left_trigger_button = false;
@@ -69,7 +108,6 @@ namespace gsr {
 
         std::unordered_map<std::string, GlobalHotkeyCallback> bound_actions_by_id;
 
-        // Everything below that is accessed by both the read thread and the main thread is protected by |matcher_mutex|
         std::mutex matcher_mutex;
         ControllerHotkeyMatcher matcher;
         std::vector<std::string> triggered_actions;
@@ -92,3 +130,5 @@ namespace gsr {
         Hotplug hotplug;
     };
 }
+
+#endif

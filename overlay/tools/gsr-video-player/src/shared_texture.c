@@ -1,5 +1,87 @@
 #include "shared_texture.h"
 
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <stdio.h>
+#include <string.h>
+
+static volatile LONG shared_texture_sequence = 0;
+
+bool shared_texture_init(shared_texture *self, egl_context *egl, int width, int height) {
+    (void)egl;
+    memset(self, 0, sizeof(*self));
+    if (width <= 0 || height <= 0)
+        return false;
+
+    self->width = width;
+    self->height = height;
+    self->size = sizeof(SourisSharedVideoHeader) + (size_t)width * (size_t)height * 4;
+
+    const unsigned int sequence = (unsigned int)InterlockedIncrement(&shared_texture_sequence);
+    snprintf(self->name, sizeof(self->name), "Local\\sgsr-player-%lu-%u",
+             (unsigned long)GetCurrentProcessId(), sequence);
+
+    self->mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                       (DWORD)((uint64_t)self->size >> 32),
+                                       (DWORD)((uint64_t)self->size & 0xFFFFFFFFULL),
+                                       self->name);
+    if (!self->mapping) {
+        fprintf(stderr, "failed to create the shared video memory, error: %lu\n", (unsigned long)GetLastError());
+        self->name[0] = '\0';
+        return false;
+    }
+
+    self->base = MapViewOfFile(self->mapping, FILE_MAP_ALL_ACCESS, 0, 0, self->size);
+    if (!self->base) {
+        fprintf(stderr, "failed to map the shared video memory, error: %lu\n", (unsigned long)GetLastError());
+        CloseHandle(self->mapping);
+        self->mapping = NULL;
+        self->name[0] = '\0';
+        return false;
+    }
+
+    SourisSharedVideoHeader *header = (SourisSharedVideoHeader*)self->base;
+    header->lock = 0;
+    header->width = (uint32_t)width;
+    header->height = (uint32_t)height;
+    header->frame_seq = 0;
+    memset(self->base + sizeof(SourisSharedVideoHeader), 0, (size_t)width * (size_t)height * 4);
+    return true;
+}
+
+void shared_texture_deinit(shared_texture *self) {
+    if (self->base) {
+        UnmapViewOfFile(self->base);
+        self->base = NULL;
+    }
+    if (self->mapping) {
+        CloseHandle(self->mapping);
+        self->mapping = NULL;
+    }
+    self->size = 0;
+}
+
+bool shared_texture_has_size(const shared_texture *self, int width, int height) {
+    return self->base && self->width == width && self->height == height;
+}
+
+void shared_texture_clear(shared_texture *self) {
+    if (!self->base)
+        return;
+    SourisSharedVideoHeader *header = (SourisSharedVideoHeader*)self->base;
+    header->lock = 1;
+    memset(self->base + sizeof(SourisSharedVideoHeader), 0, (size_t)self->width * (size_t)self->height * 4);
+    header->frame_seq = header->frame_seq + 1;
+    header->lock = 0;
+}
+
+#else
+
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -95,3 +177,5 @@ void shared_texture_clear(shared_texture *self) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glFlush();
 }
+
+#endif

@@ -11,7 +11,11 @@
 #include <stdint.h>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include "Win32Compat.hpp"
+#else
 #include <sys/types.h>
+#endif
 
 namespace gsr {
     struct VideoEditorAudioStream {

@@ -1,12 +1,19 @@
 #ifdef _WIN32
 
 #include "../include/TrayIcon.hpp"
+#include "../include/Translation.hpp"
 #include <windows.h>
+#include <objidl.h>
 #include <shellapi.h>
+#include <algorithm>
+using std::min;
+using std::max;
+#include <gdiplus.h>
 
 #include <chrono>
 #include <cstring>
 #include <cwchar>
+#include <string>
 #include <utility>
 
 namespace gsr {
@@ -23,6 +30,51 @@ constexpr UINT IDM_TRAY_SAVE_REPLAY = 1004;
 constexpr UINT IDM_TRAY_QUIT = 1005;
 
 constexpr const wchar_t *TRAY_WND_CLASS = L"SourisGSR_TrayWindowClass";
+
+std::wstring utf8_to_wide(const std::string &str) {
+    if(str.empty())
+        return std::wstring();
+    const int size = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), nullptr, 0);
+    if(size <= 0)
+        return std::wstring();
+    std::wstring result((size_t)size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), result.data(), size);
+    return result;
+}
+
+std::wstring get_executable_directory_wide() {
+    wchar_t exe_path[32768]{};
+    const DWORD length = GetModuleFileNameW(NULL, exe_path, (DWORD)(sizeof(exe_path) / sizeof(exe_path[0])));
+    if(length == 0)
+        return L".";
+    std::wstring path(exe_path, length);
+    const size_t separator = path.find_last_of(L"\\/");
+    return separator == std::wstring::npos ? std::wstring(L".") : path.substr(0, separator);
+}
+
+HICON load_tray_png(const wchar_t *filename) {
+    std::wstring path = get_executable_directory_wide();
+    path += L"\\images\\";
+    path += filename;
+
+    ULONG_PTR token = 0;
+    Gdiplus::GdiplusStartupInput input;
+    const bool gdiplus_started = Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+    HICON icon = NULL;
+    if(gdiplus_started) {
+        Gdiplus::Bitmap bitmap(path.c_str());
+        if(bitmap.GetLastStatus() == Gdiplus::Ok)
+            bitmap.GetHICON(&icon);
+        Gdiplus::GdiplusShutdown(token);
+    }
+
+    if(icon)
+        return icon;
+    const HICON loaded = (HICON)LoadImageW(NULL, path.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+    if(loaded)
+        return loaded;
+    return (HICON)LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+}
 
 } // namespace
 
@@ -50,12 +102,12 @@ static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             SetForegroundWindow(hwnd);
             HMENU menu = CreatePopupMenu();
             if(menu) {
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_SHOW, L"Mostrar");
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_RECORD, L"Grabar");
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_REPLAY, L"Replay");
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_SAVE_REPLAY, L"Guardar replay");
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_SHOW, utf8_to_wide(TR("Show UI")).c_str());
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_RECORD, utf8_to_wide(TR("Record")).c_str());
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_REPLAY, utf8_to_wide(TR("Replay")).c_str());
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_SAVE_REPLAY, utf8_to_wide(TR("Save replay")).c_str());
                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-                AppendMenuW(menu, MF_STRING, IDM_TRAY_QUIT, L"Salir");
+                AppendMenuW(menu, MF_STRING, IDM_TRAY_QUIT, utf8_to_wide(TR("Quit")).c_str());
 
                 const UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd, NULL);
                 DestroyMenu(menu);
@@ -181,12 +233,19 @@ void TrayIcon::thread_main() {
     }
     native_hwnd.store(hwnd);
 
-    HICON custom_icon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
+    HICON custom_icon = NULL;
     bool owns_icon = false;
+    {
+        HICON idle_icon = load_tray_png(L"tray_idle.png");
+        if(idle_icon && idle_icon != LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION)) {
+            custom_icon = idle_icon;
+            owns_icon = true;
+        }
+    }
     if(!custom_icon) {
         custom_icon = static_cast<HICON>(LoadImageW(
             NULL,
-            L"images\\sourisgsr_logo.ico",
+            L"images\\sourisgsr_logo.png",
             IMAGE_ICON,
             0, 0,
             LR_LOADFROMFILE | LR_DEFAULTSIZE

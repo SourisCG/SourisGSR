@@ -1,7 +1,15 @@
 #include "progress.h"
 
 #include <stdio.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 #define OUTPUT_SIZE_REPORT_INTERVAL_SECONDS 1.0
 
@@ -19,9 +27,21 @@ static int get_progress(const progress_reporter *self, int64_t done_us) {
 }
 
 static double get_monotonic_seconds(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER frequency;
+    static bool initialized = false;
+    if (!initialized) {
+        QueryPerformanceFrequency(&frequency);
+        initialized = true;
+    }
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart / (double)frequency.QuadPart;
+#else
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec + now.tv_nsec * 1e-9;
+#endif
 }
 
 void progress_reporter_update(progress_reporter *self, int64_t done_us, int64_t output_size) {

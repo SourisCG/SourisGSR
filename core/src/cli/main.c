@@ -14,7 +14,9 @@
 #include "../../include/utils.h"
 #include "../../include/log.h"
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 #include "../../include/pipewire_audio.h"
+#endif
 #endif
 
 #include <stdio.h>
@@ -208,8 +210,8 @@ static bool ipc_save_replay_handler(int seconds, bool has_restart_replay, bool r
 
 static bool ipc_set_volumes_handler(int mic_volume, int system_volume, int app_volume, char *error_message, size_t error_message_size, void *userdata) {
     (void)userdata;
-    if(mic_volume < 0 || mic_volume > 100 || system_volume < 0 || system_volume > 100 || app_volume < 0 || app_volume > 100) {
-        snprintf(error_message, error_message_size, "volumes must be 0-100");
+    if(mic_volume < 0 || mic_volume > 200 || system_volume < 0 || system_volume > 200 || app_volume < 0 || app_volume > 200) {
+        snprintf(error_message, error_message_size, "volumes must be 0-200");
         return false;
     }
     if(!recorder) {
@@ -218,6 +220,28 @@ static bool ipc_set_volumes_handler(int mic_volume, int system_volume, int app_v
     }
     /* Recording only: never touches the system mixer. */
     gsr_recorder_set_volumes(recorder, mic_volume, system_volume, app_volume);
+    return true;
+}
+
+static bool ipc_get_level_handler(char *out_json, size_t out_json_size, char *error_message, size_t error_message_size, void *userdata) {
+    (void)userdata;
+    if(!recorder) {
+        snprintf(error_message, error_message_size, "recorder not running");
+        return false;
+    }
+
+    float mic_l = 0.0f, mic_r = 0.0f;
+    float system_l = 0.0f, system_r = 0.0f;
+    float app_l = 0.0f, app_r = 0.0f;
+    gsr_recorder_get_bus_levels(recorder, &mic_l, &mic_r, &system_l, &system_r, &app_l, &app_r);
+
+    const int written = snprintf(out_json, out_json_size,
+        "{\"mic\":{\"l\":%.4f,\"r\":%.4f},\"system\":{\"l\":%.4f,\"r\":%.4f},\"app\":{\"l\":%.4f,\"r\":%.4f}}",
+        mic_l, mic_r, system_l, system_r, app_l, app_r);
+    if(written < 0 || (size_t)written >= out_json_size) {
+        snprintf(error_message, error_message_size, "failed to format audio levels");
+        return false;
+    }
     return true;
 }
 
@@ -414,6 +438,7 @@ static void recording_stopped_callback(const char *filepath, void *userdata) {
 }
 
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 static gsr_pipewire_audio pipewire_audio;
 
 static bool app_audio_name_callback(const char *app_name, void *userdata) {
@@ -436,6 +461,15 @@ static int setup_app_audio(gsr_app_audio_names *app_audio_names) {
     gsr_pipewire_audio_for_each_app(&pipewire_audio, app_audio_name_callback, app_audio_names);
     return GSR_ERROR_OK;
 }
+#else
+static int setup_app_audio(gsr_app_audio_names *app_audio_names) {
+    /* Windows captures app audio with WASAPI process loopback; there is no
+       global PipeWire server to connect to. Process names are resolved by
+       the WASAPI backend when the audio device is opened. */
+    (void)app_audio_names;
+    return GSR_ERROR_OK;
+}
+#endif
 #endif
 
 static int parse_audio_inputs(args_parser *arg_parser, gsr_audio_input_tracks *audio_input_tracks) {
@@ -489,7 +523,9 @@ static int record(args_parser *arg_parser, gsr_windowing *windowing, gsr_capture
     recorder_params.plugin_filepaths = plugin_arg->values;
     recorder_params.num_plugin_filepaths = plugin_arg->num_values;
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
     recorder_params.pipewire_audio = &pipewire_audio;
+#endif
 #endif
 
     recorder_callbacks_context callbacks_context;
@@ -522,6 +558,7 @@ static int record(args_parser *arg_parser, gsr_windowing *windowing, gsr_capture
     ipc_handlers.stop_replay_recording = ipc_stop_replay_recording_handler;
     ipc_handlers.save_replay = ipc_save_replay_handler;
     ipc_handlers.set_volumes = ipc_set_volumes_handler;
+    ipc_handlers.get_level = ipc_get_level_handler;
     ipc_handlers.userdata = &arg_parser->settings;
 
     int run_result = gsr_ipc_start(ipc, &ipc_handlers);
@@ -641,9 +678,11 @@ static int run(args_parser *arg_parser) {
         goto done;
     }
 
+#ifndef _WIN32
     gsr_shader_enable_debug_output(arg_parser->settings.gl_debug);
 #ifndef NDEBUG
     gsr_shader_enable_debug_output(true);
+#endif
 #endif
 
     if(!args_parser_validate_with_gl_info(arg_parser, &windowing.egl)) {
@@ -687,7 +726,9 @@ static int run(args_parser *arg_parser) {
     gsr_capture_deps_deinit(&capture_deps);
     gsr_windowing_deinit(&windowing);
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
     gsr_pipewire_audio_deinit(&pipewire_audio);
+#endif
 #endif
     gsr_app_audio_names_deinit(&app_audio_names);
     gsr_audio_input_tracks_deinit(&audio_input_tracks);

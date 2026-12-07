@@ -12,7 +12,16 @@
 #include "audio_input.h"
 
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 #include "../pipewire_audio.h"
+#else
+/* Windows captures app audio through WASAPI process loopback; PipeWire is
+   only referenced through opaque pointers in shared declarations. */
+#ifndef GSR_PIPEWIRE_AUDIO_TYPE_DEFINED
+#define GSR_PIPEWIRE_AUDIO_TYPE_DEFINED
+typedef struct gsr_pipewire_audio gsr_pipewire_audio;
+#endif
+#endif
 #endif
 
 #if __has_include(<libavcodec/avcodec.h>)
@@ -82,6 +91,13 @@ struct gsr_audio_capture {
     const atomic_int *running;
     /* SourisGSR VU meter 0.0-1.0 (peak of last captured frame, recording gain applied). */
     _Atomic float level;
+    /* SourisGSR per-bus stereo L/R peaks (0.0-1.0, recording gain applied). */
+    _Atomic float mic_level_l;
+    _Atomic float mic_level_r;
+    _Atomic float system_level_l;
+    _Atomic float system_level_r;
+    _Atomic float app_level_l;
+    _Atomic float app_level_r;
 };
 
 /* Returns a |gsr_error| value */
@@ -91,6 +107,9 @@ void gsr_audio_capture_deinit(gsr_audio_capture *self);
 bool gsr_audio_capture_add_track(gsr_audio_capture *self, const gsr_audio_track *track);
 /* SourisGSR VU 0.0-1.0 peak (thread-safe). 0 when no audio yet. */
 float gsr_audio_capture_get_level(const gsr_audio_capture *self);
+/* SourisGSR per-bus stereo L/R peaks 0.0-1.0 (thread-safe, gain applied).
+   Any output pointer may be NULL; buses without audio report 0. */
+void gsr_audio_capture_get_bus_levels(const gsr_audio_capture *self, float *mic_l, float *mic_r, float *system_l, float *system_r, float *app_l, float *app_r);
 /* Allocates the silence buffer and starts one thread per audio device, plus the amix thread when |uses_amix| is set */
 int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, bool uses_amix);
 void gsr_audio_capture_join_threads(gsr_audio_capture *self);
@@ -111,7 +130,7 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
    sink (stored as has_custom_volume so live set_volumes preserves it);
    mixed customs fall back to app_volume_percent with a warning. Device members
    linked into the same sink share the same gain (warned). */
-int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled);
+int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled, bool mic_noise_suppression);
 #endif
 void gsr_audio_track_deinit(gsr_audio_track *self);
 

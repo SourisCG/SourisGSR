@@ -1,4 +1,6 @@
 # SourisGSR
+.deps/
+build-win/
 sdk/rust/target/
 app/target/
 dist/

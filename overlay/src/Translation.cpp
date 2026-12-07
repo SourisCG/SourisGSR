@@ -4,6 +4,10 @@
 #include <unordered_map>
 #include <fstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 
 namespace gsr {
     static void string_replace_characters(char *str, const char *characters_to_replace, char new_character) {
@@ -36,6 +40,22 @@ namespace gsr {
             }
             return lang_str;
         }
+
+#ifdef _WIN32
+        wchar_t locale_name[85]{};
+        const int locale_length = GetUserDefaultLocaleName(locale_name, 85);
+        if(locale_length > 0) {
+            char locale_utf8[85 * 4]{};
+            const int utf8_length = WideCharToMultiByte(CP_UTF8, 0, locale_name, locale_length - 1, locale_utf8, (int)sizeof(locale_utf8) - 1, nullptr, nullptr);
+            if(utf8_length > 0) {
+                std::string locale_str(locale_utf8, (size_t)utf8_length);
+                if(locale_str != "C" && locale_str != "POSIX") {
+                    string_replace_characters(locale_str.data(), "-", '_');
+                    return locale_str;
+                }
+            }
+        }
+#endif
 
         return "en";
     }
@@ -94,6 +114,7 @@ namespace gsr {
         current_language = lang;
 
         if (lang == "en") {
+            fprintf(stderr, "Info: Using language 'en'\n");
             return true; // english is the base
         }
 
@@ -108,6 +129,7 @@ namespace gsr {
 
             std::string line;
             while (std::getline(file, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
                 if (line.empty() || line[0] == '#') continue;
 
                 size_t eq_pos = line.find('=');

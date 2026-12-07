@@ -14,9 +14,11 @@ extern "C" {
 struct souris_wgc_session;
 int souris_wgc_is_supported(void);
 souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monitor_index, int *out_width, int *out_height);
+souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long owner_hwnd, int *out_width, int *out_height);
 void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled);
 void* souris_wgc_session_get_device(souris_wgc_session *s);
 void* souris_wgc_session_get_context(souris_wgc_session *s);
+void souris_wgc_session_get_content_size(souris_wgc_session *s, int *out_width, int *out_height);
 void souris_wgc_session_start(souris_wgc_session *s);
 void* souris_wgc_session_acquire(souris_wgc_session *s);
 void souris_wgc_texture_release(void *texture);
@@ -55,7 +57,31 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
     priv->height = 0;
     priv->using_wgc = false;
 
-    if (priv->params.backend == SOURIS_WIN_CAPTURE_WGC && souris_wgc_is_supported() == 0) {
+    if (priv->params.use_picker) {
+        if (souris_wgc_is_supported() != 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: screen/window picker requires Windows Graphics Capture, which is not supported on this system");
+            return -1;
+        }
+
+        priv->wgc = souris_wgc_session_create_from_picker(priv->params.owner_hwnd, &priv->width, &priv->height);
+        if (!priv->wgc) {
+            /* Never fall back to DXGI monitor capture here: the user asked for a
+               specific screen/window through the picker and either canceled or
+               the picker failed, so starting a random monitor would be wrong. */
+            gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: screen/window picker was canceled or failed to start capture");
+            return -1;
+        }
+
+        souris_wgc_session_set_cursor_enabled(priv->wgc, priv->params.record_cursor);
+        souris_wgc_session_start(priv->wgc);
+        priv->using_wgc = true;
+        priv->d3d_device = (ID3D11Device*)souris_wgc_session_get_device(priv->wgc);
+        priv->d3d_context = (ID3D11DeviceContext*)souris_wgc_session_get_context(priv->wgc);
+        gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: started WGC capture from picker (%dx%d)",
+                priv->width, priv->height);
+    }
+
+    if (!priv->params.use_picker && priv->params.backend == SOURIS_WIN_CAPTURE_WGC && souris_wgc_is_supported() == 0) {
         priv->wgc = souris_wgc_session_create(priv->params.hwnd, priv->params.monitor_index, &priv->width, &priv->height);
         if (priv->wgc) {
             souris_wgc_session_set_cursor_enabled(priv->wgc, priv->params.record_cursor);
@@ -141,6 +167,31 @@ static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *captu
         return -1;
     }
 
+    /* WGC content size changes when a captured window/monitor is resized. */
+    if (priv->using_wgc && priv->wgc) {
+        int content_w = 0;
+        int content_h = 0;
+        souris_wgc_session_get_content_size(priv->wgc, &content_w, &content_h);
+        if (content_w > 0 && content_h > 0 && (content_w != priv->width || content_h != priv->height)) {
+            priv->width = content_w;
+            priv->height = content_h;
+            if (priv->has_region) {
+                if (priv->crop_x < 0) priv->crop_x = 0;
+                if (priv->crop_y < 0) priv->crop_y = 0;
+                if (priv->crop_x >= priv->width) priv->crop_x = 0;
+                if (priv->crop_y >= priv->height) priv->crop_y = 0;
+                if (priv->crop_w > priv->width - priv->crop_x) priv->crop_w = priv->width - priv->crop_x;
+                if (priv->crop_h > priv->height - priv->crop_y) priv->crop_h = priv->height - priv->crop_y;
+                if (priv->crop_w <= 0) priv->crop_w = priv->width;
+                if (priv->crop_h <= 0) priv->crop_h = priv->height;
+            } else {
+                priv->crop_w = priv->width;
+                priv->crop_h = priv->height;
+            }
+            gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: capture content resized to %dx%d", priv->width, priv->height);
+        }
+    }
+
     int base_w = priv->has_region ? priv->crop_w : priv->width;
     int base_h = priv->has_region ? priv->crop_h : priv->height;
     int dst_w = (capture_metadata && capture_metadata->recording_size.x > 0) ? capture_metadata->recording_size.x : base_w;
@@ -188,7 +239,8 @@ static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *captu
     if (priv->scaler) {
         ID3D11Texture2D *scaled = souris_d3d11_scaler_process(
             priv->scaler, src_for_scaler, dst_w, dst_h,
-            SOURIS_SCALER_AUTO, 0.0f, SOURIS_D3D11_OUTPUT_NV12);
+            (souris_scaler_mode_t)priv->params.scaler_mode, priv->params.cas_sharpness,
+            SOURIS_D3D11_OUTPUT_NV12);
         if (scaled) {
             out_tex = scaled;
         }

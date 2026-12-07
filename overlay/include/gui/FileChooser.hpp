@@ -4,6 +4,7 @@
 #include "ScrollablePage.hpp"
 #include "NavigationBar.hpp"
 #include <functional>
+#include <string>
 #include <vector>
 #include <time.h> // time_t
 
@@ -31,7 +32,15 @@ namespace gsr {
         mgl::vec2f get_inner_size() override;
         void set_size(mgl::vec2f size);
     private:
+        struct FolderLayout {
+            mgl::vec2f item_pos;
+            mgl::vec2f item_size;
+            mgl::vec2f sprite_pos;
+            mgl::vec2f sprite_size;
+        };
+
         void set_current_directory(std::string_view directory);
+        mgl::vec2f compute_folder_layout(mgl::vec2f draw_pos, std::vector<FolderLayout> &layouts) const;
     private:
         struct Folder {
             mgl::Text text;
@@ -73,5 +82,7 @@ namespace gsr {
         NavigationBar navigation_bar;
         ScrollablePage scrollable_page;
         FileChooserBody *file_chooser_body_ptr = nullptr;
+        bool showing_drives = false;
+        std::string last_valid_directory;
     };
 }

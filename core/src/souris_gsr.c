@@ -24,7 +24,9 @@
 #include "../include/log.h"
 #include "../include/defs.h"
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 #include "../include/pipewire_audio.h"
+#endif
 #endif
 
 #include <stdlib.h>
@@ -83,9 +85,12 @@ static inline char* win_dirname(char *path) {
 #define SGSR_STATE_PAUSED 2
 
 typedef struct {
-    float rms;
-    float peak_hold;
-    int64_t hold_timestamp_ms;
+    float rms_l;
+    float rms_r;
+    float peak_hold_l;
+    float peak_hold_r;
+    int64_t hold_timestamp_l_ms;
+    int64_t hold_timestamp_r_ms;
     int64_t clip_timestamp_ms;
 } sgsr_bus_vu_state;
 
@@ -121,8 +126,10 @@ struct sgsr_recorder {
     gsr_windowing windowing;
     gsr_capture_deps capture_deps;
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
     gsr_pipewire_audio pipewire_audio;
     bool pipewire_init;
+#endif
 #endif
     bool windowing_init;
     bool deps_init;
@@ -317,10 +324,12 @@ static void sgsr_teardown(sgsr_recorder *r) {
         r->windowing_init = false;
     }
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
     if(r->pipewire_init) {
         gsr_pipewire_audio_deinit(&r->pipewire_audio);
         r->pipewire_init = false;
     }
+#endif
 #endif
     if(r->app_names_init) {
         gsr_app_audio_names_deinit(&r->app_audio_names);
@@ -494,10 +503,12 @@ void sgsr_free_video_sources(sgsr_source *p) { free(p); }
 void sgsr_free_audio_devices(sgsr_audio_device *p) { free(p); }
 
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
 static bool sgsr_app_audio_name_callback(const char *app_name, void *userdata) {
     gsr_app_audio_names *names = userdata;
     return gsr_app_audio_names_add(names, app_name);
 }
+#endif
 #endif
 
 sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
@@ -779,6 +790,7 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         const bool uses_app_audio = gsr_audio_input_tracks_has_app_audio(&r->audio_tracks);
 #ifdef GSR_APP_AUDIO
         if(uses_app_audio) {
+#ifndef _WIN32
             if(!pulseaudio_server_is_pipewire()) {
                 result = SGSR_ERR_UNSUPPORTED;
                 goto fail;
@@ -790,6 +802,10 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
             r->pipewire_init = true;
             gsr_pipewire_audio_for_each_app(&r->pipewire_audio, sgsr_app_audio_name_callback, &r->app_audio_names);
             r->app_names_init = true;
+#else
+            /* Windows resolves each app target with WASAPI process loopback
+               when the audio device is opened; nothing global to initialize. */
+#endif
         }
 #else
         if(uses_app_audio) {
@@ -854,7 +870,11 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         params.capture_sources = &r->capture_sources;
         params.audio_input_tracks = &r->audio_tracks;
 #ifdef GSR_APP_AUDIO
+#ifndef _WIN32
         params.pipewire_audio = r->pipewire_init ? &r->pipewire_audio : NULL;
+#else
+        params.pipewire_audio = NULL;
+#endif
 #endif
         gsr_recorder_callbacks callbacks;
         memset(&callbacks, 0, sizeof(callbacks));
@@ -1043,43 +1063,55 @@ sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app) {
     return SGSR_OK;
 }
 
-static void sgsr_update_bus_vu(sgsr_bus_vu_state *st, bool active, float base_level,
-                               int volume_percent, int64_t now_ms, sgsr_channel_levels *out) {
+static void sgsr_update_bus_channel(float level, float *rms, float *peak_hold,
+                                    int64_t *hold_timestamp_ms, int64_t now_ms,
+                                    float *out_peak, float *out_rms, float *out_hold) {
+    if(!(level > 0.0f))
+        level = 0.0f;
+    else if(level > 2.0f)
+        level = 2.0f;
+
+    /* Exponential moving RMS estimate and 1500ms peak-hold decay. */
+    *rms = *rms * 0.85f + level * 0.15f;
+    if(*rms > level)
+        *rms = level;
+
+    if(level >= *peak_hold || (now_ms - *hold_timestamp_ms) > SOURIS_VU_PEAK_HOLD_MS) {
+        *peak_hold = level;
+        *hold_timestamp_ms = now_ms;
+    } else if(*peak_hold > level) {
+        *peak_hold = fmaxf(level, *peak_hold * 0.98f);
+    }
+
+    *out_peak = level;
+    *out_rms = *rms;
+    *out_hold = *peak_hold;
+}
+
+static void sgsr_update_bus_vu(sgsr_bus_vu_state *st, bool active, float level_l, float level_r,
+                               int64_t now_ms, sgsr_channel_levels *out) {
     if(!active) {
-        st->rms *= 0.8f;
-        if(st->rms < 0.0001f) st->rms = 0.0f;
-        st->peak_hold = 0.0f;
+        st->rms_l *= 0.8f;
+        st->rms_r *= 0.8f;
+        if(st->rms_l < 0.0001f) st->rms_l = 0.0f;
+        if(st->rms_r < 0.0001f) st->rms_r = 0.0f;
+        st->peak_hold_l = 0.0f;
+        st->peak_hold_r = 0.0f;
         memset(out, 0, sizeof(*out));
         return;
     }
 
-    float fader = (float)volume_percent / 100.0f;
-    float peak = fminf(fmaxf(base_level * fader, 0.0f), 2.0f);
+    sgsr_update_bus_channel(level_l, &st->rms_l, &st->peak_hold_l, &st->hold_timestamp_l_ms,
+                            now_ms, &out->peak_l, &out->rms_l, &out->peak_hold_l);
+    sgsr_update_bus_channel(level_r, &st->rms_r, &st->peak_hold_r, &st->hold_timestamp_r_ms,
+                            now_ms, &out->peak_r, &out->rms_r, &out->peak_hold_r);
 
-    /* Exponential moving RMS estimate and 1500ms peak-hold decay. */
-    st->rms = st->rms * 0.85f + peak * 0.15f;
-    if(st->rms > peak)
-        st->rms = peak;
-
-    if(peak >= st->peak_hold || (now_ms - st->hold_timestamp_ms) > SOURIS_VU_PEAK_HOLD_MS) {
-        st->peak_hold = peak;
-        st->hold_timestamp_ms = now_ms;
-    } else if(st->peak_hold > peak) {
-        st->peak_hold = fmaxf(peak, st->peak_hold * 0.98f);
-    }
-
-    bool clipping = (peak >= SOURIS_VU_CLIP_LINEAR);
+    bool clipping = (out->peak_l >= SOURIS_VU_CLIP_LINEAR) || (out->peak_r >= SOURIS_VU_CLIP_LINEAR);
     if(clipping)
         st->clip_timestamp_ms = now_ms;
     else if(st->clip_timestamp_ms > 0 && (now_ms - st->clip_timestamp_ms) < SOURIS_VU_PEAK_HOLD_MS)
         clipping = true;
 
-    out->peak_l = peak;
-    out->peak_r = peak;
-    out->rms_l = st->rms;
-    out->rms_r = st->rms;
-    out->peak_hold_l = st->peak_hold;
-    out->peak_hold_r = st->peak_hold;
     out->clip_l = clipping ? 1 : 0;
     out->clip_r = clipping ? 1 : 0;
 }
@@ -1089,27 +1121,21 @@ sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
     memset(levels, 0, sizeof(*levels));
     if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
 
-    float base_level = 0.0f;
+    float mic_l = 0.0f, mic_r = 0.0f;
+    float system_l = 0.0f, system_r = 0.0f;
+    float app_l = 0.0f, app_r = 0.0f;
     pthread_mutex_lock(&r->ctrl_mutex);
     if(r->rec && atomic_load(&r->state) == SGSR_STATE_RECORDING) {
-        base_level = gsr_recorder_get_audio_level(r->rec);
+        gsr_recorder_get_bus_levels(r->rec, &mic_l, &mic_r, &system_l, &system_r, &app_l, &app_r);
     }
     pthread_mutex_unlock(&r->ctrl_mutex);
 
-    if(isnan(base_level) || isinf(base_level) || base_level < 0.0f)
-        base_level = 0.0f;
-    else if(base_level > 2.0f)
-        base_level = 2.0f;
-
-    const int mic_pct = atomic_load(&r->mic_volume_percent);
-    const int sys_pct = atomic_load(&r->system_volume_percent);
-    const int app_pct = atomic_load(&r->app_volume_percent);
     const int64_t now_ms = sgsr_now_ms();
 
     pthread_mutex_lock(&r->vu_mutex);
-    sgsr_update_bus_vu(&r->mic_vu, r->has_mic_bus, base_level, mic_pct, now_ms, &levels->mic);
-    sgsr_update_bus_vu(&r->system_vu, r->has_system_bus, base_level, sys_pct, now_ms, &levels->system);
-    sgsr_update_bus_vu(&r->app_vu, r->has_app_bus, base_level, app_pct, now_ms, &levels->app);
+    sgsr_update_bus_vu(&r->mic_vu, r->has_mic_bus, mic_l, mic_r, now_ms, &levels->mic);
+    sgsr_update_bus_vu(&r->system_vu, r->has_system_bus, system_l, system_r, now_ms, &levels->system);
+    sgsr_update_bus_vu(&r->app_vu, r->has_app_bus, app_l, app_r, now_ms, &levels->app);
     pthread_mutex_unlock(&r->vu_mutex);
 
     return SGSR_OK;

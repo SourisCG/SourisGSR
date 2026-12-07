@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <afunix.h>
 #include <shlobj.h>
+#include <mmsystem.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,10 +20,31 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "winmm.lib")
 
 /* -------------------------------------------------------------------------- */
 /* Timing & Sleep                                                             */
 /* -------------------------------------------------------------------------- */
+/* Ask Windows for 1ms timer resolution once; otherwise Sleep(1) and the
+   recorder frame pacing round up to the default 15.6ms scheduler tick. */
+static void platform_timer_cleanup(void) {
+    timeEndPeriod(1);
+}
+
+static BOOL CALLBACK platform_timer_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    timeBeginPeriod(1);
+    atexit(platform_timer_cleanup);
+    return TRUE;
+}
+
+static void platform_enable_high_resolution_timer(void) {
+    static INIT_ONCE timer_once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&timer_once, platform_timer_init_cb, NULL, NULL);
+}
+
 double platform_clock_get_monotonic_seconds(void) {
     static LARGE_INTEGER freq;
     static int initialized = 0;
@@ -37,6 +59,7 @@ double platform_clock_get_monotonic_seconds(void) {
 
 void platform_usleep(uint64_t microseconds) {
     if (microseconds == 0) return;
+    platform_enable_high_resolution_timer();
     DWORD ms = (DWORD)(microseconds / 1000);
     if (ms == 0) ms = 1; /* Best effort minimum resolution */
     Sleep(ms);

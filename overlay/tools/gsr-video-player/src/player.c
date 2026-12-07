@@ -1,3 +1,1074 @@
+#ifdef _WIN32
+
+#define _CRT_SECURE_NO_WARNINGS
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <mmreg.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+
+#pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "mmdevapi.lib")
+
+#include "player.h"
+#include "utils.h"
+#include "hw_decoder.h"
+#include "volume.h"
+
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libavutil/audio_fifo.h>
+#include <libavutil/avutil.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/error.h>
+#include <libavutil/pixfmt.h>
+#include <libavutil/samplefmt.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define VIDEO_FRAME_QUEUE_SIZE 16
+
+typedef struct {
+    int stream_index;
+    AVCodecContext *decoder;
+    struct SwrContext *swr;
+    AVAudioFifo *fifo;
+    bool enabled;
+    bool failed;
+    float volume;
+} win_audio_track;
+
+struct player {
+    AVFormatContext *format_ctx;
+    AVStream *video_stream;
+    int video_stream_index;
+    int64_t duration_us;
+    int64_t start_time_us;
+
+    AVCodecContext *video_codec_ctx;
+    AVBufferRef *hw_device_ctx;
+    bool hardware_decoding;
+    struct SwsContext *sws;
+    AVFrame *decoded_frame;
+    AVFrame *sw_frame;
+    AVFrame *rgba_frame;
+    AVPacket *packet;
+
+    AVFrame **frame_queue;
+    int frame_queue_head;
+    int frame_queue_count;
+
+    bool eof;
+    bool video_drained;
+
+    bool clock_started;
+    int64_t clock_anchor_position_us;
+    uint64_t clock_anchor_time_us;
+
+    bool seek_requested;
+    int64_t pending_seek_us;
+    int64_t current_start_position_us;
+
+    bool paused;
+    bool paused_needs_frame;
+    int64_t paused_position_us;
+    int pending_steps;
+
+    bool muted;
+    float volume;
+
+    player_range *ranges;
+    int num_ranges;
+
+    win_audio_track *audio_tracks;
+    int num_audio_tracks;
+    AVFrame *audio_frame;
+
+    IAudioClient *audio_client;
+    IAudioRenderClient *audio_render;
+    WAVEFORMATEX *mix_format;
+    UINT32 audio_buffer_frames;
+    int mix_rate;
+    int mix_channels;
+    bool mix_is_float;
+    int64_t audio_anchor_position_us;
+    uint64_t audio_anchor_time_us;
+    uint64_t audio_frames_written;
+    bool audio_drained;
+    bool com_initialized;
+    float *mix_buffer;
+    float *track_buffer;
+};
+
+static int64_t frame_pts_us(const player *self, const AVFrame *frame) {
+    int64_t timestamp = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+    if (timestamp == AV_NOPTS_VALUE)
+        return AV_NOPTS_VALUE;
+    return av_rescale_q(timestamp, self->video_stream->time_base, AV_TIME_BASE_Q) - self->start_time_us;
+}
+
+static int64_t frame_duration_us(const player *self) {
+    AVRational frame_rate = self->video_stream->avg_frame_rate;
+    if (frame_rate.num <= 0 || frame_rate.den <= 0)
+        frame_rate = self->video_stream->r_frame_rate;
+    if (frame_rate.num <= 0 || frame_rate.den <= 0)
+        return 33333;
+    return av_rescale_q(1, av_inv_q(frame_rate), AV_TIME_BASE_Q);
+}
+
+static void clear_frame_queue(player *self) {
+    while (self->frame_queue_count > 0) {
+        AVFrame *frame = self->frame_queue[self->frame_queue_head];
+        av_frame_free(&frame);
+        self->frame_queue_head = (self->frame_queue_head + 1) % VIDEO_FRAME_QUEUE_SIZE;
+        --self->frame_queue_count;
+    }
+    self->frame_queue_head = 0;
+}
+
+static AVFrame *frame_queue_peek(player *self) {
+    return self->frame_queue_count > 0 ? self->frame_queue[self->frame_queue_head] : NULL;
+}
+
+static void frame_queue_pop_free(player *self) {
+    if (self->frame_queue_count == 0)
+        return;
+    AVFrame *frame = self->frame_queue[self->frame_queue_head];
+    av_frame_free(&frame);
+    self->frame_queue_head = (self->frame_queue_head + 1) % VIDEO_FRAME_QUEUE_SIZE;
+    --self->frame_queue_count;
+}
+
+static enum AVPixelFormat select_hw_pixel_format(AVCodecContext *codec_ctx, const enum AVPixelFormat *formats) {
+    const enum AVPixelFormat wanted = (enum AVPixelFormat)(intptr_t)codec_ctx->opaque;
+    for (const enum AVPixelFormat *format = formats; *format != AV_PIX_FMT_NONE; ++format) {
+        if (*format == wanted)
+            return *format;
+    }
+    return avcodec_default_get_format(codec_ctx, formats);
+}
+
+static bool open_video_decoder(player *self, const char **error) {
+    const enum AVCodecID codec_id = self->video_stream->codecpar->codec_id;
+    const AVCodec *codec = NULL;
+
+    if (av_hwdevice_ctx_create(&self->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0) {
+        const AVCodec *hw_codec = find_hw_decoder(codec_id, AV_HWDEVICE_TYPE_D3D11VA, AV_PIX_FMT_D3D11);
+        if (hw_codec) {
+            codec = hw_codec;
+            self->hardware_decoding = true;
+        }
+    }
+
+    if (!codec) {
+        av_buffer_unref(&self->hw_device_ctx);
+        codec = avcodec_find_decoder(codec_id);
+        self->hardware_decoding = false;
+    }
+    if (!codec) {
+        *error = "no decoder for the video codec";
+        return false;
+    }
+
+    self->video_codec_ctx = avcodec_alloc_context3(codec);
+    if (!self->video_codec_ctx || avcodec_parameters_to_context(self->video_codec_ctx, self->video_stream->codecpar) < 0) {
+        *error = "failed to allocate the video decoder";
+        return false;
+    }
+
+    self->video_codec_ctx->pkt_timebase = self->video_stream->time_base;
+    if (self->hardware_decoding) {
+        self->video_codec_ctx->hw_device_ctx = av_buffer_ref(self->hw_device_ctx);
+        self->video_codec_ctx->opaque = (void*)(intptr_t)AV_PIX_FMT_D3D11;
+        self->video_codec_ctx->get_format = select_hw_pixel_format;
+    } else {
+        self->video_codec_ctx->thread_count = 0;
+    }
+
+    if (avcodec_open2(self->video_codec_ctx, codec, NULL) < 0) {
+        if (self->hardware_decoding) {
+            /* Retry with software decoding. */
+            avcodec_free_context(&self->video_codec_ctx);
+            av_buffer_unref(&self->hw_device_ctx);
+            self->hardware_decoding = false;
+            codec = avcodec_find_decoder(codec_id);
+            self->video_codec_ctx = codec ? avcodec_alloc_context3(codec) : NULL;
+            if (!self->video_codec_ctx || avcodec_parameters_to_context(self->video_codec_ctx, self->video_stream->codecpar) < 0
+                || avcodec_open2(self->video_codec_ctx, codec, NULL) < 0) {
+                *error = "failed to open the video decoder";
+                return false;
+            }
+            self->video_codec_ctx->pkt_timebase = self->video_stream->time_base;
+            self->video_codec_ctx->thread_count = 0;
+        } else {
+            *error = "failed to open the video decoder";
+            return false;
+        }
+    }
+    return true;
+}
+
+static void receive_video_frames(player *self) {
+    for (;;) {
+        if (self->frame_queue_count >= VIDEO_FRAME_QUEUE_SIZE)
+            return;
+
+        const int result = avcodec_receive_frame(self->video_codec_ctx, self->decoded_frame);
+        if (result < 0)
+            return;
+
+        AVFrame *stored = av_frame_alloc();
+        if (!stored) {
+            av_frame_unref(self->decoded_frame);
+            return;
+        }
+
+        if (self->decoded_frame->hw_frames_ctx) {
+            av_frame_unref(self->sw_frame);
+            if (av_hwframe_transfer_data(self->sw_frame, self->decoded_frame, 0) < 0) {
+                av_frame_free(&stored);
+                av_frame_unref(self->decoded_frame);
+                continue;
+            }
+            av_frame_copy_props(self->sw_frame, self->decoded_frame);
+            self->sw_frame->pts = self->decoded_frame->pts;
+            self->sw_frame->best_effort_timestamp = self->decoded_frame->best_effort_timestamp;
+            av_frame_move_ref(stored, self->sw_frame);
+        } else {
+            av_frame_move_ref(stored, self->decoded_frame);
+        }
+
+        const int tail = (self->frame_queue_head + self->frame_queue_count) % VIDEO_FRAME_QUEUE_SIZE;
+        self->frame_queue[tail] = stored;
+        ++self->frame_queue_count;
+    }
+}
+
+static void present_frame(player *self, AVFrame *frame, const render_target *target) {
+    if (!target || !target->header)
+        return;
+
+    av_frame_unref(self->rgba_frame);
+    self->rgba_frame->format = AV_PIX_FMT_RGBA;
+    self->rgba_frame->width = target->width;
+    self->rgba_frame->height = target->height;
+    if (av_frame_get_buffer(self->rgba_frame, 0) < 0)
+        return;
+
+    self->sws = sws_getCachedContext(self->sws, frame->width, frame->height, frame->format,
+                                     target->width, target->height, AV_PIX_FMT_RGBA,
+                                     SWS_BILINEAR, NULL, NULL, NULL);
+    if (!self->sws)
+        return;
+
+    if (sws_scale(self->sws, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height,
+                  self->rgba_frame->data, self->rgba_frame->linesize) <= 0)
+        return;
+
+    SourisSharedVideoHeader *header = target->header;
+    uint8_t *destination = (uint8_t*)(header + 1);
+    const size_t row_size = (size_t)target->width * 4;
+    header->lock = 1;
+    header->width = (uint32_t)target->width;
+    header->height = (uint32_t)target->height;
+    for (int y = 0; y < target->height; ++y) {
+        memcpy(destination + (size_t)y * row_size, self->rgba_frame->data[0] + (ptrdiff_t)y * self->rgba_frame->linesize[0], row_size);
+    }
+    header->frame_seq = header->frame_seq + 1;
+    header->lock = 0;
+}
+
+static int find_audio_track(const player *self, int stream_index) {
+    for (int i = 0; i < self->num_audio_tracks; ++i) {
+        if (self->audio_tracks[i].stream_index == stream_index)
+            return i;
+    }
+    return -1;
+}
+
+static void audio_enqueue_frame(player *self, win_audio_track *track, const AVFrame *frame) {
+    if (!track->swr) {
+        AVChannelLayout input_layout = frame->ch_layout;
+        if (input_layout.order == AV_CHANNEL_ORDER_UNSPEC && input_layout.nb_channels > 0)
+            av_channel_layout_default(&input_layout, input_layout.nb_channels);
+
+        AVChannelLayout output_layout;
+        av_channel_layout_default(&output_layout, self->mix_channels);
+        const int result = swr_alloc_set_opts2(&track->swr, &output_layout, AV_SAMPLE_FMT_FLT, self->mix_rate,
+                                               &input_layout, frame->format, frame->sample_rate, 0, NULL);
+        av_channel_layout_uninit(&output_layout);
+        if (result < 0 || !track->swr || swr_init(track->swr) < 0) {
+            if (track->swr)
+                swr_free(&track->swr);
+            track->failed = true;
+            return;
+        }
+    }
+
+    const int out_count = swr_get_out_samples(track->swr, frame->nb_samples);
+    if (out_count <= 0)
+        return;
+
+    uint8_t **converted = NULL;
+    int linesize = 0;
+    if (av_samples_alloc_array_and_samples(&converted, &linesize, self->mix_channels, out_count, AV_SAMPLE_FMT_FLT, 0) < 0)
+        return;
+
+    const int got = swr_convert(track->swr, converted, out_count, (const uint8_t**)frame->extended_data, frame->nb_samples);
+    if (got > 0 && track->fifo)
+        av_audio_fifo_write(track->fifo, (void**)converted, got);
+
+    if (converted) {
+        av_freep(&converted[0]);
+        av_freep(&converted);
+    }
+}
+
+static void audio_decode_packet(player *self, win_audio_track *track, const AVPacket *packet) {
+    if (!track->decoder || track->failed)
+        return;
+
+    int send_result = avcodec_send_packet(track->decoder, packet);
+    if (send_result == AVERROR(EAGAIN)) {
+        for (;;) {
+            const int result = avcodec_receive_frame(track->decoder, self->audio_frame);
+            if (result < 0)
+                break;
+            audio_enqueue_frame(self, track, self->audio_frame);
+            av_frame_unref(self->audio_frame);
+        }
+        avcodec_send_packet(track->decoder, packet);
+    }
+
+    for (;;) {
+        const int result = avcodec_receive_frame(track->decoder, self->audio_frame);
+        if (result < 0)
+            return;
+        audio_enqueue_frame(self, track, self->audio_frame);
+        av_frame_unref(self->audio_frame);
+    }
+}
+
+static void audio_reset(player *self, int64_t anchor_us) {
+    self->audio_anchor_position_us = anchor_us;
+    self->audio_frames_written = 0;
+    self->audio_anchor_time_us = monotonic_us();
+    self->audio_drained = false;
+
+    for (int i = 0; i < self->num_audio_tracks; ++i) {
+        win_audio_track *track = &self->audio_tracks[i];
+        if (track->decoder)
+            avcodec_flush_buffers(track->decoder);
+        if (track->fifo)
+            av_audio_fifo_reset(track->fifo);
+    }
+
+    if (self->audio_client) {
+        self->audio_client->lpVtbl->Stop(self->audio_client);
+        self->audio_client->lpVtbl->Reset(self->audio_client);
+        if (!self->paused)
+            self->audio_client->lpVtbl->Start(self->audio_client);
+    }
+}
+
+static void player_pump(player *self) {
+    for (int i = 0; i < 64 && self->frame_queue_count < 4 && !self->eof; ++i) {
+        av_packet_unref(self->packet);
+        const int result = av_read_frame(self->format_ctx, self->packet);
+        if (result < 0) {
+            self->eof = true;
+            if (!self->video_drained) {
+                self->video_drained = true;
+                avcodec_send_packet(self->video_codec_ctx, NULL);
+                receive_video_frames(self);
+            }
+            if (!self->audio_drained) {
+                self->audio_drained = true;
+                for (int track_index = 0; track_index < self->num_audio_tracks; ++track_index) {
+                    win_audio_track *track = &self->audio_tracks[track_index];
+                    if (track->decoder)
+                        audio_decode_packet(self, track, NULL);
+                }
+            }
+            break;
+        }
+
+        if (self->packet->stream_index == self->video_stream_index) {
+            const int send_result = avcodec_send_packet(self->video_codec_ctx, self->packet);
+            if (send_result == AVERROR(EAGAIN)) {
+                receive_video_frames(self);
+                avcodec_send_packet(self->video_codec_ctx, self->packet);
+            }
+            receive_video_frames(self);
+        } else {
+            const int track_index = find_audio_track(self, self->packet->stream_index);
+            if (track_index >= 0) {
+                win_audio_track *track = &self->audio_tracks[track_index];
+                const bool has_room = track->fifo && av_audio_fifo_size(track->fifo) < self->mix_rate * 2;
+                if (self->audio_client && track->enabled && !track->failed && has_room)
+                    audio_decode_packet(self, track, self->packet);
+            }
+        }
+        av_packet_unref(self->packet);
+    }
+
+    if (self->eof)
+        receive_video_frames(self);
+}
+
+static void audio_write_frames(player *self, UINT32 frames) {
+    const size_t sample_count = (size_t)frames * (size_t)self->mix_channels;
+    memset(self->mix_buffer, 0, sample_count * sizeof(float));
+
+    for (int i = 0; i < self->num_audio_tracks; ++i) {
+        win_audio_track *track = &self->audio_tracks[i];
+        if (!track->enabled || !track->fifo)
+            continue;
+
+        const int available = av_audio_fifo_size(track->fifo);
+        const int take = available < (int)frames ? available : (int)frames;
+        if (take <= 0)
+            continue;
+
+        void *buffers[1] = { self->track_buffer };
+        const int got = av_audio_fifo_read(track->fifo, buffers, take);
+        if (got <= 0)
+            continue;
+
+        const float gain = self->muted ? 0.0f : volume_to_gain(track->volume) * volume_to_gain(self->volume);
+        const size_t count = (size_t)got * (size_t)self->mix_channels;
+        for (size_t sample = 0; sample < count; ++sample)
+            self->mix_buffer[sample] += self->track_buffer[sample] * gain;
+    }
+
+    BYTE *output = NULL;
+    if (FAILED(self->audio_render->lpVtbl->GetBuffer(self->audio_render, frames, &output)) || !output)
+        return;
+
+    if (self->mix_is_float) {
+        memcpy(output, self->mix_buffer, sample_count * sizeof(float));
+    } else {
+        int16_t *samples = (int16_t*)output;
+        for (size_t sample = 0; sample < sample_count; ++sample) {
+            const float value = self->mix_buffer[sample] < -1.0f ? -1.0f : (self->mix_buffer[sample] > 1.0f ? 1.0f : self->mix_buffer[sample]);
+            samples[sample] = (int16_t)lrintf(value * 32767.0f);
+        }
+    }
+
+    self->audio_render->lpVtbl->ReleaseBuffer(self->audio_render, frames, 0);
+}
+
+static void audio_update(player *self) {
+    if (!self->audio_client || !self->audio_render || self->paused || self->seek_requested || !self->clock_started)
+        return;
+
+    const int64_t position_us = self->clock_anchor_position_us + (int64_t)(monotonic_us() - self->clock_anchor_time_us);
+    const int64_t elapsed_us = position_us - self->audio_anchor_position_us;
+    if (elapsed_us <= 0)
+        return;
+
+    const uint64_t desired = (uint64_t)((double)elapsed_us * (double)self->mix_rate / 1e6);
+    if (desired <= self->audio_frames_written)
+        return;
+
+    UINT32 padding = 0;
+    if (FAILED(self->audio_client->lpVtbl->GetCurrentPadding(self->audio_client, &padding)))
+        return;
+
+    const UINT32 available = self->audio_buffer_frames > padding ? self->audio_buffer_frames - padding : 0;
+    const uint64_t needed = desired - self->audio_frames_written;
+    const UINT32 frames = (UINT32)(needed < available ? needed : available);
+    if (frames == 0)
+        return;
+
+    audio_write_frames(self, frames);
+    self->audio_frames_written += frames;
+}
+
+static void audio_device_deinit(player *self) {
+    if (self->audio_render) {
+        self->audio_render->lpVtbl->Release(self->audio_render);
+        self->audio_render = NULL;
+    }
+    if (self->audio_client) {
+        self->audio_client->lpVtbl->Stop(self->audio_client);
+        self->audio_client->lpVtbl->Release(self->audio_client);
+        self->audio_client = NULL;
+    }
+    if (self->mix_format) {
+        CoTaskMemFree(self->mix_format);
+        self->mix_format = NULL;
+    }
+    free(self->mix_buffer);
+    self->mix_buffer = NULL;
+    free(self->track_buffer);
+    self->track_buffer = NULL;
+    if (self->com_initialized) {
+        CoUninitialize();
+        self->com_initialized = false;
+    }
+}
+
+static const GUID g_clsid_mmdevice_enumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+static const GUID g_iid_mmdevice_enumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+static const GUID g_iid_iaudio_client = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
+static const GUID g_iid_iaudio_render_client = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+
+static bool audio_device_init(player *self) {
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDevice *device = NULL;
+    IAudioClient *client = NULL;
+    WAVEFORMATEX *mix_format = NULL;
+    IAudioRenderClient *render = NULL;
+
+    HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(result))
+        self->com_initialized = true;
+    else if (result != RPC_E_CHANGED_MODE)
+        return false;
+
+    result = CoCreateInstance(&g_clsid_mmdevice_enumerator, NULL, CLSCTX_ALL, &g_iid_mmdevice_enumerator, (void**)&enumerator);
+    if (FAILED(result) || !enumerator)
+        goto fail;
+
+    result = enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device);
+    if (FAILED(result) || !device)
+        goto fail;
+
+    result = device->lpVtbl->Activate(device, &g_iid_iaudio_client, CLSCTX_ALL, NULL, (void**)&client);
+    if (FAILED(result) || !client)
+        goto fail;
+
+    result = client->lpVtbl->GetMixFormat(client, &mix_format);
+    if (FAILED(result) || !mix_format)
+        goto fail;
+
+    result = client->lpVtbl->Initialize(client, AUDCLNT_SHAREMODE_SHARED, 0, 5000000, 0, mix_format, NULL);
+    if (FAILED(result))
+        goto fail;
+
+    UINT32 buffer_frames = 0;
+    result = client->lpVtbl->GetBufferSize(client, &buffer_frames);
+    if (FAILED(result) || buffer_frames == 0)
+        goto fail;
+
+    result = client->lpVtbl->GetService(client, &g_iid_iaudio_render_client, (void**)&render);
+    if (FAILED(result) || !render)
+        goto fail;
+
+    self->mix_rate = (int)mix_format->nSamplesPerSec;
+    self->mix_channels = (int)mix_format->nChannels;
+    self->mix_is_float = mix_format->wBitsPerSample == 32;
+    self->audio_buffer_frames = buffer_frames;
+    self->mix_buffer = calloc((size_t)buffer_frames * (size_t)self->mix_channels, sizeof(float));
+    self->track_buffer = calloc((size_t)buffer_frames * (size_t)self->mix_channels, sizeof(float));
+    if (!self->mix_buffer || !self->track_buffer)
+        goto fail;
+
+    self->audio_client = client;
+    self->audio_render = render;
+    self->mix_format = mix_format;
+    client->lpVtbl->Start(client);
+
+    enumerator->lpVtbl->Release(enumerator);
+    device->lpVtbl->Release(device);
+    return true;
+
+fail:
+    if (render)
+        render->lpVtbl->Release(render);
+    if (client)
+        client->lpVtbl->Release(client);
+    if (mix_format)
+        CoTaskMemFree(mix_format);
+    if (device)
+        device->lpVtbl->Release(device);
+    if (enumerator)
+        enumerator->lpVtbl->Release(enumerator);
+    audio_device_deinit(self);
+    return false;
+}
+
+static void audio_tracks_init(player *self) {
+    int count = 0;
+    for (unsigned int i = 0; i < self->format_ctx->nb_streams; ++i) {
+        if (self->format_ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+            ++count;
+    }
+
+    if (count == 0)
+        return;
+
+    self->audio_tracks = calloc((size_t)count, sizeof(*self->audio_tracks));
+    if (!self->audio_tracks)
+        return;
+    self->num_audio_tracks = count;
+
+    int index = 0;
+    for (unsigned int i = 0; i < self->format_ctx->nb_streams; ++i) {
+        AVStream *stream = self->format_ctx->streams[i];
+        if (stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+
+        win_audio_track *track = &self->audio_tracks[index++];
+        track->stream_index = (int)i;
+        track->enabled = true;
+        track->volume = 1.0f;
+        track->fifo = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLT, self->mix_channels, 1);
+
+        const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
+        track->decoder = codec ? avcodec_alloc_context3(codec) : NULL;
+        if (track->decoder
+            && (avcodec_parameters_to_context(track->decoder, stream->codecpar) < 0
+                || avcodec_open2(track->decoder, codec, NULL) < 0)) {
+            avcodec_free_context(&track->decoder);
+        }
+        if (!track->decoder)
+            track->failed = true;
+    }
+}
+
+static int64_t clamp_position(const player *self, int64_t position_us) {
+    if (position_us < 0)
+        position_us = 0;
+    if (self->duration_us > 0 && position_us > self->duration_us)
+        position_us = self->duration_us;
+    return position_us;
+}
+
+static void request_seek(player *self, int64_t position_us) {
+    self->pending_seek_us = clamp_position(self, position_us);
+    self->seek_requested = true;
+    self->paused_position_us = self->pending_seek_us;
+    self->paused_needs_frame = true;
+}
+
+static void perform_seek(player *self) {
+    const int64_t target_us = clamp_position(self, self->pending_seek_us);
+    const int64_t timestamp = av_rescale_q(target_us + self->start_time_us, AV_TIME_BASE_Q, self->video_stream->time_base);
+    av_seek_frame(self->format_ctx, self->video_stream_index, timestamp, AVSEEK_FLAG_BACKWARD);
+
+    if (self->video_codec_ctx)
+        avcodec_flush_buffers(self->video_codec_ctx);
+    clear_frame_queue(self);
+
+    self->eof = false;
+    self->video_drained = false;
+    self->audio_drained = false;
+    self->current_start_position_us = target_us;
+    self->clock_started = false;
+    self->clock_anchor_position_us = target_us;
+    self->clock_anchor_time_us = monotonic_us();
+    self->paused_position_us = target_us;
+    self->paused_needs_frame = true;
+    self->seek_requested = false;
+    audio_reset(self, target_us);
+}
+
+static bool position_in_play_ranges(const player *self, int64_t position_us) {
+    if (self->num_ranges == 0)
+        return true;
+    for (int i = 0; i < self->num_ranges; ++i) {
+        if (position_us + 1000 >= self->ranges[i].start_seconds * 1e6
+            && position_us < self->ranges[i].end_seconds * 1e6)
+            return true;
+    }
+    return false;
+}
+
+static int64_t next_play_range_start(const player *self, int64_t position_us) {
+    if (self->num_ranges == 0)
+        return -1;
+    for (int i = 0; i < self->num_ranges; ++i) {
+        const int64_t start_us = (int64_t)(self->ranges[i].start_seconds * 1e6);
+        if (start_us > position_us)
+            return start_us;
+    }
+    return (int64_t)(self->ranges[0].start_seconds * 1e6);
+}
+
+static void update_paused(player *self, const render_target *target) {
+    if (self->pending_steps > 0) {
+        while (self->pending_steps > 0) {
+            if (self->frame_queue_count == 0) {
+                player_pump(self);
+                if (self->frame_queue_count == 0)
+                    break;
+            }
+
+            AVFrame *frame = frame_queue_peek(self);
+            const int64_t pts = frame_pts_us(self, frame);
+            present_frame(self, frame, target);
+            frame_queue_pop_free(self);
+            if (pts != AV_NOPTS_VALUE)
+                self->paused_position_us = pts;
+            self->current_start_position_us = self->paused_position_us;
+            self->paused_needs_frame = false;
+            --self->pending_steps;
+        }
+        return;
+    }
+
+    if (!self->paused_needs_frame)
+        return;
+
+    if (self->frame_queue_count == 0)
+        player_pump(self);
+
+    while (self->frame_queue_count > 0) {
+        AVFrame *frame = frame_queue_peek(self);
+        const int64_t pts = frame_pts_us(self, frame);
+        if (pts != AV_NOPTS_VALUE && pts + 40000 < self->paused_position_us) {
+            frame_queue_pop_free(self);
+            continue;
+        }
+        break;
+    }
+
+    if (self->frame_queue_count > 0) {
+        AVFrame *frame = frame_queue_peek(self);
+        const int64_t pts = frame_pts_us(self, frame);
+        present_frame(self, frame, target);
+        frame_queue_pop_free(self);
+        if (pts != AV_NOPTS_VALUE)
+            self->paused_position_us = pts;
+        self->paused_needs_frame = false;
+    }
+}
+
+void player_update(player *self, const render_target *target, uint64_t *next_update_in_us) {
+    if (!self || !next_update_in_us)
+        return;
+
+    *next_update_in_us = 2000;
+
+    if (self->seek_requested)
+        perform_seek(self);
+
+    if (!self->paused)
+        player_pump(self);
+
+    if (self->paused) {
+        update_paused(self, target);
+        *next_update_in_us = 10000;
+        return;
+    }
+
+    if (!self->clock_started) {
+        self->clock_anchor_position_us = self->current_start_position_us;
+        self->clock_anchor_time_us = monotonic_us();
+        self->clock_started = true;
+    }
+
+    const int64_t position_us = self->clock_anchor_position_us + (int64_t)(monotonic_us() - self->clock_anchor_time_us);
+
+    while (self->frame_queue_count > 0) {
+        AVFrame *frame = frame_queue_peek(self);
+        const int64_t pts = frame_pts_us(self, frame);
+        if (pts != AV_NOPTS_VALUE && pts + 50000 < position_us) {
+            frame_queue_pop_free(self);
+            continue;
+        }
+        if (pts == AV_NOPTS_VALUE || pts <= position_us + 5000) {
+            present_frame(self, frame, target);
+            frame_queue_pop_free(self);
+            continue;
+        }
+        break;
+    }
+
+    if (self->num_ranges > 0 && !position_in_play_ranges(self, position_us)) {
+        const int64_t next_start = next_play_range_start(self, position_us);
+        if (next_start >= 0)
+            request_seek(self, next_start);
+    }
+
+    if (!self->seek_requested && self->eof && self->frame_queue_count == 0) {
+        const int64_t loop_start = self->num_ranges > 0 ? (int64_t)(self->ranges[0].start_seconds * 1e6) : 0;
+        if (self->duration_us <= 0 || position_us >= self->duration_us - 50000)
+            request_seek(self, loop_start);
+    }
+
+    audio_update(self);
+
+    if (self->frame_queue_count > 0) {
+        const int64_t pts = frame_pts_us(self, frame_queue_peek(self));
+        if (pts != AV_NOPTS_VALUE && pts > position_us) {
+            const int64_t delay = pts - position_us;
+            *next_update_in_us = delay > 10000 ? 10000 : (delay > 1000 ? (uint64_t)delay : 1000);
+        } else {
+            *next_update_in_us = 1000;
+        }
+    }
+}
+
+player *player_create(const char *filepath, const gpu_device *gpu, egl_context *egl, const char **error) {
+    (void)gpu;
+    (void)egl;
+    *error = NULL;
+
+    player *self = calloc(1, sizeof(*self));
+    if (!self) {
+        *error = "out of memory";
+        return NULL;
+    }
+
+    self->packet = av_packet_alloc();
+    self->decoded_frame = av_frame_alloc();
+    self->sw_frame = av_frame_alloc();
+    self->rgba_frame = av_frame_alloc();
+    self->audio_frame = av_frame_alloc();
+    self->frame_queue = calloc(VIDEO_FRAME_QUEUE_SIZE, sizeof(AVFrame*));
+    if (!self->packet || !self->decoded_frame || !self->sw_frame || !self->rgba_frame
+        || !self->audio_frame || !self->frame_queue) {
+        *error = "out of memory";
+        goto fail;
+    }
+
+    if (avformat_open_input(&self->format_ctx, filepath, NULL, NULL) < 0) {
+        *error = "failed to open file";
+        goto fail;
+    }
+    if (avformat_find_stream_info(self->format_ctx, NULL) < 0) {
+        *error = "failed to find stream info";
+        goto fail;
+    }
+
+    self->video_stream_index = av_find_best_stream(self->format_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    if (self->video_stream_index < 0) {
+        *error = "file has no video stream";
+        goto fail;
+    }
+    self->video_stream = self->format_ctx->streams[self->video_stream_index];
+    self->duration_us = self->format_ctx->duration > 0 ? self->format_ctx->duration : 0;
+    self->start_time_us = self->format_ctx->start_time != AV_NOPTS_VALUE ? self->format_ctx->start_time : 0;
+
+    if (!open_video_decoder(self, error))
+        goto fail;
+
+    self->volume = 1.0f;
+    self->mix_rate = 48000;
+    self->mix_channels = 2;
+    self->paused_position_us = 0;
+    self->clock_anchor_position_us = 0;
+    self->clock_anchor_time_us = monotonic_us();
+
+    if (!audio_device_init(self))
+        fprintf(stderr, "[player] audio output is unavailable, continuing without audio\n");
+    audio_tracks_init(self);
+
+    return self;
+
+fail:
+    player_destroy(self);
+    return NULL;
+}
+
+void player_destroy(player *self) {
+    if (!self)
+        return;
+
+    clear_frame_queue(self);
+    free(self->frame_queue);
+
+    audio_device_deinit(self);
+    for (int i = 0; i < self->num_audio_tracks; ++i) {
+        win_audio_track *track = &self->audio_tracks[i];
+        if (track->decoder)
+            avcodec_free_context(&track->decoder);
+        if (track->swr)
+            swr_free(&track->swr);
+        if (track->fifo)
+            av_audio_fifo_free(track->fifo);
+    }
+    free(self->audio_tracks);
+
+    av_frame_free(&self->audio_frame);
+    av_frame_free(&self->rgba_frame);
+    av_frame_free(&self->sw_frame);
+    av_frame_free(&self->decoded_frame);
+    av_packet_free(&self->packet);
+
+    sws_freeContext(self->sws);
+    avcodec_free_context(&self->video_codec_ctx);
+    av_buffer_unref(&self->hw_device_ctx);
+    avformat_close_input(&self->format_ctx);
+    free(self->ranges);
+    free(self);
+}
+
+void player_get_video_size(const player *self, int *width, int *height) {
+    *width = self->video_stream->codecpar->width;
+    *height = self->video_stream->codecpar->height;
+}
+
+double player_get_duration_seconds(const player *self) {
+    return (double)self->duration_us / 1e6;
+}
+
+double player_get_position_seconds(player *self) {
+    if (self->seek_requested)
+        return (double)self->pending_seek_us / 1e6;
+    if (self->paused)
+        return (double)self->paused_position_us / 1e6;
+    if (!self->clock_started)
+        return (double)self->current_start_position_us / 1e6;
+
+    const double position_seconds = (double)(self->clock_anchor_position_us + (int64_t)(monotonic_us() - self->clock_anchor_time_us)) / 1e6;
+    if (position_seconds < 0.0)
+        return 0.0;
+    return self->duration_us > 0 ? fmin(position_seconds, player_get_duration_seconds(self)) : position_seconds;
+}
+
+bool player_seek_to_seconds(player *self, double seconds, player_seek_mode mode) {
+    (void)mode;
+    if (self->duration_us <= 0)
+        return false;
+
+    request_seek(self, (int64_t)llround(clamp_double(seconds, 0.0, player_get_duration_seconds(self)) * 1e6));
+    return true;
+}
+
+void player_seek_relative(player *self, double seconds) {
+    if (self->duration_us <= 0)
+        return;
+    const int64_t position_us = (int64_t)llround(player_get_position_seconds(self) * 1e6);
+    request_seek(self, position_us + (int64_t)llround(seconds * 1e6));
+}
+
+void player_seek_relative_keyframe(player *self, double seconds) {
+    player_seek_relative(self, seconds);
+}
+
+void player_step_frames(player *self, int num_frames) {
+    if (num_frames == 0)
+        return;
+
+    if (!self->paused)
+        player_set_paused(self, true);
+
+    if (num_frames > 0) {
+        self->pending_steps += num_frames;
+    } else {
+        const int64_t target_us = self->paused_position_us + (int64_t)num_frames * frame_duration_us(self);
+        request_seek(self, target_us);
+    }
+}
+
+void player_set_paused(player *self, bool paused) {
+    paused = paused != false;
+    if (paused == self->paused)
+        return;
+
+    if (paused) {
+        self->paused_position_us = (int64_t)llround(player_get_position_seconds(self) * 1e6);
+        self->paused = true;
+        self->paused_needs_frame = false;
+        if (self->audio_client)
+            self->audio_client->lpVtbl->Stop(self->audio_client);
+    } else {
+        self->paused = false;
+        self->clock_anchor_position_us = self->paused_position_us;
+        self->clock_anchor_time_us = monotonic_us();
+        self->clock_started = true;
+        self->pending_steps = 0;
+        audio_reset(self, self->paused_position_us);
+    }
+}
+
+bool player_is_paused(const player *self) {
+    return self->paused;
+}
+
+void player_set_muted(player *self, bool muted) {
+    self->muted = muted != false;
+}
+
+void player_set_volume(player *self, double volume) {
+    self->volume = (float)clamp_double(volume, 0.0, 1.0);
+}
+
+int player_get_num_audio_tracks(const player *self) {
+    return self->num_audio_tracks;
+}
+
+int player_get_audio_track_stream_index(const player *self, int track_index) {
+    if (track_index < 0 || track_index >= self->num_audio_tracks)
+        return -1;
+    return self->audio_tracks[track_index].stream_index;
+}
+
+const char *player_get_audio_track_title(const player *self, int track_index) {
+    if (track_index < 0 || track_index >= self->num_audio_tracks)
+        return "";
+
+    const AVStream *stream = self->format_ctx->streams[self->audio_tracks[track_index].stream_index];
+    const AVDictionaryEntry *title = av_dict_get(stream->metadata, "title", NULL, 0);
+    if (!title)
+        title = av_dict_get(stream->metadata, "name", NULL, 0);
+    return title ? title->value : "";
+}
+
+void player_set_audio_track_enabled(player *self, int track_index, bool enabled) {
+    if (track_index < 0 || track_index >= self->num_audio_tracks)
+        return;
+    self->audio_tracks[track_index].enabled = enabled != false;
+}
+
+void player_set_audio_track_volume(player *self, int track_index, double volume) {
+    if (track_index < 0 || track_index >= self->num_audio_tracks)
+        return;
+    self->audio_tracks[track_index].volume = (float)clamp_double(volume, 0.0, 1.0);
+}
+
+bool player_set_play_ranges(player *self, const player_range *ranges, int num_ranges) {
+    for (int i = 0; i < num_ranges; ++i) {
+        const bool valid = ranges[i].start_seconds >= 0.0 && ranges[i].end_seconds > ranges[i].start_seconds;
+        const bool ordered = i == 0 || ranges[i].start_seconds >= ranges[i - 1].end_seconds;
+        if (!valid || !ordered)
+            return false;
+    }
+
+    player_range *items = NULL;
+    if (num_ranges > 0) {
+        items = malloc((size_t)num_ranges * sizeof(*items));
+        if (!items)
+            return false;
+        memcpy(items, ranges, (size_t)num_ranges * sizeof(*items));
+    }
+
+    free(self->ranges);
+    self->ranges = items;
+    self->num_ranges = num_ranges;
+
+    if (num_ranges > 0) {
+        const int64_t position_us = (int64_t)llround(player_get_position_seconds(self) * 1e6);
+        if (!position_in_play_ranges(self, position_us))
+            request_seek(self, (int64_t)(ranges[0].start_seconds * 1e6));
+    }
+    return true;
+}
+
+#else
+
 #define _GNU_SOURCE
 
 #include "player.h"
@@ -1665,3 +2736,5 @@ bool player_set_play_ranges(player *self, const player_range *ranges, int num_ra
     self->play_ranges = (play_ranges){ items, num_ranges };
     return true;
 }
+
+#endif

@@ -1,6 +1,34 @@
-#define _GNU_SOURCE
-
 #include "driver_setup.h"
+
+#ifdef _WIN32
+
+#include <stdlib.h>
+
+static void set_environment_variable(const char *name, const char *value) {
+    _putenv_s(name, value);
+}
+
+void set_environment_variables(void) {
+    /* Same goals as the Linux version: avoid the nvidia p2 power state, stop
+       driver frame buffering and don't force a specific hardware driver. */
+    set_environment_variable("CUDA_DISABLE_PERF_BOOST", "1");
+    set_environment_variable("__GL_MaxFramesAllowed", "1");
+    set_environment_variable("__GL_THREADED_OPTIMIZATIONS", "0");
+    /* Empty value removes the variable, matching unsetenv on POSIX. */
+    set_environment_variable("LIBVA_DRIVER_NAME", "");
+    set_environment_variable("__GL_SYNC_TO_VBLANK", "");
+    set_environment_variable("vblank_mode", "");
+    set_environment_variable("AMD_DEBUG", "");
+}
+
+void install_cuda_no_stable_perf_limit(const char *program_name) {
+    /* This installs a Linux nvidia application profile; nothing to do on Windows. */
+    (void)program_name;
+}
+
+#else
+
+#define _GNU_SOURCE
 
 #include <errno.h>
 #include <stdbool.h>
@@ -104,3 +132,5 @@ void install_cuda_no_stable_perf_limit(const char *program_name) {
         "}\n", program_name);
     fclose(f);
 }
+
+#endif

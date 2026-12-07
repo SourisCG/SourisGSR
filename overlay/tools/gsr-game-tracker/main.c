@@ -6,11 +6,196 @@
 #include <limits.h>
 #include <string.h>
 #include <stdbool.h>
+#include <locale.h>
+
+#ifdef _WIN32
+
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#define MAX_GAMES 32
+
+typedef struct {
+    DWORD pid;
+    HANDLE process;
+} tracked_game;
+
+static tracked_game games[MAX_GAMES];
+static int game_count = 0;
+
+static void wide_to_utf8(char *dst, size_t dst_size, const WCHAR *src) {
+    if (dst_size == 0)
+        return;
+    const int written = WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)dst_size, NULL, NULL);
+    if (written <= 0)
+        dst[0] = '\0';
+}
+
+/* Returns the executable file name (without directory) of |pid|. */
+static bool get_process_name(DWORD pid, char *name, size_t name_size) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+
+    WCHAR path[32768];
+    DWORD length = (DWORD)(sizeof(path) / sizeof(path[0]));
+    const BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    CloseHandle(process);
+    if (!ok)
+        return false;
+
+    const WCHAR *base = wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    wide_to_utf8(name, name_size, base);
+    return name[0] != '\0';
+}
+
+static void strip_exe_suffix(char *name) {
+    const size_t length = strlen(name);
+    if (length > 4 && _stricmp(name + length - 4, ".exe") == 0)
+        name[length - 4] = '\0';
+}
+
+/* Returns true if |pid| is a known native game/emulator. |game_name| receives
+   the display name (the executable name if the game has no known name). */
+static bool is_native_game_process(DWORD pid, char *game_name, size_t game_name_size) {
+    char process_name[512];
+    if (!get_process_name(pid, process_name, sizeof(process_name)))
+        return false;
+
+    const char *native_name = get_native_game_name(process_name, strlen(process_name));
+    if (!native_name) {
+        char without_exe[512];
+        snprintf(without_exe, sizeof(without_exe), "%s", process_name);
+        strip_exe_suffix(without_exe);
+        native_name = get_native_game_name(without_exe, strlen(without_exe));
+    }
+    if (!native_name)
+        return false;
+
+    if (game_name && game_name_size > 0) {
+        if (native_name[0] != '\0')
+            snprintf(game_name, game_name_size, "%s", native_name);
+        else
+            snprintf(game_name, game_name_size, "%s", process_name);
+    }
+    return true;
+}
+
+static int find_slot_by_pid(DWORD pid) {
+    for (int i = 0; i < MAX_GAMES; i++) {
+        if (games[i].pid == pid)
+            return i;
+    }
+    return -1;
+}
+
+static int find_free_slot(void) {
+    for (int i = 0; i < MAX_GAMES; i++) {
+        if (games[i].pid == 0)
+            return i;
+    }
+    return -1;
+}
+
+static void add_game(DWORD pid, const char *name) {
+    if (find_slot_by_pid(pid) >= 0)
+        return;
+
+    const int slot = find_free_slot();
+    if (slot < 0)
+        return;
+
+    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    games[slot].pid = pid;
+    games[slot].process = process;
+
+    if (game_count++ == 0) {
+        printf("Game launched %lu", (unsigned long)pid);
+        if (name[0] != '\0')
+            printf(" %s", name);
+        printf("\n");
+        fflush(stdout);
+    }
+}
+
+static void remove_game_by_slot(int slot) {
+    if (games[slot].process)
+        CloseHandle(games[slot].process);
+    games[slot].pid = 0;
+    games[slot].process = NULL;
+    if (--game_count == 0) {
+        printf("Game exited\n");
+        fflush(stdout);
+    }
+}
+
+static void sweep_dead_games(void) {
+    for (int i = 0; i < MAX_GAMES; i++) {
+        if (games[i].pid == 0)
+            continue;
+
+        const bool dead = games[i].process && WaitForSingleObject(games[i].process, 0) == WAIT_OBJECT_0;
+        if (dead)
+            remove_game_by_slot(i);
+    }
+}
+
+static void check_foreground_window(void) {
+    const HWND window = GetForegroundWindow();
+    if (!window)
+        return;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == 0 || find_slot_by_pid(pid) >= 0)
+        return;
+
+    char game_name[512];
+    if (is_native_game_process(pid, game_name, sizeof(game_name)))
+        add_game(pid, game_name);
+}
+
+static bool check_pid(DWORD pid) {
+    if (find_slot_by_pid(pid) >= 0)
+        return true;
+    return is_native_game_process(pid, NULL, 0);
+}
+
+int main(int argc, char **argv) {
+    setlocale(LC_ALL, "C");
+
+    /* Used to check if a window (by its process id) belongs to a game. Exits with 0 if it does, otherwise 1 */
+    if (argc == 3 && strcmp(argv[1], "--check-pid") == 0) {
+        char *end = NULL;
+        const unsigned long pid = strtoul(argv[2], &end, 10);
+        if (end == argv[2] || *end != '\0' || pid == 0 || pid > 0xFFFFFFFFUL)
+            return 1;
+        return check_pid((DWORD)pid) ? 0 : 1;
+    }
+
+    memset(games, 0, sizeof(games));
+
+    for (;;) {
+        check_foreground_window();
+        sweep_dead_games();
+        Sleep(250);
+    }
+
+    return 0;
+}
+
+#else
+
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
-#include <locale.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <linux/netlink.h>
@@ -203,10 +388,6 @@ static bool is_windows_system_process(const char *cmdline, size_t cmdline_len) {
     return !!gsr_memmem(cmdline, cmdline_len, "system32", 8);
 }
 
-// static bool is_proton_tool(const char *cmdline, size_t cmdline_len) {
-//     return !!gsr_memmem(cmdline, cmdline_len, "compatibilitytools.d", 20);
-// }
-
 static bool is_steam_tool(const char *process_name, size_t process_name_len) {
     return !!gsr_memmem(process_name, process_name_len, "Steam/bin", 9);
 }
@@ -327,19 +508,9 @@ static bool is_game_process(pid_t pid, EnvVars *out_env_vars, const char **out_n
         && !memeql(argv1, argv1_len, "--version")
         && (!is_steam_app || env_vars.steam_overlay_game_id.value != NULL || env_vars.umu_invocation_id.value)
         && !is_windows_system_process(cmdline_buf, cmd_n)
-        //&& !is_proton_tool(cmdline_buf, cmd_n)
         && !is_steam_tool(argv0, argv0_len)
         && !is_blacklisted_application(cmdline_buf, cmd_n))
     {
-        // fprintf(stderr, "argv0: |%.*s|\n", (int)argv0_len, argv0);
-        // fprintf(stderr, "*******\n");
-        // fprintf(stderr, "env: ");
-        // write(STDOUT_FILENO, environ_buf, env_n);
-        // fprintf(stderr, "\ncmdline: ");
-        // write(STDOUT_FILENO, cmdline_buf, cmd_n);
-        // fprintf(stderr, "\n");
-        // fprintf(stderr, "*******\n");
-        // fprintf(stderr, "\n\n\n");
         *out_env_vars = env_vars;
         *out_native_game_name = native_game_name;
         return true;
@@ -543,3 +714,5 @@ int main(int argc, char **argv) {
     close(sock);
     return 0;
 }
+
+#endif

@@ -6,6 +6,26 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <libavcodec/avcodec.h>
+
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
+
+/* Only look in System32 for vendor/runtime DLLs. This prevents a malicious
+   DLL next to the executable (or in the working directory) from being loaded
+   by a game/anti-cheat protected process. */
+static HMODULE load_system_library(const char *name) {
+    return LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+/* Make sure the FFmpeg build we link against actually provides an encoder.
+   The vendor runtime DLL being present is not enough (for example the AMD
+   driver can be installed while the FFmpeg build has no av1_amf encoder). */
+static bool ffmpeg_has_encoder(const char *name) {
+    return avcodec_find_encoder_by_name(name) != NULL;
+}
+
 void souris_win_encoder_check_experimental(souris_win_encoder encoder) {
     switch (encoder) {
         case SOURIS_WIN_ENCODER_NVENC:
@@ -28,8 +48,8 @@ void souris_win_encoder_check_experimental(souris_win_encoder encoder) {
 }
 
 static bool check_nvenc_available(gsr_supported_video_codecs *video_codecs) {
-    HMODULE nvenc_dll = LoadLibraryA("nvEncodeAPI64.dll");
-    HMODULE cuda_dll = LoadLibraryA("nvcuda.dll");
+    HMODULE nvenc_dll = load_system_library("nvEncodeAPI64.dll");
+    HMODULE cuda_dll = load_system_library("nvcuda.dll");
 
     if (!nvenc_dll || !cuda_dll) {
         if (nvenc_dll) FreeLibrary(nvenc_dll);
@@ -40,13 +60,17 @@ static bool check_nvenc_available(gsr_supported_video_codecs *video_codecs) {
     // NVIDIA NVENC is supported on this system
     video_codecs->h264.supported = true;
     video_codecs->h264.max_resolution = (vec2i){4096, 4096};
+    video_codecs->h264.yuv444.supported = true;
 
     video_codecs->hevc.supported = true;
     video_codecs->hevc.max_resolution = (vec2i){8192, 8192};
+    video_codecs->hevc.yuv444.supported = true;
     video_codecs->hevc_10bit.supported = true;
     video_codecs->hevc_10bit.max_resolution = (vec2i){8192, 8192};
+    video_codecs->hevc_10bit.yuv444.supported = true;
     video_codecs->hevc_hdr.supported = true;
     video_codecs->hevc_hdr.max_resolution = (vec2i){8192, 8192};
+    video_codecs->hevc_hdr.yuv444.supported = true;
 
     // AV1 hardware encoding was introduced with Ada Lovelace (RTX 40 series)
     // On Ampere (RTX 30 series, like RTX 3060) and older, AV1 encode is not supported by HW.
@@ -83,14 +107,20 @@ static bool check_nvenc_available(gsr_supported_video_codecs *video_codecs) {
     if (has_av1) {
         video_codecs->av1.supported = true;
         video_codecs->av1.max_resolution = (vec2i){8192, 8192};
+        video_codecs->av1.yuv444.supported = true;
         video_codecs->av1_10bit.supported = true;
         video_codecs->av1_10bit.max_resolution = (vec2i){8192, 8192};
+        video_codecs->av1_10bit.yuv444.supported = true;
         video_codecs->av1_hdr.supported = true;
         video_codecs->av1_hdr.max_resolution = (vec2i){8192, 8192};
+        video_codecs->av1_hdr.yuv444.supported = true;
     } else {
         video_codecs->av1.supported = false;
+        video_codecs->av1.yuv444.supported = false;
         video_codecs->av1_10bit.supported = false;
+        video_codecs->av1_10bit.yuv444.supported = false;
         video_codecs->av1_hdr.supported = false;
+        video_codecs->av1_hdr.yuv444.supported = false;
     }
 
     FreeLibrary(nvenc_dll);
@@ -99,41 +129,155 @@ static bool check_nvenc_available(gsr_supported_video_codecs *video_codecs) {
 }
 
 static bool check_amf_available(gsr_supported_video_codecs *video_codecs) {
-    HMODULE amf_dll = LoadLibraryA("amfrt64.dll");
+    HMODULE amf_dll = load_system_library("amfrt64.dll");
     if (!amf_dll) return false;
 
     video_codecs->h264.supported = true;
     video_codecs->h264.max_resolution = (vec2i){4096, 4096};
     video_codecs->hevc.supported = true;
     video_codecs->hevc.max_resolution = (vec2i){7680, 4320};
+    video_codecs->hevc_10bit.supported = true;
+    video_codecs->hevc_10bit.max_resolution = (vec2i){7680, 4320};
+    video_codecs->hevc_hdr.supported = true;
+    video_codecs->hevc_hdr.max_resolution = (vec2i){7680, 4320};
+
+    // AV1 support depends on both the AMD driver and the FFmpeg build.
+    if (ffmpeg_has_encoder("av1_amf")) {
+        video_codecs->av1.supported = true;
+        video_codecs->av1.max_resolution = (vec2i){7680, 4320};
+        video_codecs->av1_10bit.supported = true;
+        video_codecs->av1_10bit.max_resolution = (vec2i){7680, 4320};
+        video_codecs->av1_hdr.supported = true;
+        video_codecs->av1_hdr.max_resolution = (vec2i){7680, 4320};
+    } else {
+        video_codecs->av1.supported = false;
+        video_codecs->av1_10bit.supported = false;
+        video_codecs->av1_hdr.supported = false;
+    }
 
     FreeLibrary(amf_dll);
     return true;
 }
 
 static bool check_qsv_available(gsr_supported_video_codecs *video_codecs) {
-    HMODULE qsv_dll = LoadLibraryA("mfx64.dll");
-    if (!qsv_dll) qsv_dll = LoadLibraryA("libvpl.dll");
+    HMODULE qsv_dll = load_system_library("mfx64.dll");
+    if (!qsv_dll) qsv_dll = load_system_library("libvpl.dll");
     if (!qsv_dll) return false;
 
     video_codecs->h264.supported = true;
     video_codecs->h264.max_resolution = (vec2i){4096, 4096};
     video_codecs->hevc.supported = true;
     video_codecs->hevc.max_resolution = (vec2i){7680, 4320};
+    video_codecs->hevc_10bit.supported = true;
+    video_codecs->hevc_10bit.max_resolution = (vec2i){7680, 4320};
+    video_codecs->hevc_hdr.supported = true;
+    video_codecs->hevc_hdr.max_resolution = (vec2i){7680, 4320};
+
+    if (ffmpeg_has_encoder("av1_qsv")) {
+        video_codecs->av1.supported = true;
+        video_codecs->av1.max_resolution = (vec2i){7680, 4320};
+        video_codecs->av1_10bit.supported = true;
+        video_codecs->av1_10bit.max_resolution = (vec2i){7680, 4320};
+        video_codecs->av1_hdr.supported = true;
+        video_codecs->av1_hdr.max_resolution = (vec2i){7680, 4320};
+    } else {
+        video_codecs->av1.supported = false;
+        video_codecs->av1_10bit.supported = false;
+        video_codecs->av1_hdr.supported = false;
+    }
+
+    // VP9 is only available on newer Intel GPUs and only if FFmpeg was built
+    // with the QSV VP9 encoder.
+    video_codecs->vp9.supported = ffmpeg_has_encoder("vp9_qsv");
+    if (video_codecs->vp9.supported) {
+        video_codecs->vp9.max_resolution = (vec2i){4096, 4096};
+    }
 
     FreeLibrary(qsv_dll);
     return true;
 }
 
 static bool check_mf_available(gsr_supported_video_codecs *video_codecs) {
-    HMODULE mf_dll = LoadLibraryA("mfplat.dll");
-    if (!mf_dll) return false;
+    HMODULE mf_dll = load_system_library("mfplat.dll");
+
+    // MediaFoundation exists on every Windows install, so the FFmpeg encoder
+    // is the real indicator of support.
+    const bool has_h264 = ffmpeg_has_encoder("h264_mf");
+    if (!mf_dll || !has_h264) {
+        if (mf_dll) FreeLibrary(mf_dll);
+        return false;
+    }
 
     video_codecs->h264.supported = true;
     video_codecs->h264.max_resolution = (vec2i){3840, 2160};
 
+    if (ffmpeg_has_encoder("hevc_mf")) {
+        video_codecs->hevc.supported = true;
+        video_codecs->hevc.max_resolution = (vec2i){3840, 2160};
+    }
+
+    if (ffmpeg_has_encoder("av1_mf")) {
+        video_codecs->av1.supported = true;
+        video_codecs->av1.max_resolution = (vec2i){3840, 2160};
+        video_codecs->av1_10bit.supported = true;
+        video_codecs->av1_10bit.max_resolution = (vec2i){3840, 2160};
+        video_codecs->av1_hdr.supported = true;
+        video_codecs->av1_hdr.max_resolution = (vec2i){3840, 2160};
+    }
+
     FreeLibrary(mf_dll);
     return true;
+}
+
+/* VP8/VP9 are container-codec (WebM) requirements rather than vendor
+   features. Every vendor path must report them when FFmpeg can encode them
+   with libvpx so that .webm output has 1:1 parity on all GPUs. */
+static void add_webm_video_codecs(gsr_supported_video_codecs *video_codecs) {
+    if (ffmpeg_has_encoder("libvpx")) {
+        video_codecs->vp8.supported = true;
+        video_codecs->vp8.max_resolution = (vec2i){4096, 4096};
+    }
+
+    // QSV may already have populated vp9 (vp9_qsv); only fall back to libvpx-vp9
+    // when it did not.
+    if (!video_codecs->vp9.supported && ffmpeg_has_encoder("libvpx-vp9")) {
+        video_codecs->vp9.supported = true;
+        video_codecs->vp9.max_resolution = (vec2i){4096, 4096};
+    }
+}
+
+bool gsr_get_supported_video_codecs_vulkan_win(gsr_supported_video_codecs *video_codecs) {
+    if (!video_codecs) return false;
+    memset(video_codecs, 0, sizeof(*video_codecs));
+
+    const bool has_h264 = ffmpeg_has_encoder("h264_vulkan");
+    const bool has_hevc = ffmpeg_has_encoder("hevc_vulkan");
+    const bool has_av1 = ffmpeg_has_encoder("av1_vulkan");
+
+    if (has_h264) {
+        video_codecs->h264.supported = true;
+        video_codecs->h264.max_resolution = (vec2i){4096, 4096};
+    }
+
+    if (has_hevc) {
+        video_codecs->hevc.supported = true;
+        video_codecs->hevc.max_resolution = (vec2i){8192, 8192};
+        video_codecs->hevc_10bit.supported = true;
+        video_codecs->hevc_10bit.max_resolution = (vec2i){8192, 8192};
+        video_codecs->hevc_hdr.supported = true;
+        video_codecs->hevc_hdr.max_resolution = (vec2i){8192, 8192};
+    }
+
+    if (has_av1) {
+        video_codecs->av1.supported = true;
+        video_codecs->av1.max_resolution = (vec2i){8192, 8192};
+        video_codecs->av1_10bit.supported = true;
+        video_codecs->av1_10bit.max_resolution = (vec2i){8192, 8192};
+        video_codecs->av1_hdr.supported = true;
+        video_codecs->av1_hdr.max_resolution = (vec2i){8192, 8192};
+    }
+
+    return has_h264 || has_hevc || has_av1;
 }
 
 bool gsr_get_supported_video_codecs_win(gsr_supported_video_codecs *video_codecs, souris_win_encoder *out_selected_encoder) {
@@ -143,40 +287,29 @@ bool gsr_get_supported_video_codecs_win(gsr_supported_video_codecs *video_codecs
     souris_win_encoder selected = SOURIS_WIN_ENCODER_AUTO;
 
     // 1. Nvidia NVENC (STABLE - Primary target)
+    // 2. AMD AMF (EXPERIMENTAL fallback)
+    // 3. Intel QuickSync (EXPERIMENTAL fallback)
+    // 4. Windows MediaFoundation (EXPERIMENTAL fallback)
+    // 5. Software CPU libx264 (Universal fallback)
     if (check_nvenc_available(video_codecs)) {
         selected = SOURIS_WIN_ENCODER_NVENC;
-        if (out_selected_encoder) *out_selected_encoder = selected;
-        return true;
-    }
-
-    // 2. AMD AMF (EXPERIMENTAL fallback)
-    if (check_amf_available(video_codecs)) {
+    } else if (check_amf_available(video_codecs)) {
         selected = SOURIS_WIN_ENCODER_AMF;
-        if (out_selected_encoder) *out_selected_encoder = selected;
-        return true;
-    }
-
-    // 3. Intel QuickSync (EXPERIMENTAL fallback)
-    if (check_qsv_available(video_codecs)) {
+    } else if (check_qsv_available(video_codecs)) {
         selected = SOURIS_WIN_ENCODER_QSV;
-        if (out_selected_encoder) *out_selected_encoder = selected;
-        return true;
-    }
-
-    // 4. Windows MediaFoundation (EXPERIMENTAL fallback)
-    if (check_mf_available(video_codecs)) {
+    } else if (check_mf_available(video_codecs)) {
         selected = SOURIS_WIN_ENCODER_MF;
-        if (out_selected_encoder) *out_selected_encoder = selected;
-        return true;
+    } else {
+        video_codecs->h264.supported = true;
+        video_codecs->h264.max_resolution = (vec2i){4096, 4096};
+        selected = SOURIS_WIN_ENCODER_AUTO;
     }
 
-    // 5. Software CPU libx264 (Universal fallback)
-    video_codecs->h264.supported = true;
-    video_codecs->h264.max_resolution = (vec2i){4096, 4096};
-    selected = SOURIS_WIN_ENCODER_AUTO;
+    // Container-driven codecs are independent of the selected vendor.
+    add_webm_video_codecs(video_codecs);
+
     if (out_selected_encoder) *out_selected_encoder = selected;
     return true;
 }
 
 #endif /* _WIN32 */
-

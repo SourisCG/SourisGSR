@@ -10,7 +10,11 @@
 #include <stdint.h>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include "Win32Compat.hpp"
+#else
 #include <sys/types.h>
+#endif
 
 namespace gsr {
     typedef void (*FUNC_glEGLImageTargetTexture2DOES)(unsigned int target, void *image);
@@ -97,7 +101,7 @@ namespace gsr {
 
         struct Connection {
             pid_t process_id = -1;
-            int socket_fd = -1;
+            intptr_t socket_fd = -1;
             std::string send_buffer;
             std::string receive_buffer;
             std::deque<int> received_fds;
@@ -123,6 +127,15 @@ namespace gsr {
         void terminate_process(bool kill_immediately);
         bool import_video_texture(const VideoDmabuf &dmabuf);
         void release_video_texture();
+#ifdef _WIN32
+        void upload_shared_frame();
+        std::string socket_path;
+        void *shared_mapping = nullptr;
+        void *shared_view = nullptr;
+        int shared_width = 0;
+        int shared_height = 0;
+        uint64_t last_frame_seq = 0;
+#endif
     private:
         VideoPlayerContext context;
         Connection connection;

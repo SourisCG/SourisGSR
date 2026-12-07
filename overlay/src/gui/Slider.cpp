@@ -8,6 +8,7 @@
 #include <mglpp/system/Clock.hpp>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace gsr {
     Slider::Slider(const char *font_desc, int min_val, int max_val, int default_val, float bar_width) :
@@ -39,6 +40,10 @@ namespace gsr {
 
     void Slider::set_meter_source(MeterSourceType type) {
         meter_source = type;
+    }
+
+    void Slider::set_meter_device_id(std::string id) {
+        meter_device_id = std::move(id);
     }
 
     void Slider::enable_meter(bool enable) {
@@ -268,7 +273,7 @@ namespace gsr {
 
         // Integrated OBS Stereo VU Meter
         if(meter_enabled) {
-            AudioMeterLevel level = AudioMeterManager::get_instance().get_levels(meter_source, (float)value / 100.0f);
+            AudioMeterLevel level = AudioMeterManager::get_instance().get_levels(meter_source, (float)value / 100.0f, meter_device_id);
             draw_obs_meter(window, {draw_pos.x, bar_y + bar.y + 3.0f}, bar, level);
         }
 

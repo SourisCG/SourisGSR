@@ -10,7 +10,8 @@
 #include <sys/stat.h>
 #include <BaseTsd.h>
 typedef SSIZE_T ssize_t;
-#define creat(path, mode) _creat((path), _S_IREAD | _S_IWRITE)
+#define creat(path, mode) _open((path), _O_CREAT | _O_TRUNC | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE)
+#define open(path, flags) _open((path), (flags))
 #define close _close
 #define write(fd, buf, count) _write((fd), (buf), (unsigned int)(count))
 #define read(fd, buf, count) _read((fd), (buf), (unsigned int)(count))
@@ -243,7 +244,11 @@ static uint8_t* gsr_replay_buffer_disk_iterator_get_packet_data(gsr_replay_buffe
     if(file->fd <= 0) {
         char filename[PATH_MAX];
         snprintf(filename, sizeof(filename), "%s/%s_%d.gsr", self->replay_directory, FILE_PREFIX, (int)file->id);
+#ifdef _WIN32
+        file->fd = open(filename, O_RDONLY | _O_BINARY);
+#else
         file->fd = open(filename, O_RDONLY);
+#endif
         if(file->fd <= 0) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_replay_buffer_disk_iterator_get_packet_data: failed to open file");
             return NULL;

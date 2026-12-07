@@ -16,11 +16,30 @@ extern "C" {
 struct souris_dxgi_session {
     ID3D11Device *device = nullptr;
     ID3D11DeviceContext *context = nullptr;
+    IDXGIOutput1 *output1 = nullptr;
     IDXGIOutputDuplication *duplication = nullptr;
     ID3D11Texture2D *last_frame = nullptr;
+    /* Reused copy target so we don't allocate a texture every frame. */
+    ID3D11Texture2D *copy_tex = nullptr;
+    int copy_w = 0;
+    int copy_h = 0;
+    DXGI_FORMAT copy_fmt = DXGI_FORMAT_UNKNOWN;
+    bool access_lost = false;
     int width = 0;
     int height = 0;
 };
+
+static HRESULT souris_dxgi_recreate_duplication(souris_dxgi_session *s) {
+    if(!s)
+        return E_FAIL;
+    if(s->duplication) {
+        s->duplication->Release();
+        s->duplication = nullptr;
+    }
+    if(!s->output1)
+        return E_FAIL;
+    return s->output1->DuplicateOutput(s->device, &s->duplication);
+}
 
 extern "C" {
 
@@ -96,15 +115,17 @@ souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_widt
     }
 
     hr = output1->DuplicateOutput(s->device, &s->duplication);
-    output1->Release();
-
     if(FAILED(hr)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "souris_dxgi: DuplicateOutput failed: 0x%08X", (unsigned int)hr);
+        output1->Release();
         s->context->Release();
         s->device->Release();
         delete s;
         return nullptr;
     }
+
+    /* Keep output1 so the duplication can be recreated after DXGI_ERROR_ACCESS_LOST. */
+    s->output1 = output1;
 
     DXGI_OUTDUPL_DESC dupl_desc;
     s->duplication->GetDesc(&dupl_desc);
@@ -117,19 +138,43 @@ souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_widt
 }
 
 void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
-    if(!s || !s->duplication)
+    if(!s)
         return nullptr;
-    if(s->last_frame) {
+
+    /* Release a fallback frame from the previous acquire (never the cached copy). */
+    if(s->last_frame && s->last_frame != s->copy_tex) {
         s->last_frame->Release();
         s->last_frame = nullptr;
     }
+
+    if(!s->duplication) {
+        if(!s->access_lost)
+            return nullptr;
+        if(FAILED(souris_dxgi_recreate_duplication(s))) {
+            s->access_lost = true;
+            return nullptr;
+        }
+        s->access_lost = false;
+    }
+
     IDXGIResource *resource = nullptr;
     DXGI_OUTDUPL_FRAME_INFO info;
     HRESULT hr = s->duplication->AcquireNextFrame(timeout_ms, &info, &resource);
     if(hr == DXGI_ERROR_WAIT_TIMEOUT)
         return nullptr;
-    if(FAILED(hr))
+    if(hr == DXGI_ERROR_ACCESS_LOST) {
+        /* Desktop switch / display mode change: recreate on the next acquire. */
+        s->access_lost = true;
+        if(resource) resource->Release();
+        s->duplication->Release();
+        s->duplication = nullptr;
         return nullptr;
+    }
+    if(FAILED(hr)) {
+        if(resource) resource->Release();
+        return nullptr;
+    }
+
     ID3D11Texture2D *texture = nullptr;
     if(FAILED(resource->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&texture))) {
         resource->Release();
@@ -140,21 +185,39 @@ void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms) {
 
     D3D11_TEXTURE2D_DESC desc;
     texture->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    desc.MiscFlags = 0;
 
-    ID3D11Texture2D *copy_tex = nullptr;
-    if(SUCCEEDED(s->device->CreateTexture2D(&desc, nullptr, &copy_tex))) {
-        s->context->CopyResource(copy_tex, texture);
-        texture->Release();
-        s->last_frame = copy_tex;
-    } else {
-        s->last_frame = texture;
+    /* Reuse the cached copy texture instead of creating one every frame. */
+    if(!s->copy_tex || s->copy_w != (int)desc.Width || s->copy_h != (int)desc.Height || s->copy_fmt != desc.Format) {
+        if(s->copy_tex) {
+            s->copy_tex->Release();
+            s->copy_tex = nullptr;
+        }
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = 0;
+        desc.MiscFlags = 0;
+
+        if(FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->copy_tex))) {
+            s->copy_tex = nullptr;
+            s->copy_w = 0;
+            s->copy_h = 0;
+            s->copy_fmt = DXGI_FORMAT_UNKNOWN;
+            s->last_frame = texture;
+            s->duplication->ReleaseFrame();
+            return s->last_frame;
+        }
+
+        s->copy_w = (int)desc.Width;
+        s->copy_h = (int)desc.Height;
+        s->copy_fmt = desc.Format;
     }
+
+    s->context->CopyResource(s->copy_tex, texture);
+    texture->Release();
     s->duplication->ReleaseFrame();
-    return s->last_frame;
+
+    s->last_frame = nullptr; /* copy_tex stays owned by the session */
+    return s->copy_tex;
 }
 
 void* souris_dxgi_session_get_device(souris_dxgi_session *s) {
@@ -172,8 +235,11 @@ void souris_dxgi_frame_release(void *texture) {
 void souris_dxgi_session_destroy(souris_dxgi_session *s) {
     if(!s)
         return;
-    if(s->last_frame) s->last_frame->Release();
+    if(s->last_frame && s->last_frame != s->copy_tex)
+        s->last_frame->Release();
+    if(s->copy_tex) s->copy_tex->Release();
     if(s->duplication) s->duplication->Release();
+    if(s->output1) s->output1->Release();
     if(s->context) s->context->Release();
     if(s->device) s->device->Release();
     delete s;

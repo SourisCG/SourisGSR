@@ -334,6 +334,203 @@ static gsr_capture* create_monitor_capture(const gsr_recorder_settings *settings
 }
 #endif /* _WIN32 */
 
+#ifdef _WIN32
+typedef struct {
+    const char *name;
+    int want_index;              /* enumeration index, -1 when unused */
+    int want_display_index;      /* 0-based "\\\\.\\DISPLAY<n>" index, -1 when unused */
+    bool want_primary;
+    bool want_device;
+    char device[64];
+    int seen;
+    bool found;
+    int index;
+    RECT rect;
+    bool have_first;
+    int first_index;
+    RECT first_rect;
+} win32_monitor_lookup;
+
+static int win32_display_index_from_device(const char *device) {
+    if (!device)
+        return -1;
+    const char *digits = device;
+    while (*digits && (*digits < '0' || *digits > '9'))
+        ++digits;
+    if (!*digits)
+        return -1;
+    const int display_number = atoi(digits);
+    return display_number > 0 ? display_number - 1 : -1;
+}
+
+static BOOL CALLBACK win32_monitor_lookup_cb(HMONITOR hMonitor, HDC hdcMonitor, LPRECT lprcMonitor, LPARAM dwData) {
+    (void)hdcMonitor;
+    (void)lprcMonitor;
+    win32_monitor_lookup *lookup = (win32_monitor_lookup*)dwData;
+
+    MONITORINFOEXA mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoA(hMonitor, (LPMONITORINFO)&mi))
+        return TRUE;
+
+    const bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    if (!lookup->have_first) {
+        lookup->have_first = true;
+        lookup->first_index = lookup->seen;
+        lookup->first_rect = mi.rcMonitor;
+    }
+
+    bool matches = false;
+    if (lookup->want_primary)
+        matches = is_primary;
+    else if (lookup->want_device)
+        matches = lstrcmpiA(mi.szDevice, lookup->device) == 0;
+    else if (lookup->want_display_index >= 0)
+        matches = win32_display_index_from_device(mi.szDevice) == lookup->want_display_index;
+    else if (lookup->want_index >= 0)
+        matches = lookup->seen == lookup->want_index;
+
+    if (matches) {
+        lookup->found = true;
+        lookup->index = lookup->seen;
+        lookup->rect = mi.rcMonitor;
+        return FALSE;
+    }
+
+    ++lookup->seen;
+    return TRUE;
+}
+
+/* Resolve "screen", "\\\\.\\DISPLAY<n>", "monitor:N" and plain numbers to an
+   EnumDisplayMonitors index (the index used by the WGC/DXGI backends). */
+static bool win32_resolve_monitor_name(const char *name, int *out_index, RECT *out_rect) {
+    win32_monitor_lookup lookup;
+    memset(&lookup, 0, sizeof(lookup));
+    lookup.want_index = -1;
+    lookup.want_display_index = -1;
+    lookup.name = name;
+
+    const char *n = name ? name : "";
+    bool numeric = false;
+    int numeric_index = -1;
+
+    if (n[0] == '\0' || lstrcmpiA(n, "screen") == 0) {
+        lookup.want_primary = true;
+    } else if (strncmp(n, "monitor:", 8) == 0 && n[8] != '\0') {
+        char *endp = NULL;
+        const long idx = strtol(n + 8, &endp, 10);
+        if (endp != n + 8 && *endp == '\0' && idx >= 0) {
+            numeric = true;
+            numeric_index = (int)idx;
+        }
+    } else if (strncmp(n, "\\\\.\\DISPLAY", 11) == 0) {
+        lookup.want_device = true;
+        snprintf(lookup.device, sizeof(lookup.device), "%s", n);
+    } else {
+        char *endp = NULL;
+        const long idx = strtol(n, &endp, 10);
+        if (endp != n && *endp == '\0' && idx >= 0) {
+            numeric = true;
+            numeric_index = (int)idx;
+        } else {
+            lookup.want_device = true;
+            snprintf(lookup.device, sizeof(lookup.device), "%s", n);
+        }
+    }
+
+    if (numeric) {
+        /* Prefer a monitor whose "\\\\.\\DISPLAY<n>" number matches, since that
+           is how win32.c names monitors. Fall back to enumeration index. */
+        lookup.want_display_index = numeric_index;
+        EnumDisplayMonitors(NULL, NULL, win32_monitor_lookup_cb, (LPARAM)&lookup);
+        if (!lookup.found) {
+            lookup.want_display_index = -1;
+            lookup.want_index = numeric_index;
+            lookup.seen = 0;
+            EnumDisplayMonitors(NULL, NULL, win32_monitor_lookup_cb, (LPARAM)&lookup);
+        }
+    } else {
+        EnumDisplayMonitors(NULL, NULL, win32_monitor_lookup_cb, (LPARAM)&lookup);
+    }
+
+    if (!lookup.found) {
+        if (!lookup.have_first)
+            return false;
+        lookup.index = lookup.first_index;
+        lookup.rect = lookup.first_rect;
+    }
+
+    if (out_index)
+        *out_index = lookup.index;
+    if (out_rect)
+        *out_rect = lookup.rect;
+    return true;
+}
+
+typedef struct {
+    POINT point;
+    int seen;
+    bool found;
+    int index;
+    RECT rect;
+    bool have_first;
+    int first_index;
+    RECT first_rect;
+} win32_region_lookup;
+
+static BOOL CALLBACK win32_region_lookup_cb(HMONITOR hMonitor, HDC hdcMonitor, LPRECT lprcMonitor, LPARAM dwData) {
+    (void)hdcMonitor;
+    (void)lprcMonitor;
+    win32_region_lookup *lookup = (win32_region_lookup*)dwData;
+
+    MONITORINFOEXA mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoA(hMonitor, (LPMONITORINFO)&mi))
+        return TRUE;
+
+    if (!lookup->have_first) {
+        lookup->have_first = true;
+        lookup->first_index = lookup->seen;
+        lookup->first_rect = mi.rcMonitor;
+    }
+
+    const RECT r = mi.rcMonitor;
+    if (lookup->point.x >= r.left && lookup->point.x < r.right &&
+        lookup->point.y >= r.top && lookup->point.y < r.bottom) {
+        lookup->found = true;
+        lookup->index = lookup->seen;
+        lookup->rect = r;
+        return FALSE;
+    }
+
+    ++lookup->seen;
+    return TRUE;
+}
+
+static bool win32_resolve_region_monitor(vec2i region_pos, vec2i region_size, int *out_index, RECT *out_rect) {
+    win32_region_lookup lookup;
+    memset(&lookup, 0, sizeof(lookup));
+    lookup.point.x = region_pos.x + region_size.x / 2;
+    lookup.point.y = region_pos.y + region_size.y / 2;
+
+    EnumDisplayMonitors(NULL, NULL, win32_region_lookup_cb, (LPARAM)&lookup);
+    if (!lookup.found) {
+        if (!lookup.have_first)
+            return false;
+        lookup.index = lookup.first_index;
+        lookup.rect = lookup.first_rect;
+    }
+
+    if (out_index)
+        *out_index = lookup.index;
+    if (out_rect)
+        *out_rect = lookup.rect;
+    return true;
+}
+#endif /* _WIN32 */
+
 static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, gsr_egl *egl, gsr_capture_deps *deps, gsr_capture_source *capture_source, bool prefer_ximage, int *error) {
     *error = GSR_ERROR_OK;
     gsr_capture *capture = NULL;
@@ -348,13 +545,31 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
     win_params.fps = settings->fps;
     win_params.record_cursor = settings->record_cursor;
     win_params.display_name = capture_source->name;
+    win_params.scaler_mode = (int)settings->scaler_mode;
+    win_params.cas_sharpness = settings->cas_sharpness;
 
-    if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_WINDOW) {
-        win_params.hwnd = (unsigned long long)capture_source->window_id;
+    if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_PORTAL) {
+        /* Windows 11: show the native GraphicsCapturePicker dialog and capture
+           whichever screen or window the user selects. */
+        win_params.use_picker = true;
+        win_params.owner_hwnd = 0;
+        capture = gsr_capture_win_create(&win_params);
+        if(!capture) {
+            *error = GSR_ERROR_GENERIC;
+            return NULL;
+        }
+        return capture;
+    } else if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_WINDOW) {
+        win_params.hwnd = capture_source->window_id > 0 ? (unsigned long long)capture_source->window_id : 0;
         if(win_params.hwnd == 0 && capture_source->name[0] != '\0') {
+            const char *name = capture_source->name;
+            while(*name == ' ' || *name == '\t')
+                ++name;
+
+            /* Accept decimal HWNDs as well as 0x-prefixed hexadecimal ones. */
             char *endp = NULL;
-            unsigned long long parsed = strtoull(capture_source->name, &endp, 0);
-            if(endp != capture_source->name && *endp == '\0')
+            unsigned long long parsed = strtoull(name, &endp, 0);
+            if(endp != name && *endp == '\0' && parsed != 0)
                 win_params.hwnd = parsed;
             else
                 win_params.hwnd = (unsigned long long)(uintptr_t)FindWindowA(NULL, capture_source->name);
@@ -385,22 +600,27 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
         return capture;
     } else if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_MONITOR || capture_source->type == GSR_CAPTURE_SOURCE_TYPE_REGION) {
         int mon_idx = 0;
-        if(capture_source->name[0] != '\0' && strcmp(capture_source->name, "screen") != 0) {
-            if(strncmp(capture_source->name, "\\\\.\\DISPLAY", 11) == 0) {
-                int disp_num = atoi(capture_source->name + 11);
-                mon_idx = disp_num > 0 ? disp_num - 1 : 0;
-            } else {
-                char *endp = NULL;
-                long idx = strtol(capture_source->name, &endp, 10);
-                if(endp != capture_source->name && *endp == '\0' && idx >= 0)
-                    mon_idx = (int)idx;
-            }
-        }
-        win_params.monitor_index = mon_idx;
+        RECT monitor_rect;
+        memset(&monitor_rect, 0, sizeof(monitor_rect));
+        bool monitor_resolved = false;
+
         if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_REGION) {
             win_params.region_pos = capture_source->region_pos;
             win_params.region_size = capture_source->region_size;
+
+            /* The region is given in virtual-desktop coordinates. Find the
+               monitor that contains the region center and make the region
+               relative to that monitor's top-left corner. */
+            monitor_resolved = win32_resolve_region_monitor(capture_source->region_pos, capture_source->region_size, &mon_idx, &monitor_rect);
+            if(monitor_resolved && capture_source->region_size.x > 0 && capture_source->region_size.y > 0) {
+                win_params.region_pos.x -= monitor_rect.left;
+                win_params.region_pos.y -= monitor_rect.top;
+            }
+        } else if(capture_source->name[0] != '\0') {
+            monitor_resolved = win32_resolve_monitor_name(capture_source->name, &mon_idx, &monitor_rect);
         }
+
+        win_params.monitor_index = mon_idx;
         capture = gsr_capture_win_create(&win_params);
         if(!capture) {
             *error = GSR_ERROR_GENERIC;

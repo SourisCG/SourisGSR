@@ -28,6 +28,15 @@ void gsr_recorder_destroy(void *self, bool exiting) { (void)self; (void)exiting;
 int gsr_recorder_run(void *self) { (void)self; return 0; }
 void gsr_recorder_stop(void *self) { (void)self; }
 float gsr_recorder_get_audio_level(const void *self) { (void)self; return 0.0f; }
+void gsr_recorder_get_bus_levels(const void *self, float *ml, float *mr, float *sl, float *sr, float *al, float *ar) {
+    (void)self;
+    if(ml) *ml = 0.0f;
+    if(mr) *mr = 0.0f;
+    if(sl) *sl = 0.0f;
+    if(sr) *sr = 0.0f;
+    if(al) *al = 0.0f;
+    if(ar) *ar = 0.0f;
+}
 void gsr_recorder_set_volumes(void *self, int mic, int sys, int app) { (void)self; (void)mic; (void)sys; (void)app; }
 void gsr_recorder_set_paused(void *self, bool paused) { (void)self; (void)paused; }
 void gsr_recorder_save_replay(void *self, int seconds, int restart) { (void)self; (void)seconds; (void)restart; }

@@ -17,17 +17,36 @@
 
 #include <string.h>
 
+#ifdef _WIN32
+static souris_win_encoder win_encoder_from_vendor(gsr_gpu_vendor vendor) {
+    switch(vendor) {
+        case GSR_GPU_VENDOR_NVIDIA: return SOURIS_WIN_ENCODER_NVENC;
+        case GSR_GPU_VENDOR_AMD:    return SOURIS_WIN_ENCODER_AMF;
+        case GSR_GPU_VENDOR_INTEL:  return SOURIS_WIN_ENCODER_QSV;
+        default:                    return SOURIS_WIN_ENCODER_AUTO;
+    }
+}
+#endif
+
 gsr_video_encoder* create_video_encoder(gsr_egl *egl, const gsr_recorder_settings *settings) {
     const gsr_color_depth color_depth = video_codec_to_bit_depth(settings->video_codec);
     gsr_video_encoder *video_encoder = NULL;
 
     if(settings->video_encoder == GSR_VIDEO_ENCODER_HW_CPU) {
+#ifdef _WIN32
+        /* The software encoder uses glGetTexImage, which is unavailable without
+           an OpenGL/EGL context. Use the D3D11 encoder in CPU/software mode. */
+        (void)egl;
+        video_encoder = gsr_video_encoder_create_win("h264_software", color_depth, settings->pixel_format == GSR_PIXEL_FORMAT_YUV444);
+        return video_encoder;
+#else
         gsr_video_encoder_software_params params;
         params.egl = egl;
         params.color_depth = color_depth;
         params.yuv444 = settings->pixel_format == GSR_PIXEL_FORMAT_YUV444;
         video_encoder = gsr_video_encoder_software_create(&params);
         return video_encoder;
+#endif
     }
 
 #ifdef _WIN32
@@ -83,8 +102,10 @@ bool get_supported_video_codecs(gsr_egl *egl, gsr_video_codec video_codec, bool 
 
 #ifdef _WIN32
     (void)egl;
-    (void)video_codec;
     (void)cleanup;
+    if(video_codec_is_vulkan(video_codec))
+        return gsr_get_supported_video_codecs_vulkan_win(video_codecs);
+
     souris_win_encoder selected_encoder = SOURIS_WIN_ENCODER_AUTO;
     return gsr_get_supported_video_codecs_win(video_codecs, &selected_encoder);
 #else
@@ -107,6 +128,50 @@ bool get_supported_video_codecs(gsr_egl *egl, gsr_video_codec video_codec, bool 
 }
 
 static const AVCodec* get_ffmpeg_video_codec(gsr_video_codec video_codec, gsr_gpu_vendor vendor) {
+#ifdef _WIN32
+    /* Windows uses NVENC/AMF/QSV/MediaFoundation rather than VAAPI. */
+    const souris_win_encoder encoder = win_encoder_from_vendor(vendor);
+    const char *codec_name = NULL;
+    switch(video_codec) {
+        case GSR_VIDEO_CODEC_H264:
+            codec_name = "h264";
+            break;
+        case GSR_VIDEO_CODEC_HEVC:
+        case GSR_VIDEO_CODEC_HEVC_HDR:
+        case GSR_VIDEO_CODEC_HEVC_10BIT:
+            codec_name = "hevc";
+            break;
+        case GSR_VIDEO_CODEC_AV1:
+        case GSR_VIDEO_CODEC_AV1_HDR:
+        case GSR_VIDEO_CODEC_AV1_10BIT:
+            codec_name = "av1";
+            break;
+        case GSR_VIDEO_CODEC_VP8:
+            return avcodec_find_encoder_by_name(souris_win_ffmpeg_encoder_name(encoder, "vp8"));
+        case GSR_VIDEO_CODEC_VP9: {
+            const AVCodec *vp9_codec = avcodec_find_encoder_by_name(souris_win_ffmpeg_encoder_name(encoder, "vp9"));
+            /* If Intel QSV has no VP9 encoder in this FFmpeg build, fall back
+               to libvpx-vp9 so .webm output still works. */
+            if(!vp9_codec && encoder == SOURIS_WIN_ENCODER_QSV)
+                vp9_codec = avcodec_find_encoder_by_name("libvpx-vp9");
+            return vp9_codec;
+        }
+        case GSR_VIDEO_CODEC_H264_VULKAN:
+            return avcodec_find_encoder_by_name("h264_vulkan");
+        case GSR_VIDEO_CODEC_HEVC_VULKAN:
+        case GSR_VIDEO_CODEC_HEVC_HDR_VULKAN:
+        case GSR_VIDEO_CODEC_HEVC_10BIT_VULKAN:
+            return avcodec_find_encoder_by_name("hevc_vulkan");
+        case GSR_VIDEO_CODEC_AV1_VULKAN:
+        case GSR_VIDEO_CODEC_AV1_HDR_VULKAN:
+        case GSR_VIDEO_CODEC_AV1_10BIT_VULKAN:
+            return avcodec_find_encoder_by_name("av1_vulkan");
+    }
+
+    if(!codec_name)
+        return NULL;
+    return avcodec_find_encoder_by_name(souris_win_ffmpeg_encoder_name(encoder, codec_name));
+#else
     switch(video_codec) {
         case GSR_VIDEO_CODEC_H264:
             return avcodec_find_encoder_by_name(vendor == GSR_GPU_VENDOR_NVIDIA ? "h264_nvenc" : "h264_vaapi");
@@ -134,6 +199,7 @@ static const AVCodec* get_ffmpeg_video_codec(gsr_video_codec video_codec, gsr_gp
             return avcodec_find_encoder_by_name("av1_vulkan");
     }
     return NULL;
+#endif
 }
 
 void set_supported_video_codecs_ffmpeg(gsr_supported_video_codecs *supported_video_codecs, gsr_supported_video_codecs *supported_video_codecs_vulkan, gsr_gpu_vendor vendor) {

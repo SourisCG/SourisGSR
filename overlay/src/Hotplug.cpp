@@ -1,5 +1,29 @@
 #include "../include/Hotplug.hpp"
 
+#ifdef _WIN32
+
+#include <string.h>
+
+namespace gsr {
+    Hotplug::~Hotplug() = default;
+
+    bool Hotplug::start() {
+        return false;
+    }
+
+    int Hotplug::steal_fd() {
+        return -1;
+    }
+
+    void Hotplug::process_event_data(int, const HotplugEventCallback &) {
+    }
+
+    void Hotplug::parse_netlink_data(const char *, const HotplugEventCallback &) {
+    }
+}
+
+#else
+
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -83,3 +107,6 @@ namespace gsr {
         }
     }
 }
+
+#endif
+

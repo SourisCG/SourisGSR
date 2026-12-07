@@ -11,7 +11,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#ifdef _WIN32
+#include "Win32Compat.hpp"
+#else
 #include <sys/types.h>
+#endif
 
 namespace gsr {
     static const float thumbnail_height_to_width_ratio = 9.0f / 16.0f;

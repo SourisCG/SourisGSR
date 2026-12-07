@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <time.h>
+#ifdef _WIN32
+#include "../../include/Win32Compat.hpp"
+#endif
 
 namespace gsr {
     static const int num_columns = 4;

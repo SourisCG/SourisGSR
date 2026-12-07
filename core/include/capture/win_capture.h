@@ -23,9 +23,14 @@ typedef struct {
     int monitor_index;
     int fps;
     bool record_cursor;
+    bool use_picker;             /* show the native Windows 11 Screen/Window picker */
+    unsigned long long owner_hwnd; /* owner for the picker; 0 = helper window */
     const char *display_name;
     vec2i region_pos;
     vec2i region_size;
+    /* SourisGSR scaler settings (mirrors gsr_recorder_settings) */
+    int scaler_mode;      /* souris_scaler_mode_t */
+    float cas_sharpness;  /* 0.0 .. 1.0 */
 } souris_win_capture_params;
 
 /* Returns 0 if the backend is available on this OS, negative if not. */

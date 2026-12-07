@@ -5,6 +5,11 @@
 #include <optional>
 #include <string.h>
 
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#include <dwmapi.h>
+#endif
+
 namespace gsr {
     bool GsrVersion::operator>(const GsrVersion &other) const {
         return major > other.major || (major == other.major && minor > other.minor) || (major == other.major && minor == other.minor && patch > other.patch);
@@ -213,6 +218,8 @@ namespace gsr {
 
         GsrInfoSection section = GsrInfoSection::UNKNOWN;
         string_split_char(stdout_str, '\n', [&](std::string_view line) {
+            while(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
             if(starts_with(line, "section=")) {
                 const std::string_view section_name = line.substr(8);
                 if(section_name == "system_info")
@@ -289,6 +296,8 @@ namespace gsr {
         }
 
         string_split_char(stdout_str, '\n', [&](std::string_view line) {
+            while(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
             std::optional<AudioDevice> audio_device = parse_audio_device_line(line);
             if(audio_device)
                 audio_devices.push_back(std::move(audio_device.value()));
@@ -309,6 +318,8 @@ namespace gsr {
         }
 
         string_split_char(stdout_str, '\n', [&](std::string_view line) {
+            while(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
             application_audio.emplace_back(line);
             return true;
         });
@@ -424,6 +435,8 @@ namespace gsr {
             capture_options.focused = true;
         } else if(line == "portal") {
             capture_options.portal = true;
+        } else if(line == "screen") {
+            capture_options.screen = true;
         } else if(!line.empty() && line[0] == '/') {
             parse_camera_line(line, capture_options.cameras);
         } else {
@@ -445,6 +458,66 @@ namespace gsr {
         return "unknown";
     }
 
+#ifdef _WIN32
+    struct EnumWindowsData {
+        SupportedCaptureOptions *capture_options = nullptr;
+        DWORD own_pid = 0;
+    };
+
+    static BOOL CALLBACK enum_window_callback(HWND hwnd, LPARAM lparam) {
+        EnumWindowsData *data = (EnumWindowsData*)lparam;
+        if(!IsWindowVisible(hwnd))
+            return TRUE;
+
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if(pid == data->own_pid)
+            return TRUE;
+
+        if(GetWindow(hwnd, GW_OWNER) != NULL)
+            return TRUE;
+
+        const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if(ex_style & WS_EX_TOOLWINDOW)
+            return TRUE;
+
+        BOOL cloaked = FALSE;
+        if(SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
+            return TRUE;
+
+        wchar_t title[512]{};
+        const int title_length = GetWindowTextW(hwnd, title, (int)(sizeof(title) / sizeof(title[0])));
+        if(title_length <= 0)
+            return TRUE;
+
+        RECT rect{};
+        if(!GetWindowRect(hwnd, &rect))
+            return TRUE;
+        const int width = rect.right - rect.left;
+        const int height = rect.bottom - rect.top;
+        if(width <= 0 || height <= 0)
+            return TRUE;
+
+        const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, title, title_length, nullptr, 0, nullptr, nullptr);
+        if(utf8_size <= 0)
+            return TRUE;
+        std::string utf8_title((size_t)utf8_size, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, title, title_length, utf8_title.data(), utf8_size, nullptr, nullptr);
+
+        char name[768];
+        snprintf(name, sizeof(name), "window:%llu|%s", (unsigned long long)(uintptr_t)hwnd, utf8_title.c_str());
+        data->capture_options->monitors.push_back(GsrMonitor{name, mgl::vec2i{width, height}});
+        return TRUE;
+    }
+
+    static void add_windows_capture_targets(SupportedCaptureOptions &capture_options) {
+        EnumWindowsData data;
+        data.capture_options = &capture_options;
+        data.own_pid = GetCurrentProcessId();
+        EnumWindows(enum_window_callback, (LPARAM)&data);
+    }
+#endif
+
     SupportedCaptureOptions get_supported_capture_options(const GsrInfo &gsr_info) {
         SupportedCaptureOptions capture_options;
 
@@ -456,9 +529,18 @@ namespace gsr {
         }
 
         string_split_char(stdout_str, '\n', [&](std::string_view line) {
+            while(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
             parse_capture_options_line(capture_options, line);
             return true;
         });
+
+#ifdef _WIN32
+        // Windows has no portal. Individual windows are offered directly so
+        // the user can pick a game from the normal capture target list.
+        if(capture_options.window || capture_options.monitors.empty())
+            add_windows_capture_targets(capture_options);
+#endif
 
         return capture_options;
     }
@@ -474,6 +556,8 @@ namespace gsr {
         }
 
         string_split_char(stdout_str, '\n', [&](std::string_view line) {
+            while(!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
             parse_camera_line(line, cameras);
             return true;
         });

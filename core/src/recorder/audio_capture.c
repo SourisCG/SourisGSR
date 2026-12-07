@@ -98,6 +98,88 @@ static float souris_frame_peak(const AVFrame *frame, const AVCodecContext *cc) {
     return peak;
 }
 
+/* Reads the absolute normalized value of one sample from a packed or planar
+   plane. |packed_fmt| must be a packed format (see av_get_packed_sample_fmt). */
+static inline float souris_sample_abs_at(const uint8_t *plane, size_t idx, enum AVSampleFormat packed_fmt) {
+    switch(packed_fmt) {
+        case AV_SAMPLE_FMT_U8:
+            return fabsf(((float)plane[idx] - 128.0f) / 128.0f);
+        case AV_SAMPLE_FMT_S16:
+            return fabsf((float)((const int16_t*)plane)[idx] / 32768.0f);
+        case AV_SAMPLE_FMT_S32:
+            return (float)fabs((double)((const int32_t*)plane)[idx] / 2147483648.0);
+        case AV_SAMPLE_FMT_S64:
+            return (float)fabs((double)((const int64_t*)plane)[idx] / 9223372036854775808.0);
+        case AV_SAMPLE_FMT_FLT:
+            return fabsf(((const float*)plane)[idx]);
+        case AV_SAMPLE_FMT_DBL:
+            return (float)fabs(((const double*)plane)[idx]);
+        default:
+            return 0.0f;
+    }
+}
+
+/* SourisGSR: independent stereo L/R peaks (0-1) from a converted frame. */
+static void souris_frame_peak_lr(const AVFrame *frame, const AVCodecContext *cc, float *out_l, float *out_r) {
+    float peak_l = 0.0f;
+    float peak_r = 0.0f;
+    *out_l = 0.0f;
+    *out_r = 0.0f;
+    if(!frame || !cc)
+        return;
+
+    const int nb_samples = frame->nb_samples;
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    const int nb_channels = cc->ch_layout.nb_channels;
+#else
+    const int nb_channels = cc->channels;
+#endif
+    if(nb_samples <= 0 || nb_channels <= 0)
+        return;
+
+    const int ch_r = nb_channels > 1 ? 1 : 0;
+    const enum AVSampleFormat packed = av_get_packed_sample_fmt(cc->sample_fmt);
+
+    if(av_sample_fmt_is_planar(cc->sample_fmt)) {
+        const uint8_t *plane_l = frame->data[0];
+        const uint8_t *plane_r = frame->data[ch_r];
+        for(int n = 0; n < nb_samples; ++n) {
+            if(plane_l) {
+                float v = souris_sample_abs_at(plane_l, (size_t)n, packed);
+                if(v > peak_l) peak_l = v;
+            }
+            if(plane_r) {
+                float v = souris_sample_abs_at(plane_r, (size_t)n, packed);
+                if(v > peak_r) peak_r = v;
+            }
+        }
+    } else {
+        const uint8_t *plane = frame->data[0];
+        if(plane) {
+            for(int n = 0; n < nb_samples; ++n) {
+                const size_t base = (size_t)n * (size_t)nb_channels;
+                float vl = souris_sample_abs_at(plane, base, packed);
+                float vr = souris_sample_abs_at(plane, base + (size_t)ch_r, packed);
+                if(vl > peak_l) peak_l = vl;
+                if(vr > peak_r) peak_r = vr;
+            }
+        }
+    }
+
+    *out_l = peak_l > 1.0f ? 1.0f : peak_l;
+    *out_r = peak_r > 1.0f ? 1.0f : peak_r;
+}
+
+/* SourisGSR: update a per-bus atomic peak with a gentle decay, mirroring the
+   existing overall level meter so UIs don't flicker at zero. */
+static void souris_atomic_peak_update(_Atomic float *dst, float peak) {
+    const float cur = atomic_load(dst);
+    if(peak > cur)
+        atomic_store(dst, peak);
+    else
+        atomic_store(dst, cur * 0.95f + peak * 0.05f);
+}
+
 /* SourisGSR: apply recording-only gain to the converted AVFrame.
    Supports U8/S16/S32/S64/FLT/DBL (interleaved) and S16P/S32P/FLTP/DBLP
    (planar). 1.0 = no-op. Unknown formats log once and skip. */
@@ -361,6 +443,23 @@ static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audi
                 atomic_store(&self->level, cur * 0.95f + peak * 0.05f);
         }
 
+        /* SourisGSR per-bus stereo L/R peaks (post-gain). */
+        {
+            float peak_l = 0.0f;
+            float peak_r = 0.0f;
+            souris_frame_peak_lr(device->frame, track->codec_context, &peak_l, &peak_r);
+            if(device->audio_input.type == GSR_AUDIO_INPUT_TYPE_APPLICATION) {
+                souris_atomic_peak_update(&self->app_level_l, peak_l);
+                souris_atomic_peak_update(&self->app_level_r, peak_r);
+            } else if(souris_device_name_is_mic(device->audio_input.name)) {
+                souris_atomic_peak_update(&self->mic_level_l, peak_l);
+                souris_atomic_peak_update(&self->mic_level_r, peak_r);
+            } else {
+                souris_atomic_peak_update(&self->system_level_l, peak_l);
+                souris_atomic_peak_update(&self->system_level_r, peak_r);
+            }
+        }
+
         platform_mutex_lock(&self->filter_mutex);
         audio_device_send_frame(self, track, device);
         platform_mutex_unlock(&self->filter_mutex);
@@ -513,6 +612,14 @@ int gsr_audio_capture_init(gsr_audio_capture *self, gsr_encoder *encoder, gsr_re
     self->clock = clock;
     self->running = running;
 
+    atomic_init(&self->level, 0.0f);
+    atomic_init(&self->mic_level_l, 0.0f);
+    atomic_init(&self->mic_level_r, 0.0f);
+    atomic_init(&self->system_level_l, 0.0f);
+    atomic_init(&self->system_level_r, 0.0f);
+    atomic_init(&self->app_level_l, 0.0f);
+    atomic_init(&self->app_level_r, 0.0f);
+
     platform_mutex_init(&self->filter_mutex);
     self->filter_mutex_initialized = true;
 
@@ -560,6 +667,30 @@ float gsr_audio_capture_get_level(const gsr_audio_capture *self) {
     if(v < 0.0f) v = 0.0f;
     if(v > 1.0f) v = 1.0f;
     return v;
+}
+
+void gsr_audio_capture_get_bus_levels(const gsr_audio_capture *self, float *mic_l, float *mic_r, float *system_l, float *system_r, float *app_l, float *app_r) {
+    float ml = 0.0f, mr = 0.0f, sl = 0.0f, sr = 0.0f, al = 0.0f, ar = 0.0f;
+    if(self) {
+        ml = atomic_load(&self->mic_level_l);
+        mr = atomic_load(&self->mic_level_r);
+        sl = atomic_load(&self->system_level_l);
+        sr = atomic_load(&self->system_level_r);
+        al = atomic_load(&self->app_level_l);
+        ar = atomic_load(&self->app_level_r);
+    }
+    if(ml < 0.0f) ml = 0.0f; else if(ml > 1.0f) ml = 1.0f;
+    if(mr < 0.0f) mr = 0.0f; else if(mr > 1.0f) mr = 1.0f;
+    if(sl < 0.0f) sl = 0.0f; else if(sl > 1.0f) sl = 1.0f;
+    if(sr < 0.0f) sr = 0.0f; else if(sr > 1.0f) sr = 1.0f;
+    if(al < 0.0f) al = 0.0f; else if(al > 1.0f) al = 1.0f;
+    if(ar < 0.0f) ar = 0.0f; else if(ar > 1.0f) ar = 1.0f;
+    if(mic_l) *mic_l = ml;
+    if(mic_r) *mic_r = mr;
+    if(system_l) *system_l = sl;
+    if(system_r) *system_r = sr;
+    if(app_l) *app_l = al;
+    if(app_r) *app_r = ar;
 }
 
 int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, bool uses_amix) {
@@ -703,7 +834,74 @@ int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_a
 }
 
 #ifdef GSR_APP_AUDIO
-int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled) {
+#ifdef _WIN32
+/* Windows has no PipeWire combined sink: each app/device input is captured
+   directly with WASAPI (process loopback for app:, loopback/capture for
+   device ids) and its frames are encoded by the normal per-device thread. */
+static int souris_audio_track_init_application_input_win32(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled, bool mic_noise_suppression) {
+    const int alloc_result = audio_track_alloc_devices(self, merged_audio_inputs->num_items);
+    if(alloc_result != GSR_ERROR_OK)
+        return alloc_result;
+
+    for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+        const gsr_audio_input *audio_input = &merged_audio_inputs->items[i];
+        gsr_audio_device_capture *device = &self->audio_devices[i];
+        device->audio_input = *audio_input;
+        device->src_filter_ctx = NULL;
+
+        const bool is_app = audio_input->type == GSR_AUDIO_INPUT_TYPE_APPLICATION;
+        const bool is_mic = souris_device_name_is_mic(audio_input->name);
+        atomic_store(&device->volume_gain, souris_resolve_gain(audio_input->has_custom_volume, audio_input->volume,
+                                                  is_app, is_mic,
+                                                  mic_volume_percent, system_volume_percent, app_volume_percent));
+
+        souris_limiter_init(&device->limiter, audio_codec_context->sample_rate);
+        souris_denoise_init(&device->denoise, audio_codec_context->sample_rate);
+        device->limiter_enabled = audio_limiter_enabled;
+        device->denoise_enabled = mic_noise_suppression && is_mic;
+
+        /* Re-add the app:/app-inverse: prefix stripped by the -a parser so
+           sound_device_get_by_name() can resolve it to a process loopback. */
+        char device_name[GSR_AUDIO_INPUT_NAME_MAX_SIZE + 16];
+        if(is_app) {
+            if(audio_input->inverted)
+                snprintf(device_name, sizeof(device_name), "app-inverse:%s", audio_input->name);
+            else
+                snprintf(device_name, sizeof(device_name), "app:%s", audio_input->name);
+        } else {
+            snprintf(device_name, sizeof(device_name), "%s", audio_input->name);
+        }
+
+        if(device_name[0] == '\0') {
+            device->sound_device.handle = NULL;
+            device->sound_device.frames = 0;
+        } else {
+            char description[sizeof(device_name) + 8];
+            snprintf(description, sizeof(description), "gsr-%s", device_name);
+            if(sound_device_get_by_name(&device->sound_device, device_name, device_name, description, num_channels, audio_codec_context->frame_size, audio_codec_context_get_audio_format(audio_codec_context)) != 0) {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "failed to get \"%s\" audio device", device_name);
+                return GSR_ERROR_GENERIC;
+            }
+        }
+
+        device->frame = create_audio_frame(audio_codec_context);
+        if(!device->frame)
+            return GSR_ERROR_GENERIC;
+        device->frame->pts = -audio_codec_context->frame_size * num_audio_frames_shift;
+
+        ++self->num_audio_devices;
+    }
+
+    return GSR_ERROR_OK;
+}
+#endif
+
+int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, gsr_pipewire_audio *pipewire_audio, int mic_volume_percent, int system_volume_percent, int app_volume_percent, bool audio_limiter_enabled, bool mic_noise_suppression) {
+#ifdef _WIN32
+    (void)pipewire_audio;
+    return souris_audio_track_init_application_input_win32(self, merged_audio_inputs, audio_codec_context, num_channels, num_audio_frames_shift, mic_volume_percent, system_volume_percent, app_volume_percent, audio_limiter_enabled, mic_noise_suppression);
+#else
+    (void)mic_noise_suppression;
     const int alloc_result = audio_track_alloc_devices(self, 1);
     if(alloc_result != GSR_ERROR_OK)
         return alloc_result;
@@ -820,6 +1018,7 @@ int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merg
     free(audio_devices_sources);
     free(app_names);
     return result;
+#endif /* _WIN32 */
 }
 #endif
 

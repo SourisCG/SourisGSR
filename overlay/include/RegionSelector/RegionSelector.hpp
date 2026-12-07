@@ -3,6 +3,7 @@
 #include "../WindowUtils.hpp"
 #include <mglpp/system/vec.hpp>
 #include <mglpp/graphics/Color.hpp>
+#include <string>
 
 typedef struct wl_display wl_display;
 
@@ -37,5 +38,10 @@ namespace gsr {
         virtual Region get_region_selection(struct wl_display *wayland_dpy) const = 0;
 
         virtual SelectionType get_selection_type() const = 0;
+
+        /* Windows-only: native target string ("window:<hwnd>") of the window
+           picked with click-to-pick. Default empty so other backends are
+           unaffected. */
+        virtual std::string get_selected_window_target() const { return ""; }
     };
 }

@@ -89,7 +89,28 @@ void gsr_video_encoder_d3d11_submit_texture(void *d3d_device, void *d3d_context,
 static bool encoder_is_software_fallback(const char *ffmpeg_name) {
     if (!ffmpeg_name)
         return true;
-    return strcmp(ffmpeg_name, "libx264") == 0 || strcmp(ffmpeg_name, "libx265") == 0;
+    return strcmp(ffmpeg_name, "libx264") == 0 || strcmp(ffmpeg_name, "libx265") == 0 ||
+           strcmp(ffmpeg_name, "libvpx") == 0 || strcmp(ffmpeg_name, "libvpx-vp9") == 0 ||
+           strcmp(ffmpeg_name, "libsvtav1") == 0 || strcmp(ffmpeg_name, "vp8") == 0 ||
+           strcmp(ffmpeg_name, "vp9") == 0 || strcmp(ffmpeg_name, "h264_software") == 0 ||
+           strcmp(ffmpeg_name, "cpu") == 0;
+}
+
+static bool is_software_codec_name(const char *codec_name) {
+    if (!codec_name)
+        return false;
+    return strcmp(codec_name, "h264_software") == 0 || strcmp(codec_name, "cpu") == 0 ||
+           strcmp(codec_name, "libx264") == 0 || strcmp(codec_name, "libx265") == 0 ||
+           strcmp(codec_name, "libvpx") == 0 || strcmp(codec_name, "libvpx-vp9") == 0 ||
+           strcmp(codec_name, "libsvtav1") == 0 || strcmp(codec_name, "vp8") == 0 ||
+           strcmp(codec_name, "vp9") == 0;
+}
+
+static bool is_vpx_codec_name(const char *codec_name) {
+    if (!codec_name)
+        return false;
+    return strcmp(codec_name, "vp8") == 0 || strcmp(codec_name, "libvpx") == 0 ||
+           strcmp(codec_name, "vp9") == 0 || strcmp(codec_name, "libvpx-vp9") == 0;
 }
 
 static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecContext *video_codec_context, AVFrame *frame) {
@@ -100,8 +121,20 @@ static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecCon
     frame->width = video_codec_context->width;
     frame->height = video_codec_context->height;
 
-    const char *ffmpeg_enc = souris_win_ffmpeg_encoder_name(self->params.encoder_backend,
-                                                            self->params.codec_name ? self->params.codec_name : "h264");
+    const char *requested_codec = self->params.codec_name ? self->params.codec_name : "h264";
+    const bool is_vpx = is_vpx_codec_name(requested_codec);
+    const bool force_software = is_software_codec_name(requested_codec);
+    const char *mapped_encoder = souris_win_ffmpeg_encoder_name(self->params.encoder_backend, requested_codec);
+    /* Prefer the codec that was actually selected for this AVCodecContext.
+       This keeps the D3D11/software decision in sync with the recorder (for
+       example vp9 -> vp9_qsv on Intel, vp9 -> libvpx-vp9 everywhere else). */
+    const char *actual_encoder = (video_codec_context->codec && video_codec_context->codec->name)
+        ? video_codec_context->codec->name : NULL;
+    const char *ffmpeg_enc = actual_encoder ? actual_encoder : mapped_encoder;
+    /* "cpu" is a pseudo-codec used by the software fallback path; it is not
+       understood by the FFmpeg name mapper. */
+    if (force_software && strcmp(requested_codec, "cpu") == 0)
+        ffmpeg_enc = "libx264";
     const bool is_sw = encoder_is_software_fallback(ffmpeg_enc);
     self->use_hw_frames = false;
 
@@ -115,7 +148,10 @@ static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecCon
                 frames_ctx->sw_format = (self->params.color_depth == GSR_COLOR_DEPTH_10_BITS) ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
                 frames_ctx->width = video_codec_context->width;
                 frames_ctx->height = video_codec_context->height;
-                frames_ctx->initial_pool_size = 4;
+                frames_ctx->initial_pool_size = 0;
+
+                AVD3D11VAFramesContext *frames_hwctx = (AVD3D11VAFramesContext*)frames_ctx->hwctx;
+                frames_hwctx->BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
                 if (av_hwframe_ctx_init(self->hw_frames_ctx) >= 0) {
                     video_codec_context->pix_fmt = AV_PIX_FMT_D3D11;
@@ -133,9 +169,17 @@ static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecCon
         gsr_log(GSR_LOG_LEVEL_WARNING, "d3d11_encoder: AV_HWDEVICE_TYPE_D3D11VA unavailable for %s, falling back to NV12 CPU frame", ffmpeg_enc);
     }
 
-    /* Software or CPU-backed fallback (NV12 / YUV420P) */
-    if (video_codec_context->pix_fmt == AV_PIX_FMT_NONE || video_codec_context->pix_fmt == AV_PIX_FMT_D3D11)
-        video_codec_context->pix_fmt = AV_PIX_FMT_NV12;
+    /* Software or CPU-backed fallback (YUV420P / NV12 / YUV444P). A HW pixel
+       format left over from encoder selection must be replaced with a
+       CPU-readable one. libvpx only accepts planar YUV420P, not NV12. */
+    if (is_vpx) {
+        video_codec_context->pix_fmt = AV_PIX_FMT_YUV420P;
+    } else if (video_codec_context->pix_fmt == AV_PIX_FMT_NONE ||
+        video_codec_context->pix_fmt == AV_PIX_FMT_D3D11 ||
+        video_codec_context->pix_fmt == AV_PIX_FMT_CUDA ||
+        video_codec_context->pix_fmt == AV_PIX_FMT_VAAPI) {
+        video_codec_context->pix_fmt = self->params.yuv444 ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_NV12;
+    }
     frame->format = video_codec_context->pix_fmt;
     if (av_frame_get_buffer(frame, 4) < 0) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "d3d11_encoder: av_frame_get_buffer failed");
@@ -233,6 +277,32 @@ static void convert_bgra8_to_yuv(const uint8_t *src, int src_pitch,
     }
 }
 
+static void convert_bgra8_to_yuv444(const uint8_t *src, int src_pitch,
+                                   uint8_t *dst_y, int dst_y_pitch,
+                                   uint8_t *dst_u, int dst_u_pitch,
+                                   uint8_t *dst_v, int dst_v_pitch,
+                                   int w, int h, bool swap_rb) {
+    const int r_idx = swap_rb ? 0 : 2;
+    const int g_idx = 1;
+    const int b_idx = swap_rb ? 2 : 0;
+
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *srow = src + (size_t)y * src_pitch;
+        uint8_t *yrow = dst_y + (size_t)y * dst_y_pitch;
+        uint8_t *urow = dst_u + (size_t)y * dst_u_pitch;
+        uint8_t *vrow = dst_v + (size_t)y * dst_v_pitch;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t *px = srow + (size_t)x * 4;
+            const int r = px[r_idx];
+            const int g = px[g_idx];
+            const int b = px[b_idx];
+            yrow[x] = clamp_u8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+            urow[x] = clamp_u8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+            vrow[x] = clamp_u8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        }
+    }
+}
+
 static bool copy_texture_to_sw_nv12(gsr_video_encoder_d3d11 *self, ID3D11Device *src_dev, ID3D11DeviceContext *src_ctx,
                                     ID3D11Texture2D *src_tex, AVFrame *frame) {
     D3D11_TEXTURE2D_DESC desc;
@@ -278,7 +348,25 @@ static bool copy_texture_to_sw_nv12(gsr_video_encoder_d3d11 *self, ID3D11Device 
                     v_row[x] = uv_row[x * 2 + 1];
                 }
             }
+        } else if (frame->format == AV_PIX_FMT_YUV444P) {
+            for (int y = 0; y < h; ++y)
+                memcpy(frame->data[0] + (size_t)y * frame->linesize[0], src_y + (size_t)y * mapped.RowPitch, (size_t)w);
+            for (int y = 0; y < h; ++y) {
+                const uint8_t *uv_row = src_uv + (size_t)(y / 2) * mapped.RowPitch;
+                uint8_t *u_row = frame->data[1] + (size_t)y * frame->linesize[1];
+                uint8_t *v_row = frame->data[2] + (size_t)y * frame->linesize[2];
+                for (int x = 0; x < w; ++x) {
+                    u_row[x] = uv_row[(x / 2) * 2];
+                    v_row[x] = uv_row[(x / 2) * 2 + 1];
+                }
+            }
         }
+    } else if (frame->format == AV_PIX_FMT_YUV444P) {
+        convert_bgra8_to_yuv444((const uint8_t*)mapped.pData, (int)mapped.RowPitch,
+                                frame->data[0], frame->linesize[0],
+                                frame->data[1], frame->linesize[1],
+                                frame->data[2], frame->linesize[2],
+                                w, h, is_rgba_src);
     } else {
         const bool is_nv12_dst = (frame->format == AV_PIX_FMT_NV12);
         convert_bgra8_to_yuv((const uint8_t*)mapped.pData, (int)mapped.RowPitch,
@@ -290,6 +378,136 @@ static bool copy_texture_to_sw_nv12(gsr_video_encoder_d3d11 *self, ID3D11Device 
 
     ID3D11DeviceContext_Unmap(src_ctx, (ID3D11Resource*)self->staging_tex, 0);
     return true;
+}
+
+static void nv12_to_rgba(const uint8_t *y_plane, int y_pitch,
+                         const uint8_t *uv_plane, int uv_pitch,
+                         int w, int h, uint8_t *out, int out_pitch) {
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *y_row = y_plane + (size_t)y * y_pitch;
+        const uint8_t *uv_row = uv_plane + (size_t)(y / 2) * uv_pitch;
+        uint8_t *out_row = out + (size_t)y * out_pitch;
+        for (int x = 0; x < w; ++x) {
+            const int c = (int)y_row[x] - 16;
+            const int d = (int)uv_row[(x / 2) * 2] - 128;
+            const int e = (int)uv_row[(x / 2) * 2 + 1] - 128;
+            const int cc = c < 0 ? 0 : c;
+            const int r = (298 * cc + 459 * e + 128) >> 8; /* BT.709 limited range */
+            const int g = (298 * cc - 55 * d - 136 * e + 128) >> 8;
+            const int b = (298 * cc + 541 * d + 128) >> 8;
+            out_row[x * 4 + 0] = clamp_u8(r);
+            out_row[x * 4 + 1] = clamp_u8(g);
+            out_row[x * 4 + 2] = clamp_u8(b);
+            out_row[x * 4 + 3] = 255;
+        }
+    }
+}
+
+/* Read the last texture submitted by win_capture back to CPU RGBA. Used by the
+   Windows screenshot path, where there is no OpenGL texture to read from.
+   The returned buffer is malloc'ed and must be free'd by the caller. */
+bool gsr_video_encoder_d3d11_readback_bgra(uint8_t **out_rgba, int *out_w, int *out_h) {
+    if (out_rgba)
+        *out_rgba = NULL;
+    if (out_w)
+        *out_w = 0;
+    if (out_h)
+        *out_h = 0;
+    if (!out_rgba || !out_w || !out_h)
+        return false;
+
+    InitOnceExecuteOnce(&g_d3d11_handoff_once, init_handoff_lock_cb, NULL, NULL);
+    EnterCriticalSection(&g_d3d11_handoff_lock);
+    ID3D11Device *device = g_submitted_device;
+    ID3D11DeviceContext *context = g_submitted_context;
+    ID3D11Texture2D *texture = g_submitted_texture;
+    if (device) ID3D11Device_AddRef(device);
+    if (context) ID3D11DeviceContext_AddRef(context);
+    if (texture) ID3D11Texture2D_AddRef(texture);
+    LeaveCriticalSection(&g_d3d11_handoff_lock);
+
+    if (!device || !context || !texture) {
+        if (texture) ID3D11Texture2D_Release(texture);
+        if (context) ID3D11DeviceContext_Release(context);
+        if (device) ID3D11Device_Release(device);
+        return false;
+    }
+
+    bool success = false;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_TEXTURE2D_DESC staging_desc;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    ID3D11Texture2D *staging = NULL;
+    ID3D11Texture2D_GetDesc(texture, &desc);
+    const int w = (int)desc.Width;
+    const int h = (int)desc.Height;
+    const bool is_nv12 = desc.Format == DXGI_FORMAT_NV12;
+    const bool is_bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    const bool is_rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+
+    if (w <= 0 || h <= 0 || (!is_nv12 && !is_bgra && !is_rgba))
+        goto done;
+
+    memset(&staging_desc, 0, sizeof(staging_desc));
+    staging_desc.Width = (UINT)w;
+    staging_desc.Height = (UINT)h;
+    staging_desc.MipLevels = 1;
+    staging_desc.ArraySize = 1;
+    staging_desc.Format = desc.Format;
+    staging_desc.SampleDesc.Count = 1;
+    staging_desc.SampleDesc.Quality = 0;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+
+    if (FAILED(ID3D11Device_CreateTexture2D(device, &staging_desc, NULL, &staging)))
+        goto done;
+
+    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource*)staging, (ID3D11Resource*)texture);
+
+    memset(&mapped, 0, sizeof(mapped));
+    if (SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource*)staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        uint8_t *rgba = (uint8_t*)malloc((size_t)w * (size_t)h * 4);
+        if (rgba) {
+            const int out_pitch = w * 4;
+            if (is_nv12) {
+                const uint8_t *y_plane = (const uint8_t*)mapped.pData;
+                const uint8_t *uv_plane = y_plane + (size_t)mapped.RowPitch * desc.Height;
+                nv12_to_rgba(y_plane, (int)mapped.RowPitch, uv_plane, (int)mapped.RowPitch, w, h, rgba, out_pitch);
+            } else {
+                for (int y = 0; y < h; ++y) {
+                    const uint8_t *src_row = (const uint8_t*)mapped.pData + (size_t)y * mapped.RowPitch;
+                    uint8_t *dst_row = rgba + (size_t)y * out_pitch;
+                    memcpy(dst_row, src_row, (size_t)w * 4);
+                    if (is_bgra) {
+                        for (int x = 0; x < w; ++x) {
+                            const uint8_t tmp = dst_row[x * 4 + 0];
+                            dst_row[x * 4 + 0] = dst_row[x * 4 + 2];
+                            dst_row[x * 4 + 2] = tmp;
+                        }
+                    }
+                    for (int x = 0; x < w; ++x)
+                        dst_row[x * 4 + 3] = 255;
+                }
+            }
+
+            *out_rgba = rgba;
+            *out_w = w;
+            *out_h = h;
+            success = true;
+        }
+        ID3D11DeviceContext_Unmap(context, (ID3D11Resource*)staging, 0);
+    }
+
+    if (staging)
+        ID3D11Texture2D_Release(staging);
+
+    done:
+    ID3D11Texture2D_Release(texture);
+    ID3D11DeviceContext_Release(context);
+    ID3D11Device_Release(device);
+    return success;
 }
 
 static void gsr_video_encoder_d3d11_copy_textures_to_frame(gsr_video_encoder *encoder, AVFrame *frame, gsr_color_conversion *color_conversion) {
@@ -463,6 +681,13 @@ void gsr_video_encoder_d3d11_submit_texture(void *d3d_device, void *d3d_context,
     (void)d3d_device;
     (void)d3d_context;
     (void)d3d_texture;
+}
+
+bool gsr_video_encoder_d3d11_readback_bgra(uint8_t **out_rgba, int *out_w, int *out_h) {
+    if (out_rgba) *out_rgba = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    return false;
 }
 
 gsr_video_encoder* gsr_video_encoder_d3d11_create(const gsr_video_encoder_d3d11_params *params) {

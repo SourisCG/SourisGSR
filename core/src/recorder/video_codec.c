@@ -50,6 +50,16 @@ int video_codec_get_qp(enum AVCodecID codec_id, gsr_video_quality video_quality,
     return video_quality_to_codec_quality_value(codec_id, video_quality) * qp_multiply;
 }
 
+/* libvpx/libvpx-vp9 (software WebM) don't understand NVENC/VAAPI/QSV options
+   such as "rc", "b_ref_mode" or "tune". QSV's VP9 encoder (vp9_qsv) does. */
+static bool codec_context_is_libvpx(const AVCodecContext *codec_context) {
+    if(!codec_context)
+        return false;
+    if(codec_context->codec_id != AV_CODEC_ID_VP8 && codec_context->codec_id != AV_CODEC_ID_VP9)
+        return false;
+    return !codec_context->codec || !codec_context->codec->name || strstr(codec_context->codec->name, "qsv") == NULL;
+}
+
 AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVCodec *codec, const gsr_egl *egl, const gsr_recorder_settings *settings, int width, int height) {
     const bool use_software_video_encoder = settings->video_encoder == GSR_VIDEO_ENCODER_HW_CPU;
     const bool hdr = video_codec_is_hdr(settings->video_codec);
@@ -59,6 +69,9 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
 
     assert(codec->type == AVMEDIA_TYPE_VIDEO);
     codec_context->codec_id = codec->id;
+#ifdef _WIN32
+    const bool is_libvpx = codec_context_is_libvpx(codec_context);
+#endif
     codec_context->width = width;
     codec_context->height = height;
     // Timebase: This is the fundamental unit of time (in seconds) in terms
@@ -144,10 +157,22 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
     if(uses_vaapi_encoder && settings->bitrate_mode != GSR_BITRATE_MODE_CBR)
         codec_context->global_quality = video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr);
 
+#ifdef _WIN32
+    if(!is_libvpx)
+        av_opt_set_int(codec_context->priv_data, "b_ref_mode", 0, 0);
+#else
     av_opt_set_int(codec_context->priv_data, "b_ref_mode", 0, 0);
+#endif
     //av_opt_set_int(codec_context->priv_data, "cbr", true, 0);
 
+#ifdef _WIN32
+    /* On Windows only NVENC understands the "rc" option; AMF/QSV/MF have
+       different rate-control options and reject VAAPI's "rc_mode". libvpx
+       uses "deadline"/"cpu-used" instead (set in open_video_hardware). */
+    if(!is_libvpx && (egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA || video_codec_is_vulkan(settings->video_codec))) {
+#else
     if(egl->gpu_info.vendor != GSR_GPU_VENDOR_NVIDIA || video_codec_is_vulkan(settings->video_codec)) {
+#endif
         // TODO: More options, better options
         //codec_context->bit_rate = codec_context->width * codec_context->height;
         switch(settings->bitrate_mode) {
@@ -276,7 +301,17 @@ bool open_video_software(AVCodecContext *codec_context, const gsr_recorder_setti
     return true;
 }
 
-static void video_set_rc(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr_bitrate_mode bitrate_mode, AVDictionary **options) {
+static void video_set_rc(AVCodecContext *codec_context, gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr_bitrate_mode bitrate_mode, AVDictionary **options) {
+#ifdef _WIN32
+    /* libvpx/libvpx-vp9 don't use rc/rc_mode at all; forcing them causes
+       avcodec_open2 to fail or emit "option not found" warnings. */
+    if(codec_context_is_libvpx(codec_context))
+        return;
+    /* AMF/QSV/MF don't accept VAAPI's "rc_mode"; leave rate control to the
+       encoder defaults/bitrate fields for those backends. */
+    if(vendor != GSR_GPU_VENDOR_NVIDIA && !video_codec_is_vulkan(video_codec))
+        return;
+#endif
     switch(bitrate_mode) {
         case GSR_BITRATE_MODE_QP: {
             if(video_codec_is_vulkan(video_codec))
@@ -311,12 +346,18 @@ static void video_set_rc(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr
 bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gsr_egl *egl, const gsr_recorder_settings *settings) {
     const gsr_color_depth color_depth = video_codec_to_bit_depth(settings->video_codec);
     const bool hdr = video_codec_is_hdr(settings->video_codec);
+    const bool is_libvpx = codec_context_is_libvpx(codec_context);
     AVDictionary *options = NULL;
 
-    if(settings->bitrate_mode == GSR_BITRATE_MODE_QP)
+    if(settings->bitrate_mode == GSR_BITRATE_MODE_QP
+#ifdef _WIN32
+        /* AMF/QSV/MF don't accept NVENC's "qp" option, and libvpx has no qp. */
+        && !is_libvpx && egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA
+#endif
+    )
         av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
-    video_set_rc(settings->video_codec, egl->gpu_info.vendor, settings->bitrate_mode, &options);
+    video_set_rc(codec_context, settings->video_codec, egl->gpu_info.vendor, settings->bitrate_mode, &options);
 
     // TODO: Enable multipass
 
@@ -339,6 +380,12 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
             if(hdr)
                 av_dict_set(&options, "sei", "hdr", 0);
         }
+    } else if(is_libvpx) {
+        /* Real-time libvpx/libvpx-vp9: no NVENC/VAAPI options, use the
+           low-latency software preset and skip lookahead buffering. */
+        av_dict_set(&options, "deadline", "realtime", 0);
+        av_dict_set_int(&options, "cpu-used", 8, 0);
+        av_dict_set_int(&options, "lag-in-frames", 0, 0);
     } else if(egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA) {
         // TODO: These dont seem to be necessary
         // av_dict_set_int(&options, "zerolatency", 1, 0);
@@ -378,6 +425,7 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
             //av_dict_set(&options, "pix_fmt", "yuv420p16le", 0);
         }
     } else {
+#ifndef _WIN32
         // TODO: More quality options
         if(low_power)
             av_dict_set_int(&options, "low_power", 1, 0);
@@ -396,9 +444,18 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         }
 
         // TODO: vp8/vp9 10bit
+#else
+        /* AMF/QSV/MediaFoundation: "low_power"/"async_depth"/"sei"/"tier" are
+           VAAPI/Vulkan-specific and cause avcodec_open2 to fail. Use the
+           encoder defaults plus the bitrate/global_quality fields set above. */
+        (void)low_power;
+#endif
     }
 
     if(codec_context->codec_id == AV_CODEC_ID_H264) {
+#ifdef _WIN32
+        if(egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA)
+#endif
         av_dict_set(&options, "coder", "cabac", 0); // TODO: cavlc is faster than cabac but worse compression. Which to use?
     }
 
@@ -422,7 +479,20 @@ enum AVPixelFormat get_pixel_format(gsr_video_codec video_codec, gsr_gpu_vendor 
     } else {
         if(video_codec_is_vulkan(video_codec))
             return AV_PIX_FMT_VULKAN;
-        else
-            return vendor == GSR_GPU_VENDOR_NVIDIA ? AV_PIX_FMT_CUDA : AV_PIX_FMT_VAAPI;
+#ifdef _WIN32
+        /* WebM codecs are normally encoded with libvpx in software, which
+           requires planar YUV420P rather than NV12/D3D11. Intel QSV can keep
+           using the D3D11 path for vp9_qsv. */
+        if(video_codec == GSR_VIDEO_CODEC_VP8 || video_codec == GSR_VIDEO_CODEC_VP9) {
+            if(vendor != GSR_GPU_VENDOR_INTEL)
+                return AV_PIX_FMT_YUV420P;
+        }
+        /* Windows always feeds D3D11 textures to the hardware encoders. Using
+           VAAPI here (for non-NVIDIA vendors) makes avcodec_open2 fail. */
+        (void)vendor;
+        return AV_PIX_FMT_D3D11;
+#else
+        return vendor == GSR_GPU_VENDOR_NVIDIA ? AV_PIX_FMT_CUDA : AV_PIX_FMT_VAAPI;
+#endif
     }
 }

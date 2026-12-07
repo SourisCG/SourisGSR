@@ -52,6 +52,10 @@ namespace gsr {
 
         std::function<void()> on_config_changed;
         std::function<void()> on_reset_portal_selection;
+        // Called while a recording volume slider is moved, so the running
+        // sgsr.exe instance can update its mixers through IPC.
+        std::function<void(int mic, int system, int app)> on_live_volumes_changed;
+        void on_volume_slider_changed(int category, int value);
     private:
         std::unique_ptr<RadioButton> create_view_radio_button();
         std::unique_ptr<ComboBox> create_record_area_box();
@@ -287,5 +291,8 @@ namespace gsr {
         std::optional<GsrCameraSetup> selected_camera_setup;
 
         bool supports_window_title = false;
+        int live_mic_volume = 100;
+        int live_system_volume = 100;
+        int live_app_volume = 100;
     };
 }

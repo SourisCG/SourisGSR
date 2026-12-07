@@ -9,6 +9,10 @@
 #include <assert.h>
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#include <stdint.h>
+#include <stdlib.h>
+#include "../../external/stb_image_write.h"
 #endif
 
 #define JPEG_YUV444_QUALITY_THRESHOLD 91
@@ -65,7 +69,108 @@ int gsr_load_plugins(gsr_plugins *plugins, const char **plugin_filepaths, int nu
     return GSR_ERROR_OK;
 }
 
+#ifdef _WIN32
+/* Implemented in src/encoder/video/d3d11.c */
+bool gsr_video_encoder_d3d11_readback_bgra(uint8_t **out_rgba, int *out_w, int *out_h);
+
+static int gsr_screenshot_take_win32(const gsr_screenshot_params *params) {
+    const gsr_recorder_settings *settings = params->settings;
+    gsr_egl *egl = params->egl;
+    gsr_window *window = params->window;
+    gsr_capture_deps *capture_deps = params->capture_deps;
+    gsr_capture_sources *capture_sources = params->capture_sources;
+    const atomic_int *running = params->running;
+    const int image_quality = video_quality_to_image_quality_value(settings->video_quality);
+
+    vec2i video_size = {0, 0};
+    gsr_video_sources video_sources_data;
+    const int video_sources_result = gsr_video_sources_create(&video_sources_data, settings, egl, capture_deps, true, capture_sources, &video_size);
+    if(video_sources_result != GSR_ERROR_OK)
+        return video_sources_result;
+    gsr_video_sources *video_sources = &video_sources_data;
+
+    bool captured = false;
+    bool should_stop_error = false;
+
+    while(atomic_load(running)) {
+        while(gsr_window_process_event(window)) {
+            for(size_t video_source_index = 0; video_source_index < video_sources->num_items; ++video_source_index) {
+                gsr_video_source *video_source = &video_sources->items[video_source_index];
+                gsr_capture_on_event(video_source->capture, egl);
+            }
+        }
+
+        gsr_capture_deps_cleanup_kms_fds(capture_deps);
+        gsr_capture_deps_update_kms(capture_deps);
+
+        should_stop_error = false;
+        bool stopped = false;
+        for(size_t video_source_index = 0; video_source_index < video_sources->num_items; ++video_source_index) {
+            gsr_video_source *video_source = &video_sources->items[video_source_index];
+            bool capture_error = false;
+            gsr_capture_tick(video_source->capture);
+            if(gsr_capture_should_stop(video_source->capture, &capture_error)) {
+                stopped = true;
+                should_stop_error = capture_error;
+                break;
+            }
+        }
+
+        bool all_sources_captured = !stopped;
+        for(size_t video_source_index = 0; all_sources_captured && video_source_index < video_sources->num_items; ++video_source_index) {
+            gsr_video_source *video_source = &video_sources->items[video_source_index];
+            /* The Windows capture ignores the color conversion argument. */
+            if(gsr_capture_capture(video_source->capture, &video_source->metadata, NULL) != 0)
+                all_sources_captured = false;
+        }
+
+        gsr_capture_deps_cleanup_kms_fds(capture_deps);
+
+        if(all_sources_captured) {
+            captured = true;
+            break;
+        }
+
+        if(atomic_load(running))
+            platform_usleep(30 * 1000); // 30 ms
+    }
+
+    int result = should_stop_error ? GSR_ERROR_CAPTURE_FAILED : GSR_ERROR_GENERIC;
+    if(captured) {
+        uint8_t *rgba = NULL;
+        int width = 0;
+        int height = 0;
+        if(gsr_video_encoder_d3d11_readback_bgra(&rgba, &width, &height) && rgba && width > 0 && height > 0) {
+            bool write_ok = false;
+            if(params->image_format == GSR_IMAGE_FORMAT_PNG) {
+                write_ok = stbi_write_png(settings->filename, width, height, 4, rgba, width * 4) != 0;
+            } else {
+                write_ok = stbi_write_jpg(settings->filename, width, height, 4, rgba, image_quality) != 0;
+            }
+
+            free(rgba);
+
+            if(write_ok) {
+                result = GSR_ERROR_OK;
+                if(params->screenshot_saved)
+                    params->screenshot_saved(settings->filename, params->userdata);
+            } else {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_screenshot_take: failed to write image output file %s", settings->filename);
+            }
+        } else {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_screenshot_take: failed to read back the captured D3D11 frame");
+        }
+    }
+
+    gsr_video_sources_deinit(video_sources);
+    return result;
+}
+#endif /* _WIN32 */
+
 int gsr_screenshot_take(const gsr_screenshot_params *params) {
+#ifdef _WIN32
+    return gsr_screenshot_take_win32(params);
+#else
     const gsr_recorder_settings *settings = params->settings;
     gsr_egl *egl = params->egl;
     gsr_window *window = params->window;
@@ -205,6 +310,7 @@ int gsr_screenshot_take(const gsr_screenshot_params *params) {
     gsr_image_writer_deinit(&image_writer);
     gsr_video_sources_deinit(video_sources);
     return result;
+#endif
 }
 
 bool get_image_format_from_filename(const char *filename, gsr_image_format *image_format) {

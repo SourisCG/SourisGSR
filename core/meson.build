@@ -177,6 +177,8 @@ if is_windows
         win_cpp.find_library('ws2_32'),
         win_cpp.find_library('windowsapp'),
         win_cpp.find_library('shcore'),
+        # timeBeginPeriod/timeEndPeriod for 1ms frame pacing (platform_windows.c).
+        cc.find_library('winmm', required : true),
         win_cpp.find_library('user32'),
         win_cpp.find_library('gdi32'),
         win_cpp.find_library('shell32'),
@@ -208,6 +210,13 @@ if is_linux and get_option('app_audio') == true
     uses_pipewire = true
 endif
 
+# Windows captures application audio with WASAPI process loopback
+# (see souris_win_audio_wasapi.cpp), so app audio is always available there
+# without PipeWire/libspa.
+if is_windows
+    add_project_arguments('-DGSR_APP_AUDIO', language : 'c')
+endif
+
 if uses_pipewire == true
     dep += [
         dependency('libpipewire-0.3'),
@@ -231,8 +240,13 @@ executable('sgsr', src, dependencies : dep, build_rpath : ffmpeg_build_rpath, in
 # Static lib is what build.rs links (SOURIS_GSR_LIB_DIR/libsouris_gsr.a);
 # shared lib is for distro packagers / dlopen embedders.
 souris_gsr_static = static_library('souris_gsr', src_lib, dependencies : dep, install : true)
+sgsr_shared_c_args = []
+if is_windows
+    # Make the shared library export the public sgsr_* symbols (SGSR_API).
+    sgsr_shared_c_args += ['-DSGSR_BUILDING_DLL']
+endif
 souris_gsr_shared = shared_library('souris_gsr_shared', src_lib, dependencies : dep,
-    version : meson.project_version(), install : true)
+    c_args : sgsr_shared_c_args, version : meson.project_version(), install : true)
 
 install_headers('../include/souris_gsr.h', subdir : 'souris')
 install_headers('plugin/plugin.h', install_dir : 'include/sgsr')
@@ -270,7 +284,7 @@ endif
 platform_deps = [m_dep]
 if is_windows
     win_c = meson.get_compiler('c')
-    platform_deps += [win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')]
+    platform_deps += [win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt'), win_c.find_library('winmm')]
 else
     platform_deps += [dependency('threads')]
 endif
@@ -313,7 +327,7 @@ if is_windows
         'src/encoder/video/souris_win_encode.c',
         'src/log.c'
     ],
-        dependencies : [m_dep],
+        dependencies : [m_dep, dependency('libavutil'), dependency('libavcodec')],
         include_directories : include_directories('include'))
     test('windows video encoders query and fallback selection', test_encoder_win)
 
@@ -327,7 +341,7 @@ if is_windows
         'src/utils.c',
         'src/log.c'
     ],
-        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('oleaut32'), win_cpp.find_library('user32'), win_cpp.find_library('gdi32'), win_cpp.find_library('avrt'), win_cpp.find_library('mmdevapi'), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')],
+        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('oleaut32'), win_cpp.find_library('user32'), win_cpp.find_library('gdi32'), win_cpp.find_library('avrt'), win_cpp.find_library('mmdevapi'), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt'), win_c.find_library('winmm')],
         include_directories : include_directories('include'))
     test('windows WASAPI audio subsystem and loopback capture', test_audio_wasapi)
 
@@ -335,6 +349,7 @@ if is_windows
         'tests/test_cli_parity.c',
         'src/args_parser.c',
         'src/cli/commands_win.c',
+        'src/capture/win/wgc.cpp',
         'src/souris_win_audio_wasapi.cpp',
         'src/codec_query/win.c',
         'src/encoder/video/souris_win_encode.c',
@@ -344,7 +359,7 @@ if is_windows
         'src/platform/platform_windows.c',
         'src/log.c'
     ],
-        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('dxgi'), cc.find_library('dxguid', required : true), cc.find_library('mmdevapi', required : true), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt')],
+        dependencies : [m_dep, dependency('libswresample'), dependency('libavutil'), dependency('libavcodec'), dependency('libavformat'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), cc.find_library('dxguid', required : true), cc.find_library('mmdevapi', required : true), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt'), win_c.find_library('winmm')],
         include_directories : include_directories('include'))
     test('windows CLI argument parser and commands parity', test_cli_parity)
 

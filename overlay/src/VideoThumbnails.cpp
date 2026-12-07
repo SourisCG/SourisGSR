@@ -4,19 +4,32 @@
 #include "../include/Utils.hpp"
 
 #include <algorithm>
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#include <signal.h>
 #include <time.h>
-#include <unistd.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#else
+#include <dirent.h>
+#include <signal.h>
+#include <unistd.h>
 #include <sys/wait.h>
+#endif
 
 namespace gsr {
     static const time_t stale_temp_thumbnail_seconds = 60;
 
+#ifdef _WIN32
+    static bool wait_until_process_exits(pid_t pid) {
+        return wait_for_process_exit(pid, 120 * 1000);
+    }
+
+    static bool reap_process(pid_t pid) {
+        return process_get_exit_code(pid) == 0;
+    }
+#else
     static bool wait_until_process_exits(pid_t pid) {
         siginfo_t info;
         while(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == -1) {
@@ -34,6 +47,7 @@ namespace gsr {
         }
         return WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
+#endif
 
     static std::string get_thumbnails_dir() {
         return get_cache_dir() + "/thumbnails";
@@ -44,7 +58,7 @@ namespace gsr {
     }
 
     void remove_video_thumbnail(const std::string &video_filepath) {
-        unlink(get_thumbnail_filepath(video_filepath).c_str());
+        file_remove(get_thumbnail_filepath(video_filepath).c_str());
     }
 
     VideoThumbnails::VideoThumbnails(std::string thumbnailer_program_path) :
@@ -59,7 +73,7 @@ namespace gsr {
             std::lock_guard<std::mutex> lock(worker.mutex);
             worker.stop = true;
             if(worker.thumbnailer_pid != -1)
-                kill(worker.thumbnailer_pid, SIGKILL);
+                kill_process(worker.thumbnailer_pid);
         }
         worker.wakeup.notify_one();
         worker.thread.join();
@@ -129,6 +143,25 @@ namespace gsr {
     }
 
     static void remove_stale_temp_thumbnails(const std::string &thumbnails_dir) {
+#ifdef _WIN32
+        const std::string pattern = thumbnails_dir + "\\*";
+        WIN32_FIND_DATAA find_data{};
+        HANDLE find_handle = FindFirstFileA(pattern.c_str(), &find_data);
+        if(find_handle == INVALID_HANDLE_VALUE)
+            return;
+
+        const time_t now = time(nullptr);
+        do {
+            if(!strstr(find_data.cFileName, ".jpg."))
+                continue;
+
+            const std::string filepath = thumbnails_dir + "\\" + find_data.cFileName;
+            struct _stat64 st;
+            if(_stat64(filepath.c_str(), &st) == 0 && now - st.st_mtime >= stale_temp_thumbnail_seconds)
+                file_remove(filepath.c_str());
+        } while(FindNextFileA(find_handle, &find_data));
+        FindClose(find_handle);
+#else
         DIR *dir = opendir(thumbnails_dir.c_str());
         if(!dir)
             return;
@@ -144,6 +177,7 @@ namespace gsr {
                 unlink(filepath.c_str());
         }
         closedir(dir);
+#endif
     }
 
     void VideoThumbnails::worker_main() {
@@ -172,13 +206,13 @@ namespace gsr {
 
     std::unique_ptr<mgl::Image> VideoThumbnails::load_thumbnail_image(const std::string &video_filepath) {
         const std::string thumbnail_filepath = get_thumbnail_filepath(video_filepath);
-        if(access(thumbnail_filepath.c_str(), F_OK) != 0 && !generate_thumbnail(video_filepath, thumbnail_filepath))
+        if(get_regular_file_size(thumbnail_filepath.c_str()) < 0 && !generate_thumbnail(video_filepath, thumbnail_filepath))
             return nullptr;
 
         auto image = std::make_unique<mgl::Image>();
         if(!image->load_from_file(thumbnail_filepath.c_str())) {
             fprintf(stderr, "gsr-ui error: failed to load thumbnail %s, removing it\n", thumbnail_filepath.c_str());
-            unlink(thumbnail_filepath.c_str());
+            file_remove(thumbnail_filepath.c_str());
             return nullptr;
         }
         return image;

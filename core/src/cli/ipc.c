@@ -636,8 +636,8 @@ static bool ipc_request_get_set_paused_state(const gsr_ipc_request *request, boo
 
 static bool json_value_to_volume(const sj_Value *value, int *out, char *error_message, size_t error_message_size) {
     int64_t v = 0;
-    if(!gsr_json_number_to_int64(value, &v) || v < 0 || v > 100) {
-        snprintf(error_message, error_message_size, "expected volume 0-100");
+    if(!gsr_json_number_to_int64(value, &v) || v < 0 || v > 200) {
+        snprintf(error_message, error_message_size, "expected volume 0-200");
         return false;
     }
     *out = (int)v;
@@ -651,7 +651,7 @@ static bool ipc_request_get_set_volumes(const gsr_ipc_request *request, int *mic
     if(!request->has_data || request->data.type == SJ_NULL)
         return true;
     if(request->data.type != SJ_OBJECT) {
-        snprintf(error_message, error_message_size, "expected 'data' to be an object with mic/system/app 0-100");
+        snprintf(error_message, error_message_size, "expected 'data' to be an object with mic/system/app 0-200");
         return false;
     }
     sj_Reader reader = sj_reader(request->data.start, request->request_end - request->data.start);
@@ -679,7 +679,7 @@ static bool ipc_request_get_set_volumes(const gsr_ipc_request *request, int *mic
         return false;
     }
     if(!has_any) {
-        snprintf(error_message, error_message_size, "expected at least one of mic/system/app 0-100");
+        snprintf(error_message, error_message_size, "expected at least one of mic/system/app 0-200");
         return false;
     }
     return true;
@@ -745,7 +745,7 @@ static void ipc_clear_deferred_request(gsr_ipc *self, gsr_ipc_deferred_request_t
     ipc_mutex_unlock(&self->deferred_requests_mutex);
 }
 
-static bool ipc_handle_request(gsr_ipc *self, const gsr_ipc_request *request, char *error_message, size_t error_message_size) {
+static bool ipc_handle_request(gsr_ipc *self, const gsr_ipc_request *request, char *data_out, size_t data_out_size, char *error_message, size_t error_message_size) {
     if(strcmp(request->name, "stop") == 0)
         return self->handlers.stop(error_message, error_message_size, self->handlers.userdata);
 
@@ -788,6 +788,15 @@ static bool ipc_handle_request(gsr_ipc *self, const gsr_ipc_request *request, ch
         return self->handlers.set_volumes(mic, system, app, error_message, error_message_size, self->handlers.userdata);
     }
 
+    if(strcmp(request->name, "get-level") == 0) {
+        if(!self->handlers.get_level) {
+            snprintf(error_message, error_message_size, "getting audio levels is not supported");
+            return false;
+        }
+        data_out[0] = '\0';
+        return self->handlers.get_level(data_out, data_out_size, error_message, error_message_size, self->handlers.userdata);
+    }
+
     snprintf(error_message, error_message_size, "unknown request name '%s'", request->name);
     return false;
 }
@@ -801,6 +810,8 @@ static bool ipc_client_on_request(gsr_ipc *self, gsr_ipc_client *client) {
 
     char error_message[GSR_IPC_MAX_ERROR_MESSAGE_SIZE];
     error_message[0] = '\0';
+    char data_out[GSR_IPC_MAX_ESCAPED_DATA_SIZE];
+    data_out[0] = '\0';
 
     gsr_ipc_request request;
     if(!ipc_request_parse(client->request, client->request_size, &request, error_message, sizeof(error_message)))
@@ -813,7 +824,7 @@ static bool ipc_client_on_request(gsr_ipc *self, gsr_ipc_client *client) {
     if(reply_is_deferred && !ipc_set_deferred_request_pending(self, deferred_request_type, client->fd, request.id))
         return ipc_client_send_reply(self, client, request.id, false, deferred_request_already_pending_error(deferred_request_type), NULL);
 
-    if(!ipc_handle_request(self, &request, error_message, sizeof(error_message))) {
+    if(!ipc_handle_request(self, &request, data_out, sizeof(data_out), error_message, sizeof(error_message))) {
         if(reply_is_deferred)
             ipc_clear_deferred_request(self, deferred_request_type);
         return ipc_client_send_reply(self, client, request.id, false, error_message, NULL);
@@ -822,7 +833,7 @@ static bool ipc_client_on_request(gsr_ipc *self, gsr_ipc_client *client) {
     if(reply_is_deferred)
         return true;
 
-    return ipc_client_send_reply(self, client, request.id, true, NULL, NULL);
+    return ipc_client_send_reply(self, client, request.id, true, NULL, data_out[0] ? data_out : NULL);
 }
 
 static bool ipc_client_on_byte(gsr_ipc *self, gsr_ipc_client *client, char c) {

@@ -15,12 +15,22 @@
 #include "../include/RecordedVideos.hpp"
 #include "../include/gui/Utils.hpp"
 #include "../include/Translation.hpp"
-#include "../include/DesktopEnvironment/DesktopEnvironmentWlroots.hpp"
-#include "../include/DesktopEnvironment/DesktopEnvironmentKde.hpp"
-#include "../include/DesktopEnvironment/DesktopEnvironmentGnome.hpp"
 #include "../include/gui/PageStack.hpp"
 #include "../include/WindowUtils.hpp"
 #include "../include/GlobalHotkeys/GlobalHotkeys.hpp"
+#include "../include/AudioMeter.hpp"
+
+#ifdef _WIN32
+#include "../include/Win32Compat.hpp"
+#include "../include/GlobalHotkeys/GlobalHotkeysWin.hpp"
+#include "../include/DesktopEnvironment/DesktopEnvironmentWin.hpp"
+#include "../include/CursorTracker/CursorTrackerWin.hpp"
+#include "../include/Clipboard/ClipboardWin.hpp"
+#include "../include/RegionSelector/RegionSelectorWin.hpp"
+#else
+#include "../include/DesktopEnvironment/DesktopEnvironmentWlroots.hpp"
+#include "../include/DesktopEnvironment/DesktopEnvironmentKde.hpp"
+#include "../include/DesktopEnvironment/DesktopEnvironmentGnome.hpp"
 #include "../include/GlobalHotkeys/GlobalHotkeysLinux.hpp"
 #include "../include/CursorTracker/CursorTrackerDrm.hpp"
 #include "../include/CursorTracker/CursorTrackerHyprland.hpp"
@@ -28,22 +38,23 @@
 #include "../include/CursorTracker/CursorTrackerSway.hpp"
 #include "../include/Clipboard/ClipboardWayland.hpp"
 #include "../include/RegionSelector/RegionSelectorWayland.hpp"
-#include "../include/AudioMeter.hpp"
+#include <sys/wait.h>
+#include <poll.h>
+#include <malloc.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#endif
 
 #include <string.h>
 #include <assert.h>
-#include <sys/wait.h>
 #include <limits.h>
 #include <fcntl.h>
-#include <poll.h>
-#include <malloc.h>
 #include <stdexcept>
 #include <algorithm>
+#include <atomic>
+#include <filesystem>
 #include <inttypes.h>
 #include <math.h>
-#include <unistd.h>
-
-#include <wayland-client.h>
 
 #include <mglpp/system/Rect.hpp>
 #include <mglpp/window/Event.hpp>
@@ -85,6 +96,9 @@ namespace gsr {
     }
 
     static std::string get_power_supply_online_filepath() {
+#ifdef _WIN32
+        return "win32";
+#else
         std::string result;
         const char *paths[] = {
             "/sys/class/power_supply/ADP0/online",
@@ -99,9 +113,17 @@ namespace gsr {
             }
         }
         return result;
+#endif
     }
 
     static bool power_supply_is_connected(const char *power_supply_online_filepath) {
+#ifdef _WIN32
+        (void)power_supply_online_filepath;
+        SYSTEM_POWER_STATUS power_status{};
+        if(GetSystemPowerStatus(&power_status))
+            return power_status.ACLineStatus == 1;
+        return true;
+#else
         int fd = open(power_supply_online_filepath, O_RDONLY);
         if(fd == -1)
             return false;
@@ -110,6 +132,7 @@ namespace gsr {
         const bool is_connected = read(fd, buf, 1) == 1 && buf[0] == '1';
         close(fd);
         return is_connected;
+#endif
     }
 
     static bool are_all_audio_tracks_available_to_capture(const std::vector<AudioTrack> &audio_tracks) {
@@ -155,7 +178,7 @@ namespace gsr {
         };
     }
 
-    static void bind_linux_hotkeys(GlobalHotkeysLinux *global_hotkeys, Overlay *overlay, bool enable_region_exit) {
+    static void bind_hotkeys(GlobalHotkeys *global_hotkeys, Overlay *overlay, bool enable_region_exit) {
         global_hotkeys->bind_key_press(
             config_hotkey_to_hotkey(overlay->get_config().main_config.show_hide_hotkey),
             "toggle_show", [overlay](const std::string &id) {
@@ -271,17 +294,25 @@ namespace gsr {
         }
     }
 
+#ifdef _WIN32
+    static std::unique_ptr<GlobalHotkeysWin> register_windows_hotkeys(Overlay *overlay) {
+        auto global_hotkeys = std::make_unique<GlobalHotkeysWin>();
+        bind_hotkeys(global_hotkeys.get(), overlay, false);
+        return global_hotkeys;
+    }
+#else
     static std::unique_ptr<GlobalHotkeysLinux> register_linux_hotkeys(Overlay *overlay, GlobalHotkeysLinux::GrabType grab_type, bool enable_region_exit) {
         auto global_hotkeys = std::make_unique<GlobalHotkeysLinux>(grab_type);
         if(!global_hotkeys->start())
             fprintf(stderr, "error: failed to start global hotkeys\n");
 
-        bind_linux_hotkeys(global_hotkeys.get(), overlay, enable_region_exit);
+        bind_hotkeys(global_hotkeys.get(), overlay, enable_region_exit);
         global_hotkeys->on_gsr_ui_virtual_keyboard_grabbed = [overlay]() {
             overlay->global_hotkeys_ungrab_keyboard = true;
         };
         return global_hotkeys;
     }
+#endif
 
     static std::vector<ControllerHotkeyBinding> get_joystick_hotkey_bindings(const MainConfig &main_config) {
         const std::pair<const char*, const JoystickHotkey*> hotkeys[] = {
@@ -446,16 +477,29 @@ namespace gsr {
         replay_startup_mode = replay_startup_string_to_type(config.replay_config.turn_on_replay_automatically_mode.c_str());
         set_notification_speed(to_notification_speed(config.main_config.notification_speed));
 
+#ifdef _WIN32
+        if(config.main_config.hotkeys_enable_option != "disable_hotkeys")
+            global_hotkeys = register_windows_hotkeys(this);
+#else
         if(config.main_config.hotkeys_enable_option == "enable_hotkeys")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
         else if(config.main_config.hotkeys_enable_option == "enable_hotkeys_virtual_devices")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
         else if(config.main_config.hotkeys_enable_option == "enable_hotkeys_no_grab")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
+#endif
 
         if(config.main_config.joystick_hotkeys_enable_option == "enable_hotkeys")
             global_hotkeys_js = register_joystick_hotkeys(this);
 
+#ifdef _WIN32
+        cursor_tracker = std::make_unique<CursorTrackerWin>();
+        desktop_environment = std::make_unique<DesktopEnvironmentWin>();
+        supports_window_title = true;
+        region_selector = std::make_unique<RegionSelectorWin>();
+        clipboard = std::make_unique<ClipboardWin>();
+        wayland_native_clipboard = true;
+#else
         {
             const char *xdg_current_desktop = getenv("XDG_CURRENT_DESKTOP");
             const bool is_kwin = xdg_current_desktop && strstr(xdg_current_desktop, "KDE");
@@ -492,6 +536,7 @@ namespace gsr {
             clipboard = std::make_unique<ClipboardWayland>(wayland_dpy);
             wayland_native_clipboard = true;
         }
+#endif
 
         if(desktop_environment)
             desktop_environment->start();
@@ -499,8 +544,7 @@ namespace gsr {
 
         gsr_game_tracker_process_id = launch_gsr_game_tracker(&gsr_game_tracker_process_output_fd);
         if(gsr_game_tracker_process_id > 0) {
-            const int fdl = fcntl(gsr_game_tracker_process_output_fd, F_GETFL);
-            fcntl(gsr_game_tracker_process_output_fd, F_SETFL, fdl | O_NONBLOCK);
+            set_program_pipe_nonblocking(gsr_game_tracker_process_output_fd);
             gsr_game_tracker_process_output_file = fdopen(gsr_game_tracker_process_output_fd, "r");
             if(gsr_game_tracker_process_output_file)
                 gsr_game_tracker_process_output_fd = -1;
@@ -514,32 +558,30 @@ namespace gsr {
         notification_popup.hide();
 
         if(gpu_screen_recorder_process > 0) {
+#ifdef _WIN32
+            send_gsr_ipc_command("stop");
+            wait_for_process_exit(gpu_screen_recorder_process, 3000);
+            terminate_process(gpu_screen_recorder_process);
+#else
             kill(gpu_screen_recorder_process, SIGINT);
             int status;
             if(waitpid(gpu_screen_recorder_process, &status, 0) == -1) {
                 perror("waitpid failed");
                 /* Ignore... */
             }
+#endif
             gpu_screen_recorder_process = -1;
         }
 
         if(gpu_screen_recorder_screenshot_process > 0) {
-            kill(gpu_screen_recorder_screenshot_process, SIGINT);
-            int status;
-            if(waitpid(gpu_screen_recorder_screenshot_process, &status, 0) == -1) {
-                perror("waitpid failed");
-                /* Ignore... */
-            }
+            terminate_process(gpu_screen_recorder_screenshot_process);
+            wait_for_process_exit(gpu_screen_recorder_screenshot_process, 1000);
             gpu_screen_recorder_screenshot_process = -1;
         }
 
         if(gsr_game_tracker_process_id > 0) {
-            kill(gsr_game_tracker_process_id, SIGINT);
-            int status;
-            if(waitpid(gsr_game_tracker_process_id, &status, 0) == -1) {
-                perror("waitpid failed");
-                /* Ignore... */
-            }
+            terminate_process(gsr_game_tracker_process_id);
+            wait_for_process_exit(gsr_game_tracker_process_id, 1000);
             gsr_game_tracker_process_id = -1;
         }
 
@@ -580,6 +622,14 @@ namespace gsr {
 
     // Returns the exit code, or -1 if gpu screen recorder didn't exit normally
     int Overlay::stop_gpu_screen_recorder_process() {
+#ifdef _WIN32
+        send_gsr_ipc_command("stop");
+        int exit_code = -1;
+        if(wait_for_process_exit(gpu_screen_recorder_process, 5000))
+            exit_code = process_get_exit_code(gpu_screen_recorder_process);
+        else
+            terminate_process(gpu_screen_recorder_process);
+#else
         kill(gpu_screen_recorder_process, SIGINT);
 
         int status = 0;
@@ -588,10 +638,62 @@ namespace gsr {
             perror("waitpid failed");
         else if(WIFEXITED(status))
             exit_code = WEXITSTATUS(status);
+#endif
 
         process_remaining_replay_recording_output();
         close_gpu_screen_recorder_output();
         return exit_code;
+    }
+
+    void Overlay::send_gsr_ipc_command(const char *command) {
+#ifdef _WIN32
+        if(gsr_ipc_socket_path.empty() || !command || !*command)
+            return;
+
+        const std::string cli_path = get_tool_path("sgsr-cli");
+
+        // Split "save-replay 60" into separate argv entries for sgsr-cli.
+        std::vector<std::string> command_parts;
+        const char *part_start = command;
+        for(const char *p = command;; ++p) {
+            if(*p == ' ' || *p == '\0') {
+                if(p > part_start)
+                    command_parts.emplace_back(part_start, p - part_start);
+                part_start = p + 1;
+                if(*p == '\0')
+                    break;
+            }
+        }
+
+        std::vector<const char*> args;
+        args.push_back(cli_path.c_str());
+        args.push_back("-ipc");
+        args.push_back(gsr_ipc_socket_path.c_str());
+        for(const std::string &part : command_parts)
+            args.push_back(part.c_str());
+        args.push_back(nullptr);
+        exec_program_daemonized(args.data(), false);
+#else
+        (void)command;
+#endif
+    }
+
+    void Overlay::set_live_recording_volumes(int mic, int system, int app) {
+#ifdef _WIN32
+        if(gsr_ipc_socket_path.empty() || recording_status == RecordingStatus::NONE)
+            return;
+
+        const std::string cli_path = get_tool_path("sgsr-cli");
+        const std::string mic_str = std::to_string(mic);
+        const std::string system_str = std::to_string(system);
+        const std::string app_str = std::to_string(app);
+        const char *args[] = { cli_path.c_str(), "-ipc", gsr_ipc_socket_path.c_str(), "set-volumes", mic_str.c_str(), system_str.c_str(), app_str.c_str(), nullptr };
+        exec_program_daemonized(args, false);
+#else
+        (void)mic;
+        (void)system;
+        (void)app;
+#endif
     }
 
     static uint32_t key_event_to_bitmask(mgl::Event::KeyEvent key_event) {
@@ -620,6 +722,10 @@ namespace gsr {
     }
 
     void Overlay::handle_wayland_events() {
+#ifdef _WIN32
+        if(region_selector)
+            region_selector->handle_event(nullptr);
+#else
         if(!wayland_dpy)
             return;
 
@@ -638,6 +744,7 @@ namespace gsr {
 
         if(region_selector)
             region_selector->handle_event(nullptr);
+#endif
     }
 
     void Overlay::handle_events() {
@@ -674,11 +781,16 @@ namespace gsr {
 
         if(region_selector) {
             if(region_selector->take_canceled()) {
+                selected_window_target.clear();
                 stop_region_selection();
             } else if(region_selector->take_selection() && on_region_selected) {
                 switch(region_selector->get_selection_type()) {
-                    case RegionSelector::SelectionType::NONE:
+                    case RegionSelector::SelectionType::NONE: {
+                        break;
+                    }
                     case RegionSelector::SelectionType::WINDOW: {
+                        selected_window_target = region_selector->get_selected_window_target();
+                        on_region_selected();
                         break;
                     }
                     case RegionSelector::SelectionType::REGION: {
@@ -860,7 +972,11 @@ namespace gsr {
         window_size = focused_monitor->size;
 
         mgl::Window::CreateParams window_create_params;
+#ifdef _WIN32
+        window_create_params.size = window_size;
+#else
         window_create_params.size = mgl::vec2i(0, 0);
+#endif
         window_create_params.position = focused_monitor->position + focused_monitor->size / 2 - window_size / 2;
         window_create_params.hidden = true;
         window_create_params.override_redirect = true;
@@ -868,9 +984,11 @@ namespace gsr {
         window_create_params.support_alpha = true;
         window_create_params.hide_decorations = true;
         window_create_params.window_type = MGL_WINDOW_TYPE_OVERLAY;
+#ifndef _WIN32
         window_create_params.layer_shell_options.keyboard_interactivity = MGL_LAYER_SHELL_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
         window_create_params.layer_shell_options.exclusive_zone = -1;
         window_create_params.graphics_api = MGL_GRAPHICS_API_EGL;
+#endif
         window_create_params.class_name = "sgsr-ui";
 
         if(!window->create("gsr ui", window_create_params)) {
@@ -908,14 +1026,17 @@ namespace gsr {
 
     void Overlay::recreate_global_hotkeys(std::string_view hotkey_option) {
         global_hotkeys.reset();
+#ifdef _WIN32
+        if(hotkey_option != "disable_hotkeys")
+            global_hotkeys = register_windows_hotkeys(this);
+#else
         if(hotkey_option == "enable_hotkeys")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::ALL, on_region_selected != nullptr);
         else if(hotkey_option == "enable_hotkeys_virtual_devices")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::VIRTUAL, on_region_selected != nullptr);
         else if(hotkey_option == "enable_hotkeys_no_grab")
             global_hotkeys = register_linux_hotkeys(this, GlobalHotkeysLinux::GrabType::NO_GRAB, on_region_selected != nullptr);
-        else if(hotkey_option == "disable_hotkeys")
-            global_hotkeys.reset();
+#endif
     }
 
     void Overlay::update_led_indicator_after_settings_change() {
@@ -1159,6 +1280,9 @@ namespace gsr {
         replay_settings_page->on_reset_portal_selection = [this]() {
             reset_portal_selection();
         };
+        replay_settings_page->on_live_volumes_changed = [this](int mic, int system, int app) {
+            set_live_recording_volumes(mic, system, app);
+        };
         page_stack.push(std::move(replay_settings_page));
     }
 
@@ -1173,6 +1297,9 @@ namespace gsr {
         record_settings_page->on_reset_portal_selection = [this]() {
             reset_portal_selection();
         };
+        record_settings_page->on_live_volumes_changed = [this](int mic, int system, int app) {
+            set_live_recording_volumes(mic, system, app);
+        };
         page_stack.push(std::move(record_settings_page));
     }
 
@@ -1186,6 +1313,9 @@ namespace gsr {
         };
         stream_settings_page->on_reset_portal_selection = [this]() {
             reset_portal_selection();
+        };
+        stream_settings_page->on_live_volumes_changed = [this](int mic, int system, int app) {
+            set_live_recording_volumes(mic, system, app);
         };
         page_stack.push(std::move(stream_settings_page));
     }
@@ -1205,8 +1335,10 @@ namespace gsr {
     VideoPlayerContext Overlay::get_video_player_context() {
         VideoPlayerContext context;
         context.program_path = get_tool_path("gsr-video-player");
+#ifndef _WIN32
         context.egl_display = mgl_window_get_egl_display(window->internal_window());
         context.egl_funcs = egl_funcs;
+#endif
         return context;
     }
 
@@ -1227,7 +1359,29 @@ namespace gsr {
     }
 
     std::string Overlay::get_tool_path(const char *tool_name) const {
+#ifdef _WIN32
+        std::string tools_path = get_runtime_tools_path();
+        if(tools_path.empty())
+            tools_path = get_executable_directory();
+
+        std::string exe_name = tool_name;
+        if(exe_name.size() < 4 || _stricmp(exe_name.c_str() + exe_name.size() - 4, ".exe") != 0)
+            exe_name += ".exe";
+
+        const std::string candidates[] = {
+            tools_path + "/" + exe_name,
+            get_executable_directory() + "/" + exe_name,
+            get_executable_directory() + "/../libexec/sgsr-ui/" + exe_name,
+        };
+        for(const std::string &candidate : candidates) {
+            std::error_code ec;
+            if(std::filesystem::exists(candidate, ec))
+                return candidate;
+        }
+        return candidates[0];
+#else
         return std::string(GSR_UI_TOOLS_PATH "/") + tool_name;
+#endif
     }
 
     void Overlay::open_recorded_videos_page() {
@@ -1403,7 +1557,11 @@ namespace gsr {
         if(recording_status != RecordingStatus::RECORD || gpu_screen_recorder_process <= 0)
             return;
 
+#ifdef _WIN32
+        send_gsr_ipc_command("toggle-pause");
+#else
         kill(gpu_screen_recorder_process, SIGUSR2);
+#endif
         paused = !paused;
 
         if(paused) {
@@ -1730,9 +1888,8 @@ namespace gsr {
 
     void Overlay::rebind_all_keyboard_hotkeys() {
         unbind_all_keyboard_hotkeys();
-        // TODO: Check if type is GlobalHotkeysLinux
         if(global_hotkeys)
-            bind_linux_hotkeys(static_cast<GlobalHotkeysLinux*>(global_hotkeys.get()), this, on_region_selected != nullptr);
+            bind_hotkeys(global_hotkeys.get(), this, on_region_selected != nullptr);
     }
 
     void Overlay::unbind_all_joystick_hotkeys() {
@@ -1958,7 +2115,7 @@ namespace gsr {
 
         const std::string filename = filepath_get_filename(filepath.c_str());
         std::string new_filepath = filepath_get_directory(filepath.c_str()) + "/" + game_name + " - " + get_date_str(true) + filepath_get_file_extension(filename);
-        if(rename(filepath.c_str(), new_filepath.c_str()) == 0)
+        if(file_rename(filepath.c_str(), new_filepath.c_str()))
             filepath = std::move(new_filepath);
     }
 
@@ -1970,7 +2127,7 @@ namespace gsr {
         create_directory_recursive(video_directory.data());
 
         const std::string new_video_filepath = video_directory + "/" + video_filename;
-        rename(video_filepath.c_str(), new_video_filepath.c_str());
+        file_rename(video_filepath.c_str(), new_video_filepath.c_str());
         video_filepath = new_video_filepath;
 
         truncate_string(focused_window_name, 40);
@@ -2052,11 +2209,18 @@ namespace gsr {
         if(strip(custom_script).empty())
             return;
 
+#ifdef _WIN32
+        std::vector<const char*> args = { "cmd.exe", "/c", custom_script.c_str() };
+        args.insert(args.end(), script_args);
+        args.push_back(nullptr);
+        exec_program_on_host_daemonized(args.data());
+#else
         const std::string command = custom_script + " \"$@\"";
         std::vector<const char*> args = { "/bin/sh", "-c", command.c_str(), "/bin/sh" };
         args.insert(args.end(), script_args);
         args.push_back(nullptr);
         exec_program_on_host_daemonized(args.data());
+#endif
     }
 
     void Overlay::on_replay_saved(const char *replay_saved_filepath) {
@@ -2084,8 +2248,11 @@ namespace gsr {
         char buffer[1024];
         if(gsr_game_tracker_process_output_file) {
             char *line = fgets(buffer, sizeof(buffer), gsr_game_tracker_process_output_file);
-            if(!line || line[0] == '\0')
+            if(!line || line[0] == '\0') {
+                if(!line)
+                    clearerr(gsr_game_tracker_process_output_file);
                 return;
+            }
 
             if(strncmp(line, "Game launched", 13) == 0) {
                 game_tracker_status_updated_start_time = gsr::get_frame_start_time_seconds();
@@ -2126,6 +2293,8 @@ namespace gsr {
             char *line = fgets(buffer, sizeof(buffer), gpu_screen_recorder_process_output_file);
             if(line)
                 process_gsr_output_line(line);
+            else
+                clearerr(gpu_screen_recorder_process_output_file);
         } else if(gpu_screen_recorder_process_output_fd > 0) {
             read(gpu_screen_recorder_process_output_fd, buffer, sizeof(buffer));
         }
@@ -2228,18 +2397,24 @@ namespace gsr {
         if(gpu_screen_recorder_process <= 0)
             return;
 
+#ifdef _WIN32
+        if(process_is_running(gpu_screen_recorder_process))
+            return;
+        const int exit_code = process_get_exit_code(gpu_screen_recorder_process);
+#else
         int status;
         if(waitpid(gpu_screen_recorder_process, &status, WNOHANG) == 0) {
             // Still running
             return;
         }
 
-        process_remaining_replay_recording_output();
-        close_gpu_screen_recorder_output();
-
         int exit_code = -1;
         if(WIFEXITED(status))
             exit_code = WEXITSTATUS(status);
+#endif
+
+        process_remaining_replay_recording_output();
+        close_gpu_screen_recorder_output();
 
         switch(recording_status) {
             case RecordingStatus::NONE:
@@ -2283,6 +2458,7 @@ namespace gsr {
         }
 
         gpu_screen_recorder_process = -1;
+        gsr_ipc_socket_path.clear();
         recording_status = RecordingStatus::NONE;
         replay_launched_manually = true;
     }
@@ -2291,6 +2467,11 @@ namespace gsr {
         if(gpu_screen_recorder_screenshot_process <= 0)
             return;
 
+#ifdef _WIN32
+        if(process_is_running(gpu_screen_recorder_screenshot_process))
+            return;
+        const int exit_code = process_get_exit_code(gpu_screen_recorder_screenshot_process);
+#else
         int status;
         if(waitpid(gpu_screen_recorder_screenshot_process, &status, WNOHANG) == 0) {
             // Still running
@@ -2300,6 +2481,7 @@ namespace gsr {
         int exit_code = -1;
         if(WIFEXITED(status))
             exit_code = WEXITSTATUS(status);
+#endif
 
         if(exit_code == 0) {
             const ScreenshotConfig &screenshot_config = config.screenshot_config;
@@ -2665,9 +2847,33 @@ namespace gsr {
 
         if(region_area_option == "region")
             add_region_command(args, region_str, region_str_size);
+
+#ifdef _WIN32
+        // Give the overlay a live control channel to sgsr.exe so pause,
+        // replay-save and the OBS-style volume sliders work while recording.
+        static std::atomic<unsigned int> ipc_sequence{0};
+        if(gsr_ipc_socket_path.empty()) {
+            char temp_dir[MAX_PATH * 4]{};
+            const DWORD length = GetTempPathA((DWORD)sizeof(temp_dir), temp_dir);
+            std::string directory = length > 0 ? std::string(temp_dir, length) : std::string(".");
+            while(!directory.empty() && (directory.back() == '\\' || directory.back() == '/'))
+                directory.pop_back();
+            gsr_ipc_socket_path = directory + "\\sgsr-" + std::to_string(GetCurrentProcessId()) + "-" +
+                std::to_string(ipc_sequence.fetch_add(1)) + ".sock";
+            DeleteFileA(gsr_ipc_socket_path.c_str());
+        }
+        args.push_back("-ipc");
+        args.push_back(gsr_ipc_socket_path.c_str());
+#endif
     }
 
     static bool validate_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options) {
+#ifdef _WIN32
+        if(capture_target == "screen")
+            return capture_options.screen || !capture_options.monitors.empty();
+#endif
+        if(capture_target == "screen" && capture_options.screen)
+            return true;
         if(capture_target == "window") {
             return capture_options.window;
         } else if(capture_target == "focused") {
@@ -2705,8 +2911,21 @@ namespace gsr {
     }
 
     std::string Overlay::get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options) {
+#ifdef _WIN32
+        if(capture_target == "screen") {
+            if(!capture_options.monitors.empty())
+                return capture_options.monitors.front().name;
+            return "focused";
+        }
+#endif
         if(capture_target == "window") {
+#ifdef _WIN32
+            // Use the window picked with the interactive click-to-pick
+            // selector, or fall back to the foreground window.
+            return !selected_window_target.empty() ? selected_window_target : "focused";
+#else
             return "portal";
+#endif
         } else if(capture_target == "focused_monitor") {
             std::string focused_monitor_name = get_focused_monitor_by_cursor(cursor_tracker.get());
 
@@ -2726,8 +2945,7 @@ namespace gsr {
         if(gpu_screen_recorder_process_output_fd <= 0)
             return;
 
-        const int fdl = fcntl(gpu_screen_recorder_process_output_fd, F_GETFL);
-        fcntl(gpu_screen_recorder_process_output_fd, F_SETFL, fdl | O_NONBLOCK);
+        set_program_pipe_nonblocking(gpu_screen_recorder_process_output_fd);
         gpu_screen_recorder_process_output_file = fdopen(gpu_screen_recorder_process_output_fd, "r");
         if(gpu_screen_recorder_process_output_file)
             gpu_screen_recorder_process_output_fd = -1;
@@ -2746,7 +2964,11 @@ namespace gsr {
         if(replay_restart_on_save)
             replay_duration_clock.restart();
 
+#ifdef _WIN32
+        send_gsr_ipc_command("save-replay");
+#else
         kill(gpu_screen_recorder_process, SIGUSR1);
+#endif
     }
 
     void Overlay::on_press_save_replay_custom() {
@@ -2764,7 +2986,11 @@ namespace gsr {
         replay_save_show_notification = true;
         replay_save_time = gsr::get_frame_start_time_seconds();
         replay_saved_duration_sec = replay_duration_clock.get_elapsed_time_seconds();
+#ifdef _WIN32
+        send_gsr_ipc_command("save-replay 60");
+#else
         kill(gpu_screen_recorder_process, SIGRTMIN+3);
+#endif
     }
 
     void Overlay::on_press_save_replay_10_min_replay() {
@@ -2778,7 +3004,11 @@ namespace gsr {
         replay_save_show_notification = true;
         replay_save_time = gsr::get_frame_start_time_seconds();
         replay_saved_duration_sec = replay_duration_clock.get_elapsed_time_seconds();
+#ifdef _WIN32
+        send_gsr_ipc_command("save-replay 600");
+#else
         kill(gpu_screen_recorder_process, SIGRTMIN+5);
+#endif
     }
 
     static const char* change_container_if_codec_not_supported(const char *video_codec, const char *container) {
@@ -2876,6 +3106,15 @@ namespace gsr {
 
     static std::string compose_capture_source_arg(const std::string &capture_target, const RecordOptions &record_options) {
         std::string capture_source_arg = capture_target;
+#ifdef _WIN32
+        // The UI uses "window:<hwnd>|<title>" as a human friendly id. sgsr.exe
+        // expects "window:<hwnd>" (or a title), so drop the display suffix.
+        if(starts_with(capture_source_arg, "window:")) {
+            const size_t separator = capture_source_arg.find('|');
+            if(separator != std::string::npos)
+                capture_source_arg.erase(separator);
+        }
+#endif
         if(!record_options.webcam_source.empty()) {
             const mgl::vec2i webcam_size(record_options.webcam_width, record_options.webcam_height);
             const CameraAlignment camera_alignment = position_to_alignment(mgl::vec2i(record_options.webcam_x, record_options.webcam_y), webcam_size);
@@ -2936,6 +3175,9 @@ namespace gsr {
         }
 
         close_gpu_screen_recorder_output();
+
+        if(!finished_selection)
+            selected_window_target.clear();
 
         if(config.replay_config.record_options.record_area_option == "region" && !finished_selection) {
             start_region_capture = true;
@@ -3094,7 +3336,11 @@ namespace gsr {
                 }
 
                 replay_recording = true;
+#ifdef _WIN32
+                send_gsr_ipc_command("start-replay-recording");
+#else
                 kill(gpu_screen_recorder_process, SIGRTMIN);
+#endif
                 return;
             }
             case RecordingStatus::STREAM: {
@@ -3122,7 +3368,11 @@ namespace gsr {
                 }
 
                 replay_recording = true;
+#ifdef _WIN32
+                send_gsr_ipc_command("start-replay-recording");
+#else
                 kill(gpu_screen_recorder_process, SIGRTMIN);
+#endif
                 return;
             }
         }
@@ -3155,9 +3405,16 @@ namespace gsr {
                 record_area_option = "region";
                 break;
             case RecordForceType::WINDOW:
+#ifdef _WIN32
+                record_area_option = "window";
+#else
                 record_area_option = "portal";
+#endif
                 break;
         }
+
+        if(!finished_selection)
+            selected_window_target.clear();
 
         if(record_area_option == "region" && !finished_selection) {
             start_region_capture = true;
@@ -3404,6 +3661,7 @@ namespace gsr {
             return;
         }
 
+#ifndef _WIN32
         if(config.streaming_config.record_options.record_area_option == "window" && !finished_selection) {
             start_window_capture = true;
             on_region_selected = [this]() {
@@ -3411,6 +3669,7 @@ namespace gsr {
             };
             return;
         }
+#endif
 
         const SupportedCaptureOptions capture_options = get_supported_capture_options(gsr_info);
         recording_capture_target = get_capture_target(config.streaming_config.record_options.record_area_option, capture_options);
@@ -3572,9 +3831,16 @@ namespace gsr {
                 record_area_option = "region";
                 break;
             case ScreenshotForceType::WINDOW:
+#ifdef _WIN32
+                record_area_option = "region";
+#else
                 record_area_option = "portal";
+#endif
                 break;
         }
+
+        if(!finished_selection)
+            selected_window_target.clear();
 
         if(record_area_option == "region" && !finished_selection) {
             start_region_capture = true;
@@ -3602,11 +3868,28 @@ namespace gsr {
         }
 
         // TODO: Validate input, fallback to valid values
+#ifdef _WIN32
+        if(starts_with(screenshot_capture_target, "window:")) {
+            const size_t separator = screenshot_capture_target.find('|');
+            if(separator != std::string::npos)
+                screenshot_capture_target.erase(separator);
+        }
+#endif
+
         std::string output_file;
         if(config.screenshot_config.save_screenshot_to_disk)
             output_file = config.screenshot_config.save_directory + "/Screenshot_" + get_date_str(false) + "." + config.screenshot_config.image_format; // TODO: Validate image format 
-        else
+        else {
+#ifdef _WIN32
+            std::error_code ec;
+            std::string temp_dir = std::filesystem::temp_directory_path(ec).u8string();
+            if(ec || temp_dir.empty())
+                temp_dir = get_cache_dir();
+            output_file = temp_dir + "/gsr_ui_clipboard_screenshot." + config.screenshot_config.image_format;
+#else
             output_file = "/tmp/gsr_ui_clipboard_screenshot." + config.screenshot_config.image_format;
+#endif
+        }
 
         const bool capture_cursor = force_type == ScreenshotForceType::NONE && config.screenshot_config.record_cursor;
 

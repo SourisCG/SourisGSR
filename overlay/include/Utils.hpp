@@ -27,6 +27,12 @@ namespace gsr {
     std::string get_cache_dir();
     void remove_portal_restore_token();
 
+    // Runtime installation paths (the directory next to sgsr-ui.exe on Windows).
+    void set_runtime_paths(const std::string &resources_path, const std::string &tools_path);
+    const std::string& get_runtime_resources_path();
+    const std::string& get_runtime_tools_path();
+    std::string get_executable_directory();
+
     // Whoever designed xdg-user-dirs is retarded. Why are some XDG variables environment variables
     // while others are in this pseudo shell config file ~/.config/user-dirs.dirs
     std::map<std::string, std::string> get_xdg_variables();
@@ -38,6 +44,8 @@ namespace gsr {
     int create_directory_recursive(char *path);
     bool file_get_content(const char *filepath, std::string &file_content);
     bool file_overwrite(const char *filepath, const std::string &data);
+    bool file_rename(const char *old_filepath, const char *new_filepath);
+    bool file_remove(const char *filepath);
     int64_t get_regular_file_size(const char *filepath);
 
     // Returns the path to the parent directory (ignoring trailing /)

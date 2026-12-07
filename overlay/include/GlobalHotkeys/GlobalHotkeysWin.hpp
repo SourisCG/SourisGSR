@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <unordered_map>
 #include <string>
+#include <vector>
 
 namespace gsr {
     class GlobalHotkeysWin : public GlobalHotkeys {
@@ -17,6 +18,7 @@ namespace gsr {
         void unbind_key_press(const std::string &id) override;
         void unbind_all_keys() override;
         void poll_events() override;
+        void enqueue_hotkey(int hotkey_id);
 
         HWND get_hwnd() const { return message_hwnd; }
 
@@ -35,6 +37,7 @@ namespace gsr {
         int next_hotkey_id = 1;
         std::unordered_map<std::string, BoundKey> bounds_by_id;
         std::unordered_map<int, std::string> id_by_hotkey_num;
+        std::vector<int> pending_hotkeys;
     };
 }
 
