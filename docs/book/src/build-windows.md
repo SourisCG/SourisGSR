@@ -21,8 +21,9 @@ Windows 10 is best-effort; Windows 11 22H2+ is the supported target. See
   `ffmpeg-master-latest-win64-gpl-shared`.
 - **C++/WinRT**: `cppwinrt` from vcpkg (manifest or
   `vcpkg install cppwinrt:x64-windows`).
-- **Overlay**: the upstream `mglpp` + `mgl` sources (not vendored) unless using
-  the bundled `overlay/win32_mglpp` backend.
+- **Overlay**: no external UI dependency checkout is needed on Windows. The
+  overlay uses the vendored `overlay/win32_mglpp` backend; upstream
+  `mglpp`/`mgl` are only required for the Linux overlay build.
 
 ## Environment variables
 
@@ -84,9 +85,11 @@ WASAPI, D3D11 scaling and NVENC/AMF/QSV/MF.
 
 ## Overlay build
 
+The Windows overlay uses the vendored `overlay/win32_mglpp` backend, so there
+are **no `mglpp`/`mgl` clones or submodules to fetch**. (Upstream `mglpp` is
+only needed by the Linux overlay.)
+
 ```powershell
-git clone --depth 1 https://repo.dec05eba.com/mglpp overlay/depends/mglpp
-git clone --depth 1 https://repo.dec05eba.com/mgl overlay/depends/mglpp/depends/mgl
 meson setup build-win/overlay overlay --vsenv --buildtype=release -Db_vscrt=md
 meson compile -C build-win/overlay
 meson test -C build-win/overlay --print-errorlogs

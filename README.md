@@ -127,7 +127,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_dist.ps1
 ```
 `build_dist.ps1` builds `sgsr.exe`, `sgsr-cli.exe`, `libsouris_gsr`/DLL,
 `sgsr-ui.exe` and helper tools, runs the core/overlay tests, then stages
-`dist\windows`. It also builds the SDK with `--features ffi`. See
+`dist\windows`. The Windows overlay uses the vendored `overlay/win32_mglpp`
+backend, so no `mglpp`/`mgl` clone is required (that is Linux-only). It also
+builds the SDK with `--features ffi`. See
 [`docs/book/src/build-windows.md`](docs/book/src/build-windows.md).
 
 Rust SDK (mock offline, engine with link):
