@@ -1,4 +1,5 @@
 #include "../../include/recorder/video_codec.h"
+#include "../../include/recorder/win_encoder_settings.h"
 #include "../../include/ffmpeg_utils.h"
 #include "../../include/log.h"
 
@@ -59,6 +60,26 @@ static bool codec_context_is_libvpx(const AVCodecContext *codec_context) {
         return false;
     return !codec_context->codec || !codec_context->codec->name || strstr(codec_context->codec->name, "qsv") == NULL;
 }
+
+#ifdef _WIN32
+static gsr_win_encoder_vendor win_vendor_from_gpu(gsr_gpu_vendor vendor) {
+    switch(vendor) {
+        case GSR_GPU_VENDOR_NVIDIA: return GSR_WIN_VENDOR_NVIDIA;
+        case GSR_GPU_VENDOR_AMD:    return GSR_WIN_VENDOR_AMD;
+        case GSR_GPU_VENDOR_INTEL:  return GSR_WIN_VENDOR_INTEL;
+        default:                    return GSR_WIN_VENDOR_OTHER;
+    }
+}
+
+static gsr_win_encoder_codec win_codec_from_id(enum AVCodecID codec_id) {
+    switch(codec_id) {
+        case AV_CODEC_ID_H264: return GSR_WIN_CODEC_H264;
+        case AV_CODEC_ID_HEVC: return GSR_WIN_CODEC_HEVC;
+        case AV_CODEC_ID_AV1:  return GSR_WIN_CODEC_AV1;
+        default:               return GSR_WIN_CODEC_OTHER;
+    }
+}
+#endif
 
 AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVCodec *codec, const gsr_egl *egl, const gsr_recorder_settings *settings, int width, int height) {
     const bool use_software_video_encoder = settings->video_encoder == GSR_VIDEO_ENCODER_HW_CPU;
@@ -387,14 +408,13 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         av_dict_set_int(&options, "cpu-used", 8, 0);
         av_dict_set_int(&options, "lag-in-frames", 0, 0);
     } else if(egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA) {
-        // TODO: These dont seem to be necessary
-        // av_dict_set_int(&options, "zerolatency", 1, 0);
-        // if(codec_context->codec_id == AV_CODEC_ID_AV1) {
-        //     av_dict_set(&options, "tune", "ll", 0);
-        // } else if(codec_context->codec_id == AV_CODEC_ID_H264 || codec_context->codec_id == AV_CODEC_ID_HEVC) {
-        //     av_dict_set(&options, "preset", "llhq", 0);
-        //     av_dict_set(&options, "tune", "ll", 0);
-        // }
+#ifdef _WIN32
+        /* NVENC: no lookahead, no B-frames, shallow surface queue. */
+        gsr_win_encoder_apply_low_latency(&options,
+            win_vendor_from_gpu(egl->gpu_info.vendor),
+            win_codec_from_id(codec_context->codec_id),
+            low_power, settings->tune == GSR_TUNE_QUALITY);
+#else
         av_dict_set(&options, "tune", "ll", 0);
         av_dict_set(&options, "delay", "0", 0);
         av_dict_set_int(&options, "forced-idr", 1, 0);
@@ -409,6 +429,7 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
                 av_dict_set_int(&options, "rc-lookahead", 0, 0);
                 break;
         }
+#endif
 
         if(codec_context->codec_id == AV_CODEC_ID_H264) {
             // TODO: h264 10bit?
@@ -445,10 +466,12 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
 
         // TODO: vp8/vp9 10bit
 #else
-        /* AMF/QSV/MediaFoundation: "low_power"/"async_depth"/"sei"/"tier" are
-           VAAPI/Vulkan-specific and cause avcodec_open2 to fail. Use the
-           encoder defaults plus the bitrate/global_quality fields set above. */
-        (void)low_power;
+        /* AMF/QSV/MediaFoundation: use per-vendor low-latency options instead
+           of VAAPI's low_power/async_depth/sei/tier. */
+        gsr_win_encoder_apply_low_latency(&options,
+            win_vendor_from_gpu(egl->gpu_info.vendor),
+            win_codec_from_id(codec_context->codec_id),
+            low_power, settings->tune == GSR_TUNE_QUALITY);
 #endif
     }
 

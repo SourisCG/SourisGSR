@@ -11,6 +11,8 @@
 #include <shobjidl_core.h>
 #include <new>
 #include <thread>
+#include <mutex>
+#include <atomic>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 
@@ -40,6 +42,15 @@ struct souris_wgc_session {
     GraphicsCaptureSession session{nullptr};
     winrt::Windows::Graphics::SizeInt32 last_size{0, 0};
     bool started = false;
+
+    /* FrameArrived is delivered on a free-threaded worker. Keep the newest
+       texture (3-buffer pool) so the recorder never polls TryGetNextFrame. */
+    std::mutex frame_mutex;
+    ID3D11Texture2D *latest_texture = nullptr;
+    std::atomic<uint64_t> published_frames{0};
+    winrt::event_token frame_token{};
+    bool frame_handler_attached = false;
+    int target_fps = 60;
 };
 
 static void ensure_winrt_apartment(void) {
@@ -82,7 +93,7 @@ static GraphicsCaptureItem item_from_monitor(HMONITOR monitor) {
 /* Common initialization shared by the HWND/monitor and picker paths so the
    D3D11/WinRT setup only lives in one place. */
 static bool wgc_create_device(souris_wgc_session *s) {
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
 #ifdef _DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
@@ -101,6 +112,45 @@ static bool wgc_create_device(souris_wgc_session *s) {
     return true;
 }
 
+static void wgc_publish_frame(souris_wgc_session *s) {
+    try {
+        auto frame = s->pool.TryGetNextFrame();
+        if (!frame)
+            return;
+        const auto content_size = frame.ContentSize();
+        if (content_size.Width > 0 && content_size.Height > 0 &&
+           (content_size.Width != s->last_size.Width || content_size.Height != s->last_size.Height)) {
+            /* 3 buffers: one being encoded, one in the pool, one in flight. */
+            s->pool.Recreate(s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, content_size);
+            s->last_size = content_size;
+        }
+        auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture.put())));
+        ID3D11Texture2D *raw = texture.detach();
+        {
+            std::lock_guard<std::mutex> lock(s->frame_mutex);
+            if (s->latest_texture)
+                s->latest_texture->Release();
+            s->latest_texture = raw;
+        }
+        s->published_frames.fetch_add(1, std::memory_order_release);
+    } catch (...) {
+    }
+}
+
+static void wgc_attach_frame_handler(souris_wgc_session *s) {
+    if (s->frame_handler_attached)
+        return;
+    try {
+        s->frame_token = s->pool.FrameArrived([s](const Direct3D11CaptureFramePool &, const winrt::Windows::Foundation::IInspectable &) {
+            wgc_publish_frame(s);
+        });
+        s->frame_handler_attached = true;
+    } catch (...) {
+    }
+}
+
 static bool wgc_init_from_item(souris_wgc_session *s, const GraphicsCaptureItem &item, int *out_width, int *out_height) {
     s->item = item;
     const auto size = s->item.Size();
@@ -111,8 +161,9 @@ static bool wgc_init_from_item(souris_wgc_session *s, const GraphicsCaptureItem 
         *out_height = size.Height;
     s->pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        2, size);
+        3, size);
     s->session = s->pool.CreateCaptureSession(s->item);
+    wgc_attach_frame_handler(s);
 
     /* Disable yellow capture border on Windows 11 (best-effort) */
     try {
@@ -419,6 +470,24 @@ void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled) 
     } catch (...) {}
 }
 
+void souris_wgc_session_set_min_update_interval(souris_wgc_session *s, int fps) {
+    if(!s || !s->session)
+        return;
+    if (fps <= 0) fps = 60;
+    s->target_fps = fps;
+    try {
+        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
+            winrt::Windows::Foundation::TimeSpan interval{ 10000000LL / fps }; /* 100 ns units */
+            s->session.MinUpdateInterval(interval);
+        }
+    } catch (...) {}
+}
+
+uint64_t souris_wgc_session_frame_id(souris_wgc_session *s) {
+    return s ? s->published_frames.load(std::memory_order_acquire) : 0;
+}
+
 void* souris_wgc_session_get_device(souris_wgc_session *s) {
     return s ? s->d3d_device.get() : nullptr;
 }
@@ -447,23 +516,14 @@ void souris_wgc_session_start(souris_wgc_session *s) {
 void* souris_wgc_session_acquire(souris_wgc_session *s) {
     if(!s || !s->started)
         return nullptr;
-    try {
-        auto frame = s->pool.TryGetNextFrame();
-        if(!frame)
-            return nullptr;
-        const auto content_size = frame.ContentSize();
-        if(content_size.Width > 0 && content_size.Height > 0 &&
-           (content_size.Width != s->last_size.Width || content_size.Height != s->last_size.Height)) {
-            s->pool.Recreate(s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content_size);
-            s->last_size = content_size;
-        }
-        auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-        winrt::com_ptr<ID3D11Texture2D> texture;
-        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture.put())));
-        return texture.detach();
-    } catch(...) {
-        return nullptr;
+    ID3D11Texture2D *texture = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s->frame_mutex);
+        texture = s->latest_texture;
+        if (texture)
+            texture->AddRef();
     }
+    return texture;
 }
 
 void souris_wgc_texture_release(void *texture) {
@@ -472,6 +532,21 @@ void souris_wgc_texture_release(void *texture) {
 }
 
 void souris_wgc_session_destroy(souris_wgc_session *s) {
+    if (!s)
+        return;
+    if (s->frame_handler_attached) {
+        try {
+            s->pool.FrameArrived(s->frame_token);
+        } catch (...) {}
+        s->frame_handler_attached = false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s->frame_mutex);
+        if (s->latest_texture) {
+            s->latest_texture->Release();
+            s->latest_texture = nullptr;
+        }
+    }
     delete s;
 }
 

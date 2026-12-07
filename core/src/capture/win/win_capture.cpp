@@ -2,6 +2,7 @@
 
 #include "../../../include/capture/win_capture.h"
 #include "../../../include/encoder/video/d3d11.h"
+#include "../../../include/platform/platform.h"
 #include "../../../include/log.h"
 #include "d3d11_scaler.h"
 #include <windows.h>
@@ -17,6 +18,8 @@ souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monit
 souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long owner_hwnd, int *out_width, int *out_height);
 souris_wgc_session* souris_wgc_session_create_from_picker_ex(unsigned long long owner_hwnd, int *out_width, int *out_height, int *out_result);
 void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled);
+void souris_wgc_session_set_min_update_interval(souris_wgc_session *s, int fps);
+uint64_t souris_wgc_session_frame_id(souris_wgc_session *s);
 void* souris_wgc_session_get_device(souris_wgc_session *s);
 void* souris_wgc_session_get_context(souris_wgc_session *s);
 void souris_wgc_session_get_content_size(souris_wgc_session *s, int *out_width, int *out_height);
@@ -30,6 +33,8 @@ souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_widt
 void* souris_dxgi_session_get_device(souris_dxgi_session *s);
 void* souris_dxgi_session_get_context(souris_dxgi_session *s);
 void* souris_dxgi_session_acquire(souris_dxgi_session *s, int timeout_ms);
+void souris_dxgi_session_set_target_fps(souris_dxgi_session *s, int fps);
+void souris_dxgi_session_set_cursor_enabled(souris_dxgi_session *s, bool enabled);
 void souris_dxgi_frame_release(void *texture);
 void souris_dxgi_session_destroy(souris_dxgi_session *s);
 
@@ -50,6 +55,18 @@ typedef struct {
     int width;
     int height;
     bool using_wgc;
+    /* Damage tracking: WGC delivers frames even when content is static, so a
+       cheap fingerprint avoids re-encoding and burning NVENC bandwidth. */
+    bool pending_damage;
+    bool has_last_hash;
+    uint64_t last_hash;
+    uint64_t last_wgc_frame_id;
+    ID3D11Texture2D *pending_tex;
+    uint64_t frames_captured;
+    uint64_t frames_damaged;
+    uint64_t scaler_time_ns;
+    platform_mmcss_token mmcss;
+    bool mmcss_registered;
 } gsr_capture_win_priv;
 
 static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture_metadata) {
@@ -57,6 +74,15 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
     priv->width = 0;
     priv->height = 0;
     priv->using_wgc = false;
+    priv->pending_damage = true;
+    priv->has_last_hash = false;
+    priv->last_hash = 0;
+    priv->last_wgc_frame_id = 0;
+    priv->pending_tex = NULL;
+    priv->frames_captured = 0;
+    priv->frames_damaged = 0;
+    priv->scaler_time_ns = 0;
+    priv->mmcss_registered = platform_thread_begin_mmcss("Video", &priv->mmcss);
 
     if (priv->params.use_picker) {
         if (souris_wgc_is_supported() != 0) {
@@ -115,12 +141,22 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
         priv->using_wgc = false;
         priv->d3d_device = (ID3D11Device*)souris_dxgi_session_get_device(priv->dxgi);
         priv->d3d_context = (ID3D11DeviceContext*)souris_dxgi_session_get_context(priv->dxgi);
+        souris_dxgi_session_set_target_fps(priv->dxgi, priv->params.fps);
+        souris_dxgi_session_set_cursor_enabled(priv->dxgi, priv->params.record_cursor);
         gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: started DXGI desktop duplication (%dx%d, monitor=%d)",
                 priv->width, priv->height, priv->params.monitor_index);
     }
 
     if (priv->d3d_device && priv->d3d_context) {
         priv->scaler = souris_d3d11_scaler_create(priv->d3d_device, priv->d3d_context);
+        if (priv->scaler)
+            souris_d3d11_scaler_set_color_range(priv->scaler, priv->params.full_range);
+        /* Let the encoder wrap this exact device for GPU->GPU frame copies. */
+        gsr_video_encoder_d3d11_set_capture_device(priv->d3d_device, priv->d3d_context);
+    }
+    if (priv->using_wgc && priv->wgc) {
+        souris_wgc_session_set_min_update_interval(priv->wgc, priv->params.fps);
+        souris_wgc_session_set_cursor_enabled(priv->wgc, priv->params.record_cursor);
     }
 
     priv->has_region = false;
@@ -160,13 +196,16 @@ static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *captu
     gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
     ID3D11Texture2D *raw_tex = NULL;
 
-    if (priv->using_wgc && priv->wgc) {
+    if (priv->pending_tex) {
+        raw_tex = priv->pending_tex;
+        priv->pending_tex = NULL;
+    } else if (priv->using_wgc && priv->wgc) {
         raw_tex = (ID3D11Texture2D*)souris_wgc_session_acquire(priv->wgc);
         if (!raw_tex) {
             return 1; /* No frame available yet */
         }
     } else if (priv->dxgi) {
-        raw_tex = (ID3D11Texture2D*)souris_dxgi_session_acquire(priv->dxgi, 16);
+        raw_tex = (ID3D11Texture2D*)souris_dxgi_session_acquire(priv->dxgi, -1);
         if (!raw_tex) {
             return 1; /* Timeout / no new frame */
         }
@@ -244,21 +283,90 @@ static int gsr_capture_win_capture(gsr_capture *cap, gsr_capture_metadata *captu
 
     ID3D11Texture2D *out_tex = src_for_scaler;
     if (priv->scaler) {
+        const double scaler_start = platform_clock_get_monotonic_seconds();
         ID3D11Texture2D *scaled = souris_d3d11_scaler_process(
             priv->scaler, src_for_scaler, dst_w, dst_h,
             (souris_scaler_mode_t)priv->params.scaler_mode, priv->params.cas_sharpness,
-            SOURIS_D3D11_OUTPUT_NV12);
+            priv->params.ten_bit ? SOURIS_D3D11_OUTPUT_P010 : SOURIS_D3D11_OUTPUT_NV12);
+        priv->scaler_time_ns = (uint64_t)((platform_clock_get_monotonic_seconds() - scaler_start) * 1e9);
         if (scaled) {
             out_tex = scaled;
         }
     }
 
     gsr_video_encoder_d3d11_submit_texture(priv->d3d_device, priv->d3d_context, out_tex);
+    ++priv->frames_captured;
+    if (priv->pending_damage)
+        ++priv->frames_damaged;
 
     if (priv->using_wgc) {
         souris_wgc_texture_release(raw_tex);
     }
     return 0;
+}
+
+/* Fingerprint the newest WGC frame. WGC has no dirty-rect API, so a 64x40
+   downscale hash is the cheapest reliable "did anything change" signal. */
+static bool gsr_capture_win_hash_damage(gsr_capture_win_priv *priv, ID3D11Texture2D *tex) {
+    if (!priv->scaler || !tex)
+        return true;
+    uint64_t hash = 0;
+    if (!souris_d3d11_scaler_hash_texture(priv->scaler, tex, &hash))
+        return true; /* cannot fingerprint: assume damaged */
+    const bool damaged = !priv->has_last_hash || hash != priv->last_hash;
+    priv->last_hash = hash;
+    priv->has_last_hash = true;
+    return damaged;
+}
+
+static bool gsr_capture_win_is_damaged(gsr_capture *cap) {
+    gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
+    if (priv->pending_damage)
+        return true;
+
+    if (priv->using_wgc && priv->wgc) {
+        const uint64_t frame_id = souris_wgc_session_frame_id(priv->wgc);
+        if (frame_id == priv->last_wgc_frame_id)
+            return false;
+        priv->last_wgc_frame_id = frame_id;
+
+        ID3D11Texture2D *tex = (ID3D11Texture2D*)souris_wgc_session_acquire(priv->wgc);
+        if (!tex)
+            return false;
+        priv->pending_damage = gsr_capture_win_hash_damage(priv, tex);
+        souris_wgc_texture_release(tex);
+        return priv->pending_damage;
+    }
+
+    if (priv->dxgi) {
+        ID3D11Texture2D *tex = (ID3D11Texture2D*)souris_dxgi_session_acquire(priv->dxgi, 0);
+        if (!tex)
+            return false;
+        /* Keep the already-copied DXGI frame for the capture call. */
+        priv->pending_tex = tex;
+        priv->pending_damage = true;
+        return true;
+    }
+    return true;
+}
+
+static void gsr_capture_win_clear_damage(gsr_capture *cap) {
+    gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
+    priv->pending_damage = false;
+}
+
+bool souris_win_capture_get_stats(gsr_capture *cap, souris_win_capture_stats *out_stats) {
+    if (!cap || !out_stats)
+        return false;
+    gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
+    if (!priv)
+        return false;
+    out_stats->frames_captured = priv->frames_captured;
+    out_stats->frames_damaged = priv->frames_damaged;
+    out_stats->scaler_time_ns = priv->scaler_time_ns;
+    out_stats->using_wgc = priv->using_wgc;
+    out_stats->zero_copy_hint = priv->d3d_device != NULL;
+    return true;
 }
 
 static bool gsr_capture_win_should_stop(gsr_capture *cap, bool *err) {
@@ -278,6 +386,12 @@ static void gsr_capture_win_destroy(gsr_capture *cap) {
     gsr_video_encoder_d3d11_submit_texture(NULL, NULL, NULL);
     gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
     if (priv) {
+        gsr_video_encoder_d3d11_set_capture_device(NULL, NULL);
+        if (priv->mmcss_registered) {
+            platform_thread_end_mmcss(&priv->mmcss);
+            priv->mmcss_registered = false;
+        }
+        priv->pending_tex = NULL;
         if (priv->crop_tex) {
             priv->crop_tex->Release();
             priv->crop_tex = NULL;
@@ -315,6 +429,8 @@ gsr_capture* gsr_capture_win_create(const souris_win_capture_params *params) {
     cap->start = gsr_capture_win_start;
     cap->capture = gsr_capture_win_capture;
     cap->should_stop = gsr_capture_win_should_stop;
+    cap->is_damaged = gsr_capture_win_is_damaged;
+    cap->clear_damage = gsr_capture_win_clear_damage;
     cap->destroy = gsr_capture_win_destroy;
     return cap;
 }

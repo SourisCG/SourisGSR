@@ -16,34 +16,46 @@
 #include <stddef.h>
 #include <wchar.h>
 #include <bcrypt.h>
+#include <avrt.h>
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "avrt.lib")
 
 /* -------------------------------------------------------------------------- */
 /* Timing & Sleep                                                             */
 /* -------------------------------------------------------------------------- */
-/* Ask Windows for 1ms timer resolution once; otherwise Sleep(1) and the
-   recorder frame pacing round up to the default 15.6ms scheduler tick. */
-static void platform_timer_cleanup(void) {
-    timeEndPeriod(1);
-}
+/* A single waitable timer per thread keeps frame pacing accurate without
+   calling timeBeginPeriod, which would change the scheduler tick for the
+   whole process (and every other application on the system). */
+#define SOURIS_CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002UL
 
-static BOOL CALLBACK platform_timer_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
-    (void)once;
-    (void)param;
-    (void)ctx;
-    timeBeginPeriod(1);
-    atexit(platform_timer_cleanup);
-    return TRUE;
-}
+typedef struct {
+    HANDLE handle;
+} timer_slot_t;
 
-static void platform_enable_high_resolution_timer(void) {
-    static INIT_ONCE timer_once = INIT_ONCE_STATIC_INIT;
-    InitOnceExecuteOnce(&timer_once, platform_timer_init_cb, NULL, NULL);
+static __declspec(thread) timer_slot_t g_thread_timer = { NULL };
+
+static HANDLE platform_thread_waitable_timer(void) {
+    if (g_thread_timer.handle)
+        return g_thread_timer.handle;
+
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    typedef HANDLE (WINAPI *create_waitable_timer_ex_fn)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+    create_waitable_timer_ex_fn create_timer_ex = kernel32
+        ? (create_waitable_timer_ex_fn)GetProcAddress(kernel32, "CreateWaitableTimerExW")
+        : NULL;
+
+    if (create_timer_ex) {
+        g_thread_timer.handle = create_timer_ex(NULL, NULL,
+            SOURIS_CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    if (!g_thread_timer.handle)
+        g_thread_timer.handle = CreateWaitableTimerW(NULL, FALSE, NULL);
+    return g_thread_timer.handle;
 }
 
 static BOOL CALLBACK platform_qpc_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
@@ -67,12 +79,35 @@ double platform_clock_get_monotonic_seconds(void) {
     return (double)now.QuadPart / (double)freq.QuadPart;
 }
 
+void platform_sleep_seconds(double seconds) {
+    if (seconds <= 0.0)
+        return;
+
+    /* Relative due time is negative, in 100 ns units. Round up so we never
+       wake before the requested deadline. */
+    LONGLONG due_100ns = (LONGLONG)(seconds * 10000000.0 + 0.999);
+    if (due_100ns < 1)
+        due_100ns = 1;
+
+    HANDLE timer = platform_thread_waitable_timer();
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -due_100ns;
+        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(timer, INFINITE);
+            return;
+        }
+    }
+
+    /* Fallback: Sleep rounds up to the next scheduler tick. */
+    DWORD ms = (DWORD)((due_100ns + 9999) / 10000);
+    if (ms == 0) ms = 1;
+    Sleep(ms);
+}
+
 void platform_usleep(uint64_t microseconds) {
     if (microseconds == 0) return;
-    platform_enable_high_resolution_timer();
-    DWORD ms = (DWORD)(microseconds / 1000);
-    if (ms == 0) ms = 1; /* Best effort minimum resolution */
-    Sleep(ms);
+    platform_sleep_seconds((double)microseconds / 1000000.0);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -392,6 +427,70 @@ void platform_mutex_unlock(platform_mutex_t *mutex) {
 
 void platform_mutex_destroy(platform_mutex_t *mutex) {
     if (mutex) DeleteCriticalSection(mutex);
+}
+
+void platform_condvar_init(platform_condvar_t *condvar) {
+    if (condvar) InitializeConditionVariable(condvar);
+}
+
+bool platform_condvar_wait(platform_condvar_t *condvar, platform_mutex_t *mutex, int timeout_ms) {
+    if (!condvar || !mutex) return false;
+    if (timeout_ms <= 0) {
+        return SleepConditionVariableCS(condvar, mutex, INFINITE) != 0;
+    }
+    return SleepConditionVariableCS(condvar, mutex, (DWORD)timeout_ms) != 0;
+}
+
+void platform_condvar_signal(platform_condvar_t *condvar) {
+    if (condvar) WakeConditionVariable(condvar);
+}
+
+void platform_condvar_broadcast(platform_condvar_t *condvar) {
+    if (condvar) WakeAllConditionVariable(condvar);
+}
+
+void platform_condvar_destroy(platform_condvar_t *condvar) {
+    (void)condvar;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Thread scheduling (MMCSS)                                                  */
+/* -------------------------------------------------------------------------- */
+bool platform_thread_begin_mmcss(const char *task_name, platform_mmcss_token *token) {
+    if (token) *token = NULL;
+
+    /* Never use REALTIME_PRIORITY_CLASS / THREAD_PRIORITY_TIME_CRITICAL:
+       starving the desktop compositor causes dropped frames and input lag. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+
+    WCHAR wide_name[32];
+    const char *name = task_name ? task_name : "Video";
+    if (strcmp(name, "Audio") == 0)
+        name = "Audio";
+    else if (strcmp(name, "Capture") == 0)
+        name = "Capture";
+    else if (strcmp(name, "Games") == 0)
+        name = "Games";
+    else
+        name = "Video";
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, (int)(sizeof(wide_name) / sizeof(wide_name[0])));
+
+    DWORD task_index = 0;
+    HANDLE handle = AvSetMmThreadCharacteristicsW(wide_name, &task_index);
+    if (!handle)
+        return false;
+
+    AvSetMmThreadPriority(handle, AVRT_PRIORITY_HIGH);
+    if (token)
+        *token = handle;
+    return true;
+}
+
+void platform_thread_end_mmcss(platform_mmcss_token *token) {
+    if (!token || !*token)
+        return;
+    AvRevertMmThreadCharacteristics(*token);
+    *token = NULL;
 }
 
 /* -------------------------------------------------------------------------- */

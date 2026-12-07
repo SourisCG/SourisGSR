@@ -496,7 +496,13 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
     }
 
     w->event = CreateEvent(NULL, FALSE, FALSE, NULL);
-    hr = w->client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, 100 * 10000, 0, w->mix_format, NULL);
+    /* ~20 ms shared-mode buffer keeps latency low without fighting the
+       engine period. Some drivers reject an explicit duration; fall back to
+       the default engine period (0) in that case. */
+    hr = w->client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, 20 * 10000, 0, w->mix_format, NULL);
+    if (FAILED(hr)) {
+        hr = w->client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, 0, 0, w->mix_format, NULL);
+    }
     if (FAILED(hr)) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "sound_device_get_by_name: IAudioClient::Initialize failed: 0x%08X", (unsigned int)hr);
         wasapi_free(w);
@@ -605,7 +611,7 @@ int sound_device_read_next_chunk(SoundDevice *device, void **buffer, double time
     while (w->staging_bytes < needed_bytes) {
         DWORD wait_res = WaitForSingleObject(w->event, timeout_ms);
         if (wait_res != WAIT_OBJECT_0) {
-            break; // Timeout or error, fill remainder with silence
+            break; // Timeout or error
         }
 
         UINT32 packet_length = 0;
@@ -677,7 +683,9 @@ int sound_device_read_next_chunk(SoundDevice *device, void **buffer, double time
             memmove(w->staging_buffer, w->staging_buffer + needed_bytes, w->staging_bytes);
         }
     } else {
-        // Not enough data arrived: copy available, pad remainder with silence
+        /* The caller expects a full frame. Only the remainder is padded; a
+           packet that never arrived is still exposed as its real duration via
+           the recorder's missing-frame compensation. */
         if (w->staging_bytes > 0) {
             memcpy(w->output_buffer, w->staging_buffer, w->staging_bytes);
         }

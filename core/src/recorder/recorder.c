@@ -7,7 +7,12 @@
 #include "../../include/recorder/replay_save.h"
 #include "../../include/recorder/audio_capture.h"
 #include "../../include/recorder/recording_clock.h"
+#include "../../include/recorder/frame_pacing.h"
+#include "../../include/recorder/perf_metrics.h"
 #include "../../include/recorder/screenshot.h"
+#ifdef _WIN32
+#include "../../include/capture/win_capture.h"
+#endif
 #include "../../include/encoder/encoder.h"
 #include "../../include/encoder/video/video.h"
 #include "../../include/window/window.h"
@@ -93,6 +98,9 @@ struct gsr_recorder {
     double fps_start_time;
     int fps_counter;
     int damage_fps_counter;
+    gsr_perf_metrics perf_metrics;
+    uint64_t perf_last_dropped;
+    uint64_t perf_last_mux_ns;
     bool paused;
     double record_start_time;
     int64_t video_pts_counter;
@@ -541,10 +549,18 @@ static void recorder_update_fps_counters(gsr_recorder *self) {
     //const double frame_timer_elapsed = time_now - frame_timer_start;
     const double elapsed = time_now - self->fps_start_time;
     if (elapsed >= 1.0) {
-        if(self->settings.verbose) {
-            gsr_log(GSR_LOG_LEVEL_INFO, "update fps: %d, damage fps: %d", self->fps_counter, self->damage_fps_counter);
-        }
         self->fps_start_time = time_now;
+
+        gsr_perf_metrics_report report;
+        if(gsr_perf_metrics_collect(&self->perf_metrics, time_now, 1.0, &report) && self->settings.verbose) {
+            gsr_log(GSR_LOG_LEVEL_INFO,
+                    "update fps: %d, damage fps: %d, captured: %.1f/s, encoded: %.1f/s, dup: %.1f/s, drops: %.1f/s, queue: %llu, capture: %.2f ms, scaler: %.2f ms, encode: %.2f ms, mux: %.2f ms",
+                    self->fps_counter, self->damage_fps_counter,
+                    report.capture_fps, report.encode_fps, report.duplicate_fps, report.drop_fps,
+                    (unsigned long long)report.max_queue_depth,
+                    report.capture_ms, report.scaler_ms, report.encode_ms, report.mux_ms);
+        }
+
         self->fps_counter = 0;
         self->damage_fps_counter = 0;
     }
@@ -593,7 +609,7 @@ static void recorder_update_frame_hdr_metadata(gsr_recorder *self) {
 static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) {
     const double this_video_frame_time = gsr_recording_clock_get_time(self->recording_clock);
     const int64_t expected_frames = floor((this_video_frame_time - self->record_start_time) / self->target_fps);
-    const int64_t num_missed_frames = expected_frames - self->video_pts_counter;
+    int64_t num_missed_frames = expected_frames - self->video_pts_counter;
 
     if(damaged && num_missed_frames >= 1 && !self->paused) {
         gsr_video_encoder_prepare_frame(self->video_encoder, self->video_frame, &self->color_conversion);
@@ -603,6 +619,7 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
 
         gsr_capture_deps_update_kms(self->capture_deps);
 
+        const double capture_start = platform_clock_get_monotonic_seconds();
         bool capture_has_synchronous_task = false;
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
             gsr_video_source *video_source = &self->video_sources->items[video_source_index];
@@ -637,6 +654,17 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
         }
 
         gsr_capture_deps_cleanup_kms_fds(self->capture_deps);
+        const double capture_end = platform_clock_get_monotonic_seconds();
+        gsr_perf_metrics_add_capture(&self->perf_metrics,
+            (uint64_t)((capture_end - capture_start) * 1e9));
+#ifdef _WIN32
+        /* The Windows capture backend times the GPU scaler separately. */
+        for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
+            souris_win_capture_stats capture_stats;
+            if(souris_win_capture_get_stats(self->video_sources->items[video_source_index].capture, &capture_stats))
+                gsr_perf_metrics_add_scaler(&self->perf_metrics, capture_stats.scaler_time_ns);
+        }
+#endif
 
 #ifndef _WIN32
         if(self->plugins.num_plugins > 0) {
@@ -667,8 +695,19 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
         if(self->hdr)
             recorder_update_frame_hdr_metadata(self);
 
+        /* Cap catch-up: encoding a large backlog makes the next frame later,
+           growing the backlog forever. Advance pts past the stale frames. */
+        if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT &&
+           num_missed_frames > GSR_FRAME_PACING_MAX_CATCHUP) {
+            const int64_t skipped = num_missed_frames - GSR_FRAME_PACING_MAX_CATCHUP;
+            self->video_pts_counter += skipped;
+            num_missed_frames = GSR_FRAME_PACING_MAX_CATCHUP;
+            gsr_perf_metrics_add_dropped_packets(&self->perf_metrics, (uint64_t)skipped);
+        }
+
         // TODO: Check if duplicate frame can be saved just by writing it with a different pts instead of sending it again
         const int num_frames_to_encode = self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT ? num_missed_frames : 1;
+        const double encode_start = platform_clock_get_monotonic_seconds();
         for(int i = 0; i < num_frames_to_encode; ++i) {
             if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT) {
                 self->video_frame->pts = self->video_pts_counter + i;
@@ -697,8 +736,27 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
                 self->video_frame->pict_type = AV_PICTURE_TYPE_NONE;
             }
         }
+        const double encode_end = platform_clock_get_monotonic_seconds();
+        gsr_perf_metrics_add_encode(&self->perf_metrics, (uint64_t)((encode_end - encode_start) * 1e9));
+        if(num_frames_to_encode > 1)
+            gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)(num_frames_to_encode - 1));
 
         self->video_pts_counter += num_missed_frames;
+    }
+
+    /* Writer queue depth/drops are cheap atomics on the encode path. */
+    if(self->encoder_initialized) {
+        gsr_perf_metrics_set_queue_depth(&self->perf_metrics, gsr_encoder_get_queue_depth(&self->encoder));
+        const uint64_t dropped = gsr_encoder_get_dropped_packets(&self->encoder);
+        if(dropped > self->perf_last_dropped) {
+            gsr_perf_metrics_add_dropped_packets(&self->perf_metrics, dropped - self->perf_last_dropped);
+            self->perf_last_dropped = dropped;
+        }
+        const uint64_t mux_ns = gsr_encoder_get_mux_time_ns(&self->encoder);
+        if(mux_ns > self->perf_last_mux_ns) {
+            gsr_perf_metrics_add_mux(&self->perf_metrics, mux_ns - self->perf_last_mux_ns);
+            self->perf_last_mux_ns = mux_ns;
+        }
     }
 }
 
@@ -839,27 +897,17 @@ static void recorder_tick_video(gsr_recorder *self) {
 
 static void recorder_sleep_until_next_frame(gsr_recorder *self) {
     if(self->audio_only) {
-        av_usleep(20.0 * 1000.0); // 20 milliseconds
+        platform_sleep_seconds(0.020);
         return;
     }
 
-    const double time_at_frame_end = gsr_recording_clock_get_time(self->recording_clock);
-    const double time_elapsed_total = time_at_frame_end - self->record_start_time;
-    const int64_t frames_elapsed = floor(time_elapsed_total / self->target_fps);
-    const double time_at_next_frame = (frames_elapsed + 1) * self->target_fps;
-    double time_to_next_frame = time_at_next_frame - time_elapsed_total;
-    if(time_to_next_frame > self->target_fps)
-        time_to_next_frame = self->target_fps;
-    const int64_t end_num_missed_frames = frames_elapsed - self->video_pts_counter;
+    const double now = gsr_recording_clock_get_time(self->recording_clock);
+    const gsr_frame_pacing_result pacing = gsr_frame_pacing_compute(
+        now, self->record_start_time, 1.0 / self->target_fps, self->video_pts_counter,
+        self->paused, self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONTENT);
 
-    if(time_to_next_frame > 0.0 && end_num_missed_frames <= 0)
-        av_usleep(time_to_next_frame * 1000.0 * 1000.0);
-    else {
-        if(self->paused)
-            av_usleep(20.0 * 1000.0); // 20 milliseconds
-        else if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONTENT)
-            av_usleep(2.8 * 1000.0); // 2.8 milliseconds
-    }
+    if(pacing.delay_seconds > 0.0)
+        platform_sleep_seconds(pacing.delay_seconds);
 }
 
 int gsr_recorder_run(gsr_recorder *self) {
@@ -867,6 +915,9 @@ int gsr_recorder_run(gsr_recorder *self) {
     //double frame_timer_start = self->fps_start_time;
     self->fps_counter = 0;
     self->damage_fps_counter = 0;
+    gsr_perf_metrics_init(&self->perf_metrics, self->fps_start_time);
+    self->perf_last_dropped = 0;
+    self->perf_last_mux_ns = 0;
 
     self->paused = false;
     self->replay_recording = false;
@@ -918,6 +969,8 @@ static void gsr_recorder_flush_video(gsr_recorder *self) {
 
     if(avcodec_send_frame(self->video_codec_context, NULL) >= 0)
         gsr_encoder_receive_packets(&self->encoder, self->video_codec_context, self->video_frame->pts, GSR_VIDEO_STREAM_INDEX);
+    /* Drain muxer writes before the caller closes headers/trailers. */
+    gsr_encoder_flush(&self->encoder);
 }
 
 static void gsr_recorder_stop_recording(gsr_recorder *self) {
@@ -936,6 +989,9 @@ static void gsr_recorder_stop_recording(gsr_recorder *self) {
 
     gsr_audio_capture_join_threads(&self->audio_capture);
     gsr_audio_capture_flush(&self->audio_capture);
+    /* Audio packets were queued after the video flush; drain them before the
+       trailer is written. */
+    gsr_encoder_flush(&self->encoder);
 
     if(self->replay_recording_output.av_format_context) {
         for(size_t i = 0; i < self->num_replay_recording_items; ++i) {

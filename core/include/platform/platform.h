@@ -27,13 +27,19 @@ extern "C" {
     #include <windows.h>
     typedef HANDLE platform_thread_t;
     typedef CRITICAL_SECTION platform_mutex_t;
+    typedef CONDITION_VARIABLE platform_condvar_t;
     typedef uintptr_t platform_socket_t;
+    /* MMCSS token: the task handle returned by AvSetMmThreadCharacteristicsW.
+       A null handle means MMCSS was unavailable and the caller should keep
+       running with just the OS fallback priority. */
+    typedef HANDLE platform_mmcss_token;
     #define SOURIS_INVALID_SOCKET ((platform_socket_t)(~0))
 #else
     #include <pthread.h>
     typedef pthread_t platform_thread_t;
     typedef pthread_mutex_t platform_mutex_t;
-    typedef int platform_socket_t;
+    typedef pthread_cond_t platform_condvar_t;
+    typedef int platform_mmcss_token;
     #define SOURIS_INVALID_SOCKET (-1)
 #endif
 
@@ -42,6 +48,10 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 double platform_clock_get_monotonic_seconds(void);
 void platform_usleep(uint64_t microseconds);
+/* High resolution sleep. On Windows this uses a waitable timer created with
+   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION so the recorder can pace frames
+   without raising the process-global timer resolution (timeBeginPeriod). */
+void platform_sleep_seconds(double seconds);
 
 /* -------------------------------------------------------------------------- */
 /* Random numbers                                                             */
@@ -76,6 +86,24 @@ void platform_mutex_init(platform_mutex_t *mutex);
 void platform_mutex_lock(platform_mutex_t *mutex);
 void platform_mutex_unlock(platform_mutex_t *mutex);
 void platform_mutex_destroy(platform_mutex_t *mutex);
+
+void platform_condvar_init(platform_condvar_t *condvar);
+/* Waits for the condition variable. |timeout_ms| <= 0 waits forever.
+   Returns true if signalled, false on timeout/error. */
+bool platform_condvar_wait(platform_condvar_t *condvar, platform_mutex_t *mutex, int timeout_ms);
+void platform_condvar_signal(platform_condvar_t *condvar);
+void platform_condvar_broadcast(platform_condvar_t *condvar);
+void platform_condvar_destroy(platform_condvar_t *condvar);
+
+/* -------------------------------------------------------------------------- */
+/* Thread scheduling (MMCSS on Windows, no-op on Linux)                       */
+/* -------------------------------------------------------------------------- */
+/* Registers the current thread with the Multimedia Class Scheduler Service.
+   |task_name| is "Video", "Audio", "Capture" or "Games"; unknown names fall
+   back to "Video". Boosts the thread to HIGHEST priority (never realtime).
+   Returns false when MMCSS is unavailable; the thread is still usable. */
+bool platform_thread_begin_mmcss(const char *task_name, platform_mmcss_token *token);
+void platform_thread_end_mmcss(platform_mmcss_token *token);
 
 /* -------------------------------------------------------------------------- */
 /* Console & Process Signals                                                  */

@@ -25,6 +25,7 @@ endif
 src_lib = [
     'src/capture/capture.c',
     'src/encoder/encoder.c',
+    'src/encoder/packet_queue.c',
     'src/encoder/video/video.c',
     'src/encoder/video/software.c',
     'src/encoder/video/d3d11.c',
@@ -44,6 +45,9 @@ src_lib = [
     'src/recorder/audio_capture.c',
     'src/recorder/audio_resampler.c',
     'src/recorder/recording_clock.c',
+    'src/recorder/frame_pacing.c',
+    'src/recorder/perf_metrics.c',
+    'src/recorder/win_encoder_settings.c',
     'src/recorder/muxer.c',
     'src/recorder/replay_save.c',
     'src/recorder/screenshot.c',
@@ -263,6 +267,26 @@ test_scaler = executable('test-scaler', ['tests/test_scaler.c', 'src/souris_scal
     include_directories : include_directories('include'))
 test('scaler downscale + CAS + bitrate', test_scaler)
 
+test_frame_pacing = executable('test-recorder-timing', ['tests/test_recorder_timing.c', 'src/recorder/frame_pacing.c'],
+    dependencies : [m_dep],
+    include_directories : include_directories('include'))
+test('recorder frame pacing 60/144/240, behind, pause, content', test_frame_pacing)
+
+test_perf_metrics = executable('test-perf-metrics', ['tests/test_perf_metrics.c', 'src/recorder/perf_metrics.c'],
+    dependencies : [m_dep],
+    include_directories : include_directories('include'))
+test('recording metrics counters and per-second rates', test_perf_metrics)
+
+packet_queue_platform_src = is_windows ? 'src/platform/platform_windows.c' : 'src/platform/platform_linux.c'
+packet_queue_deps = [m_dep, dependency('libavcodec'), dependency('threads')]
+if is_windows
+    packet_queue_deps += [cc.find_library('ws2_32'), cc.find_library('shell32'), cc.find_library('bcrypt'), cc.find_library('winmm'), cc.find_library('avrt')]
+endif
+test_packet_queue = executable('test-packet-queue', ['tests/test_packet_queue.c', 'src/encoder/packet_queue.c', packet_queue_platform_src],
+    dependencies : packet_queue_deps,
+    include_directories : include_directories('include'))
+test('bounded writer queue backpressure and shutdown', test_packet_queue)
+
 test_window_list = executable('test-window-list', ['tests/test_window_list.c', 'src/souris_window_list.c'],
     include_directories : include_directories('include'))
 test('window list and monitor enumeration', test_window_list)
@@ -324,7 +348,7 @@ if is_windows
         include_directories : include_directories('include'))
     test('win32 window and monitor enumeration', test_win32_window)
 
-    win_cap_deps = [m_dep, win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), win_c.find_library('dxguid'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('windowsapp'), dependency('libavutil'), dependency('libavcodec')]
+    win_cap_deps = [m_dep, win_cpp.find_library('d3d11'), win_cpp.find_library('dxgi'), win_c.find_library('dxguid'), win_cpp.find_library('ole32'), win_cpp.find_library('user32'), win_cpp.find_library('windowsapp'), win_c.find_library('ws2_32'), win_c.find_library('shell32'), win_c.find_library('bcrypt'), win_c.find_library('winmm'), win_c.find_library('avrt'), dependency('libavutil'), dependency('libavcodec')]
     test_capture_win = executable('test-capture-win', [
         'tests/test_capture_win.cpp',
         'src/capture/win/wgc.cpp',
@@ -337,6 +361,7 @@ if is_windows
         'src/encoder/video/souris_win_encode.c',
         'src/codec_query/win.c',
         'src/souris_scaler.c',
+        'src/platform/platform_windows.c',
         'src/log.c'
     ],
         dependencies : win_cap_deps,
@@ -347,6 +372,7 @@ if is_windows
         'tests/test_encoder_win.c',
         'src/codec_query/win.c',
         'src/encoder/video/souris_win_encode.c',
+        'src/recorder/win_encoder_settings.c',
         'src/log.c'
     ],
         dependencies : [m_dep, dependency('libavutil'), dependency('libavcodec')],

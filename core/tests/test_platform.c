@@ -112,6 +112,74 @@ static void test_threads_and_mutex(void) {
     printf("OK (counter: %d)\n", g_shared_counter);
 }
 
+static void test_high_resolution_sleep(void) {
+    printf("[test] high_resolution_sleep... ");
+    double t1 = platform_clock_get_monotonic_seconds();
+    platform_sleep_seconds(0.005); /* 5 ms */
+    double t2 = platform_clock_get_monotonic_seconds();
+    assert(t2 > t1);
+    /* Never wake early, and do not overshoot by more than a scheduler tick. */
+    assert((t2 - t1) >= 0.0045);
+    assert((t2 - t1) < 0.060);
+    printf("OK (elapsed: %.4f s)\n", t2 - t1);
+}
+
+static platform_mutex_t g_cond_mutex;
+static platform_condvar_t g_cond;
+static int g_cond_ready = 0;
+
+static void* condvar_worker(void *arg) {
+    (void)arg;
+    platform_usleep(15000);
+    platform_mutex_lock(&g_cond_mutex);
+    g_cond_ready = 1;
+    platform_condvar_signal(&g_cond);
+    platform_mutex_unlock(&g_cond_mutex);
+    return NULL;
+}
+
+static void test_condvar(void) {
+    printf("[test] condvar... ");
+    platform_mutex_init(&g_cond_mutex);
+    platform_condvar_init(&g_cond);
+    g_cond_ready = 0;
+
+    platform_thread_t thread;
+    assert(platform_thread_create(&thread, condvar_worker, NULL));
+
+    platform_mutex_lock(&g_cond_mutex);
+    while (!g_cond_ready) {
+        /* Timed waits must also work; the loop handles spurious wakeups. */
+        (void)platform_condvar_wait(&g_cond, &g_cond_mutex, 100);
+    }
+    platform_mutex_unlock(&g_cond_mutex);
+
+    assert(platform_thread_join(thread, NULL));
+    platform_condvar_destroy(&g_cond);
+    platform_mutex_destroy(&g_cond_mutex);
+    printf("OK\n");
+}
+
+static void test_mmcss(void) {
+    printf("[test] mmcss... ");
+    platform_mmcss_token token = 0;
+    const bool registered = platform_thread_begin_mmcss("Audio", &token);
+    /* MMCSS may be unavailable in CI/sandboxes. It must never crash and the
+       token must round-trip cleanly either way. */
+    if (registered) {
+#if defined(SOURIS_OS_WINDOWS)
+        assert(token != NULL);
+#else
+        assert(token == 0);
+#endif
+    } else {
+        assert(token == 0);
+    }
+    platform_thread_end_mmcss(&token);
+    assert(token == 0);
+    printf("OK (%s)\n", registered ? "registered" : "unavailable, fallback priority");
+}
+
 static void test_user_dirs(void) {
     printf("[test] user_dirs... ");
     char videos_dir[512];
@@ -234,6 +302,12 @@ int main(void) {
     test_dirname_and_mkdir();
     fflush(stdout);
     test_threads_and_mutex();
+    fflush(stdout);
+    test_high_resolution_sleep();
+    fflush(stdout);
+    test_condvar();
+    fflush(stdout);
+    test_mmcss();
     fflush(stdout);
     test_user_dirs();
     fflush(stdout);

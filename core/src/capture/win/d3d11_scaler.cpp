@@ -200,6 +200,9 @@ struct souris_d3d11_scaler {
     ID3D11VideoContext *video_ctx = nullptr;
     ID3D11VideoProcessorEnumerator *vp_enum = nullptr;
     ID3D11VideoProcessor *vp = nullptr;
+    ID3D11VideoProcessorInputView *vp_input_view = nullptr;
+    ID3D11Texture2D *vp_input_tex = nullptr;
+    bool full_range = false;
     int vp_src_w = 0;
     int vp_src_h = 0;
     int vp_dst_w = 0;
@@ -209,6 +212,16 @@ struct souris_d3d11_scaler {
     ID3D11VideoProcessorOutputView *nv12_pov = nullptr;
     int nv12_w = 0;
     int nv12_h = 0;
+
+    ID3D11Texture2D *p010_tex = nullptr;
+    ID3D11VideoProcessorOutputView *p010_pov = nullptr;
+    int p010_w = 0;
+    int p010_h = 0;
+
+    /* Tiny BGRA target used to hash static content for damage detection. */
+    ID3D11Texture2D *hash_tex = nullptr;
+    ID3D11RenderTargetView *hash_rtv = nullptr;
+    ID3D11Texture2D *hash_staging = nullptr;
 };
 
 template <typename T>
@@ -334,25 +347,18 @@ static bool ensure_bgra_targets(souris_d3d11_scaler *s, int dst_w, int dst_h) {
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    desc.MiscFlags = 0; /* private textures: no shared-handle overhead */
 
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex))) {
-        /* Some drivers reject SHARED render targets; fall back to a private one. */
-        desc.MiscFlags = 0;
-        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex)))
-            return false;
-    }
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->bgra_tex)))
+        return false;
     if (FAILED(s->device->CreateRenderTargetView(s->bgra_tex, nullptr, &s->bgra_rtv)))
         return false;
     if (FAILED(s->device->CreateShaderResourceView(s->bgra_tex, nullptr, &s->bgra_srv)))
         return false;
 
-    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex))) {
-        desc.MiscFlags = 0;
-        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex)))
-            return false;
-    }
+    desc.MiscFlags = 0;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->cas_tex)))
+        return false;
     if (FAILED(s->device->CreateRenderTargetView(s->cas_tex, nullptr, &s->cas_rtv)))
         return false;
 
@@ -368,6 +374,8 @@ static bool ensure_video_processor(souris_d3d11_scaler *s, int src_w, int src_h,
     if (s->vp && s->vp_src_w == src_w && s->vp_src_h == src_h && s->vp_dst_w == dst_w && s->vp_dst_h == dst_h)
         return true;
 
+    safe_release(s->vp_input_view);
+    safe_release(s->vp_input_tex);
     safe_release(s->vp);
     safe_release(s->vp_enum);
 
@@ -377,7 +385,7 @@ static bool ensure_video_processor(souris_d3d11_scaler *s, int src_w, int src_h,
     content.InputHeight = (UINT)src_h;
     content.OutputWidth = (UINT)dst_w;
     content.OutputHeight = (UINT)dst_h;
-    content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    content.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
 
     if (FAILED(s->video_dev->CreateVideoProcessorEnumerator(&content, &s->vp_enum)))
         return false;
@@ -391,8 +399,7 @@ static bool ensure_video_processor(souris_d3d11_scaler *s, int src_w, int src_h,
     return true;
 }
 
-static bool ensure_nv12_target(souris_d3d11_scaler *s, int dst_w, int dst_h) {
-    if (s->nv12_tex && s->nv12_pov && s->nv12_w == dst_w && s->nv12_h == dst_h)
+static bool ensure_nv12_target(souris_d3d11_scaler *s, int dst_w, int dst_h) {    if (s->nv12_tex && s->nv12_pov && s->nv12_w == dst_w && s->nv12_h == dst_h)
         return true;
 
     safe_release(s->nv12_pov);
@@ -407,30 +414,51 @@ static bool ensure_nv12_target(souris_d3d11_scaler *s, int dst_w, int dst_h) {
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    desc.MiscFlags = 0;
 
-    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex))) {
-        desc.MiscFlags = 0;
-        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
-            return false;
-    }
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
+        return false;
 
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC pov_desc = {};
     pov_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
     pov_desc.Texture2D.MipSlice = 0;
-    if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov))) {
-        /* VideoProcessorOutputView rejects some shared NV12 textures; retry
-           without D3D11_RESOURCE_MISC_SHARED. */
-        safe_release(s->nv12_tex);
-        desc.MiscFlags = 0;
-        if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->nv12_tex)))
-            return false;
-        if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov)))
-            return false;
-    }
+    if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->nv12_tex, s->vp_enum, &pov_desc, &s->nv12_pov)))
+        return false;
 
     s->nv12_w = dst_w;
     s->nv12_h = dst_h;
+    return true;
+}
+
+static bool ensure_p010_target(souris_d3d11_scaler *s, int dst_w, int dst_h) {
+    if (s->p010_tex && s->p010_pov && s->p010_w == dst_w && s->p010_h == dst_h)
+        return true;
+
+    safe_release(s->p010_pov);
+    safe_release(s->p010_tex);
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = (UINT)dst_w;
+    desc.Height = (UINT)dst_h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_P010;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = 0;
+
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->p010_tex)))
+        return false;
+
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC pov_desc = {};
+    pov_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+    pov_desc.Texture2D.MipSlice = 0;
+    if (FAILED(s->video_dev->CreateVideoProcessorOutputView(s->p010_tex, s->vp_enum, &pov_desc, &s->p010_pov)))
+        return false;
+
+    s->p010_w = dst_w;
+    s->p010_h = dst_h;
     return true;
 }
 
@@ -500,11 +528,18 @@ static ID3D11Texture2D* convert_via_video_processor(souris_d3d11_scaler *s, ID3D
     ID3D11VideoProcessorOutputView *pov = nullptr;
     ID3D11Texture2D *out_tex = nullptr;
 
-    if (out_fmt == SOURIS_D3D11_OUTPUT_NV12) {
-        if (!ensure_nv12_target(s, out_w, out_h))
-            return nullptr;
-        pov = s->nv12_pov;
-        out_tex = s->nv12_tex;
+    if (out_fmt == SOURIS_D3D11_OUTPUT_NV12 || out_fmt == SOURIS_D3D11_OUTPUT_P010) {
+        if (out_fmt == SOURIS_D3D11_OUTPUT_P010) {
+            if (!ensure_p010_target(s, out_w, out_h))
+                return nullptr;
+            pov = s->p010_pov;
+            out_tex = s->p010_tex;
+        } else {
+            if (!ensure_nv12_target(s, out_w, out_h))
+                return nullptr;
+            pov = s->nv12_pov;
+            out_tex = s->nv12_tex;
+        }
     } else {
         if (!ensure_bgra_targets(s, out_w, out_h))
             return nullptr;
@@ -515,13 +550,30 @@ static ID3D11Texture2D* convert_via_video_processor(souris_d3d11_scaler *s, ID3D
         out_tex = s->bgra_tex;
     }
 
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC piv_desc = {};
-    piv_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    ID3D11VideoProcessorInputView *piv = nullptr;
-    if (FAILED(s->video_dev->CreateVideoProcessorInputView(in_tex, s->vp_enum, &piv_desc, &piv))) {
-        if (out_fmt != SOURIS_D3D11_OUTPUT_NV12 && pov) pov->Release();
-        return nullptr;
+    /* Cache the input view: creating one per frame causes a driver allocation
+       and is a measurable source of jitter at 1080p60. */
+    if (!s->vp_input_view || s->vp_input_tex != in_tex) {
+        safe_release(s->vp_input_view);
+        safe_release(s->vp_input_tex);
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC piv_desc = {};
+        piv_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        if (FAILED(s->video_dev->CreateVideoProcessorInputView(in_tex, s->vp_enum, &piv_desc, &s->vp_input_view))) {
+            if (out_fmt == SOURIS_D3D11_OUTPUT_BGRA && pov) pov->Release();
+            return nullptr;
+        }
+        s->vp_input_tex = in_tex;
+        s->vp_input_tex->AddRef();
     }
+
+    /* Honour full-range output (color_range=full) on the driver conversion. */
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color_space = {};
+    color_space.Usage = 0; /* playback */
+    color_space.RGB_Range = s->full_range ? 0 : 1;
+    color_space.YCbCr_Matrix = 0; /* BT.601 */
+    color_space.Nominal_Range = s->full_range
+        ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255
+        : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    s->video_ctx->VideoProcessorSetOutputColorSpace(s->vp, &color_space);
 
     RECT src_rect = { 0, 0, in_w, in_h };
     RECT dst_rect = { 0, 0, out_w, out_h };
@@ -530,19 +582,104 @@ static ID3D11Texture2D* convert_via_video_processor(souris_d3d11_scaler *s, ID3D
 
     D3D11_VIDEO_PROCESSOR_STREAM stream = {};
     stream.Enable = TRUE;
-    stream.pInputSurface = piv;
+    stream.pInputSurface = s->vp_input_view;
 
     HRESULT hr = s->video_ctx->VideoProcessorBlt(s->vp, pov, 0, 1, &stream);
-    piv->Release();
-    if (out_fmt != SOURIS_D3D11_OUTPUT_NV12 && pov)
+    if (out_fmt == SOURIS_D3D11_OUTPUT_BGRA && pov)
         pov->Release();
 
-    if (SUCCEEDED(hr))
-        s->context->Flush(); /* Make the result visible to other devices/screenshots */
+    /* No Flush() here: the encoder runs on the same immediate context and
+       ordering is guaranteed. Flushing every frame serializes the GPU. */
     return SUCCEEDED(hr) ? out_tex : nullptr;
 }
 
+static bool ensure_hash_targets(souris_d3d11_scaler *s) {
+    if (s->hash_tex && s->hash_rtv && s->hash_staging)
+        return true;
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = 64;
+    desc.Height = 40;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->hash_tex)))
+        return false;
+    if (FAILED(s->device->CreateRenderTargetView(s->hash_tex, nullptr, &s->hash_rtv)))
+        return false;
+
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    if (FAILED(s->device->CreateTexture2D(&desc, nullptr, &s->hash_staging)))
+        return false;
+    return true;
+}
+
 extern "C" {
+
+void souris_d3d11_scaler_set_color_range(souris_d3d11_scaler *s, bool full_range) {
+    if (s)
+        s->full_range = full_range;
+}
+
+bool souris_d3d11_scaler_hash_texture(souris_d3d11_scaler *s, ID3D11Texture2D *src_tex, uint64_t *out_hash) {
+    if (out_hash)
+        *out_hash = 0;
+    if (!s || !src_tex || !out_hash || !s->hlsl_ready)
+        return false;
+
+    D3D11_TEXTURE2D_DESC src_desc = {};
+    src_tex->GetDesc(&src_desc);
+    if (src_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
+        src_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+        return false;
+    if (!ensure_hash_targets(s))
+        return false;
+
+    bool owns_srv = false;
+    ID3D11ShaderResourceView *srv = get_src_srv(s, src_tex, src_desc, &owns_srv);
+    if (!srv)
+        return false;
+
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(s->context->Map(s->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        ScalerCB *cb = (ScalerCB*)mapped.pData;
+        cb->src_size[0] = (float)src_desc.Width;
+        cb->src_size[1] = (float)src_desc.Height;
+        cb->dst_size[0] = 64.0f;
+        cb->dst_size[1] = 40.0f;
+        cb->scaler_mode = 4; /* bilinear: cheap and stable for a fingerprint */
+        cb->cas_sharpness = 0.0f;
+        s->context->Unmap(s->cb, 0);
+    }
+
+    draw_fullscreen_pass(s, s->ps_scale, srv, s->hash_rtv, 64, 40);
+    if (owns_srv)
+        srv->Release();
+
+    s->context->CopyResource(s->hash_staging, s->hash_tex);
+    D3D11_MAPPED_SUBRESOURCE hash_map = {};
+    if (FAILED(s->context->Map(s->hash_staging, 0, D3D11_MAP_READ, 0, &hash_map)))
+        return false;
+
+    uint64_t hash = 1469598103934665603ULL; /* FNV-1a 64 */
+    const uint8_t *row = (const uint8_t*)hash_map.pData;
+    for (int y = 0; y < 40; ++y) {
+        const uint8_t *pixels = row + (size_t)y * hash_map.RowPitch;
+        for (int x = 0; x < 64 * 4; ++x) {
+            hash ^= pixels[x];
+            hash *= 1099511628211ULL;
+        }
+    }
+    s->context->Unmap(s->hash_staging, 0);
+    *out_hash = hash;
+    return true;
+}
 
 souris_d3d11_scaler* souris_d3d11_scaler_create(ID3D11Device *device, ID3D11DeviceContext *context) {
     if (!device || !context)
@@ -570,10 +707,18 @@ void souris_d3d11_scaler_destroy(souris_d3d11_scaler *s) {
 
     safe_release(s->nv12_pov);
     safe_release(s->nv12_tex);
+    safe_release(s->p010_pov);
+    safe_release(s->p010_tex);
+    safe_release(s->vp_input_view);
+    safe_release(s->vp_input_tex);
     safe_release(s->vp);
     safe_release(s->vp_enum);
     safe_release(s->video_ctx);
     safe_release(s->video_dev);
+
+    safe_release(s->hash_staging);
+    safe_release(s->hash_rtv);
+    safe_release(s->hash_tex);
 
     safe_release(s->cas_rtv);
     safe_release(s->cas_tex);
@@ -617,7 +762,7 @@ ID3D11Texture2D* souris_d3d11_scaler_process(
     if (dst_w <= 0) dst_w = src_w;
     if (dst_h <= 0) dst_h = src_h;
     /* NV12 requires even dimensions */
-    if (out_fmt == SOURIS_D3D11_OUTPUT_NV12) {
+    if (out_fmt == SOURIS_D3D11_OUTPUT_NV12 || out_fmt == SOURIS_D3D11_OUTPUT_P010) {
         dst_w = (dst_w + 1) & ~1;
         dst_h = (dst_h + 1) & ~1;
     }
@@ -630,10 +775,9 @@ ID3D11Texture2D* souris_d3d11_scaler_process(
             if (!ensure_bgra_targets(s, dst_w, dst_h))
                 return nullptr;
             s->context->CopyResource(s->bgra_tex, src_tex);
-            s->context->Flush(); /* Cross-device OpenSharedResource / readback */
             return s->bgra_tex;
         }
-        return convert_via_video_processor(s, src_tex, src_w, src_h, dst_w, dst_h, SOURIS_D3D11_OUTPUT_NV12);
+        return convert_via_video_processor(s, src_tex, src_w, src_h, dst_w, dst_h, out_fmt);
     }
 
     ID3D11Texture2D *scaled_bgra = nullptr;
@@ -672,11 +816,10 @@ ID3D11Texture2D* souris_d3d11_scaler_process(
     }
 
     if (out_fmt == SOURIS_D3D11_OUTPUT_BGRA) {
-        s->context->Flush(); /* Cross-device OpenSharedResource / readback */
         return scaled_bgra;
     }
 
-    return convert_via_video_processor(s, scaled_bgra, dst_w, dst_h, dst_w, dst_h, SOURIS_D3D11_OUTPUT_NV12);
+    return convert_via_video_processor(s, scaled_bgra, dst_w, dst_h, dst_w, dst_h, out_fmt);
 }
 
 } // extern "C"

@@ -1,6 +1,7 @@
 #include "../../include/recorder/capture_setup.h"
 #include "../../include/recorder/error.h"
 #include "../../include/recorder/windowing.h"
+#include "../../include/recorder/video_codec.h"
 #ifndef _WIN32
 #include "../../include/capture/kms.h"
 #include "../../include/capture/v4l2.h"
@@ -547,6 +548,8 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
     win_params.display_name = capture_source->name;
     win_params.scaler_mode = (int)settings->scaler_mode;
     win_params.cas_sharpness = settings->cas_sharpness;
+    win_params.full_range = settings->color_range == GSR_COLOR_RANGE_FULL;
+    win_params.ten_bit = video_codec_to_bit_depth(settings->video_codec) == GSR_COLOR_DEPTH_10_BITS;
 
     if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_PORTAL) {
         /* Windows 11: show the native GraphicsCapturePicker dialog and capture

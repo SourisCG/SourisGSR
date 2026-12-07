@@ -18,12 +18,21 @@ extern "C" {
 typedef enum {
     SOURIS_D3D11_OUTPUT_BGRA = 0,
     SOURIS_D3D11_OUTPUT_NV12 = 1,
+    SOURIS_D3D11_OUTPUT_P010 = 2,
 } souris_d3d11_output_format;
 
 typedef struct souris_d3d11_scaler souris_d3d11_scaler;
 
 /* Create a D3D11 GPU scaler bound to |device| and |context|. */
 souris_d3d11_scaler* souris_d3d11_scaler_create(ID3D11Device *device, ID3D11DeviceContext *context);
+
+/* Select limited (default) or full range output for the VideoProcessor. */
+void souris_d3d11_scaler_set_color_range(souris_d3d11_scaler *scaler, bool full_range);
+
+/* Computes a cheap 64x40 fingerprint of a BGRA capture texture. Used by the
+   capture backend to skip re-encoding static content. Returns false when the
+   shader pipeline is unavailable (caller should treat the frame as damaged). */
+bool souris_d3d11_scaler_hash_texture(souris_d3d11_scaler *scaler, ID3D11Texture2D *src_tex, uint64_t *out_hash);
 
 /* Destroy scaler and release all GPU resources. */
 void souris_d3d11_scaler_destroy(souris_d3d11_scaler *scaler);

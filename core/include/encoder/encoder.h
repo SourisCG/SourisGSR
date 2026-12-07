@@ -3,9 +3,11 @@
 
 #include "../replay_buffer/replay_buffer.h"
 #include "../platform/platform.h"
+#include "../encoder/packet_queue.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdatomic.h>
 
 #define GSR_MAX_RECORDING_DESTINATIONS 128
 
@@ -28,6 +30,10 @@ typedef struct {
     bool has_received_keyframe;
     char *first_frame_ts_filepath;
     bool first_frame_ts_written;
+    /* Serializes writes for this destination. The capture thread never takes
+       this lock; only the writer thread and stop/add paths do. */
+    platform_mutex_t write_mutex;
+    bool write_mutex_created;
 } gsr_encoder_recording_destination;
 
 typedef struct {
@@ -39,6 +45,17 @@ typedef struct {
 
     platform_mutex_t replay_mutex;
     bool replay_mutex_created;
+
+    /* Muxer/disk writes run on this thread so a slow disk (or network muxer)
+       never stalls capture or encoding. */
+    gsr_packet_queue *write_queue;
+    platform_thread_t write_thread;
+    bool write_thread_created;
+    atomic_int writer_stop;
+    atomic_int writer_in_flight;
+
+    atomic_uint_fast64_t mux_ns;
+    atomic_uint_fast64_t writer_dropped;
 
     gsr_encoder_recording_destination recording_destinations[GSR_MAX_RECORDING_DESTINATIONS];
     size_t num_recording_destinations;
@@ -53,6 +70,15 @@ bool gsr_encoder_init(gsr_encoder *self, gsr_replay_storage replay_storage, size
 void gsr_encoder_deinit(gsr_encoder *self, bool exiting);
 
 void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_context, int64_t pts, int stream_index);
+
+/* Waits until every queued packet has been muxed. Call before writing a
+   trailer or closing an output. */
+void gsr_encoder_flush(gsr_encoder *self);
+
+/* Writer queue statistics for the per-second metrics log. */
+size_t gsr_encoder_get_queue_depth(gsr_encoder *self);
+uint64_t gsr_encoder_get_dropped_packets(gsr_encoder *self);
+uint64_t gsr_encoder_get_mux_time_ns(gsr_encoder *self);
 
 /* Returns the id to the recording destination, or -1 on error */
 size_t gsr_encoder_add_recording_destination(gsr_encoder *self, AVCodecContext *codec_context, AVFormatContext *format_context, AVStream *stream, int64_t first_pts);

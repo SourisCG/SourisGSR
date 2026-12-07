@@ -491,6 +491,8 @@ static bool audio_device_write_silence(gsr_audio_resampler *resampler, const uin
 }
 
 static void* audio_device_thread(void *userdata) {
+    platform_mmcss_token mmcss = 0;
+    platform_thread_begin_mmcss("Audio", &mmcss);
     const gsr_audio_device_thread_userdata *thread_userdata = userdata;
     gsr_audio_capture *self = thread_userdata->audio_capture;
     gsr_audio_track *track = thread_userdata->track;
@@ -571,6 +573,7 @@ static void* audio_device_thread(void *userdata) {
     }
 
     gsr_audio_resampler_deinit(&resampler);
+    platform_thread_end_mmcss(&mmcss);
     return NULL;
 }
 
@@ -589,6 +592,8 @@ static void audio_track_encode_filtered_frames(gsr_audio_capture *self, gsr_audi
 }
 
 static void* amix_thread(void *userdata) {
+    platform_mmcss_token mmcss = 0;
+    platform_thread_begin_mmcss("Audio", &mmcss);
     gsr_audio_capture *self = userdata;
     AVFrame *aframe = av_frame_alloc();
     while(atomic_load(self->running)) {
@@ -604,6 +609,7 @@ static void* amix_thread(void *userdata) {
         av_usleep(5 * 1000); /* 5 milliseconds */
     }
     av_frame_free(&aframe);
+    platform_thread_end_mmcss(&mmcss);
     return NULL;
 }
 

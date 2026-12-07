@@ -1,10 +1,76 @@
 #include "../include/codec_query/win.h"
 #include "../include/encoder/video/souris_win_encode.h"
+#include "../include/recorder/win_encoder_settings.h"
 #include <libavcodec/avcodec.h>
+#include <libavutil/dict.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+
+static const char* dict_get(AVDictionary *dict, const char *key) {
+    AVDictionaryEntry *entry = av_dict_get(dict, key, NULL, 0);
+    return entry ? entry->value : NULL;
+}
+
+static void assert_dict_value(AVDictionary *dict, const char *key, const char *expected) {
+    const char *actual = dict_get(dict, key);
+    if(!actual || strcmp(actual, expected) != 0) {
+        fprintf(stderr, "encoder option mismatch: %s expected=%s actual=%s\n",
+                key, expected, actual ? actual : "(missing)");
+        assert(0 && "encoder option mismatch");
+    }
+}
+
+static void test_low_latency_options(void) {
+    AVDictionary *options = NULL;
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_H264, false, false);
+    assert_dict_value(options, "preset", "p1");
+    assert_dict_value(options, "tune", "ll");
+    assert_dict_value(options, "rc-lookahead", "0");
+    assert_dict_value(options, "multipass", "disabled");
+    assert_dict_value(options, "bf", "0");
+    assert_dict_value(options, "surfaces", "4");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_HEVC, true, false);
+    assert_dict_value(options, "preset", "p2");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_AV1, false, true);
+    assert_dict_value(options, "preset", "p2");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, false, false);
+    assert_dict_value(options, "usage", "ultralowlatency");
+    assert_dict_value(options, "quality", "speed");
+    assert_dict_value(options, "async_depth", "2");
+    assert_dict_value(options, "bf", "0");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, true, false);
+    assert_dict_value(options, "async_depth", "1");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_H264, false, false);
+    assert_dict_value(options, "preset", "veryfast");
+    assert_dict_value(options, "async_depth", "2");
+    assert_dict_value(options, "low_power", "0");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_HEVC, true, false);
+    assert_dict_value(options, "low_power", "1");
+    assert_dict_value(options, "async_depth", "1");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_OTHER, GSR_WIN_CODEC_H264, false, false);
+    assert_dict_value(options, "scenario", "display");
+    assert_dict_value(options, "quality", "speed");
+    av_dict_free(&options);
+
+    printf("Windows encoder low-latency dictionaries: OK\n");
+}
 
 static void assert_encoder_name(souris_win_encoder enc, const char *codec, const char *expected) {
     const char *actual = souris_win_ffmpeg_encoder_name(enc, codec);
@@ -136,8 +202,10 @@ int main(void) {
     assert_encoder_name(SOURIS_WIN_ENCODER_AUTO, "hevc_vulkan", "hevc_vulkan");
     assert_encoder_name(SOURIS_WIN_ENCODER_AUTO, "av1_vulkan", "av1_vulkan");
 
-    // Test 3: Vulkan codec query must reflect FFmpeg's compiled-in encoders.
-    printf("Testing Vulkan hardware codec query...\n");
+    // Test 3: Low-latency encoder option dictionaries.
+    test_low_latency_options();
+
+    // Test 4: Vulkan codec query must reflect FFmpeg's compiled-in encoders.    printf("Testing Vulkan hardware codec query...\n");
     gsr_supported_video_codecs vulkan_codecs;
     const bool has_h264_vulkan = avcodec_find_encoder_by_name("h264_vulkan") != NULL;
     const bool has_hevc_vulkan = avcodec_find_encoder_by_name("hevc_vulkan") != NULL;

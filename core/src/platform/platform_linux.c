@@ -35,6 +35,15 @@ void platform_usleep(uint64_t microseconds) {
     nanosleep(&req, NULL);
 }
 
+void platform_sleep_seconds(double seconds) {
+    if (seconds <= 0.0)
+        return;
+    uint64_t microseconds = (uint64_t)(seconds * 1000000.0 + 0.999);
+    if (microseconds < 1)
+        microseconds = 1;
+    platform_usleep(microseconds);
+}
+
 /* -------------------------------------------------------------------------- */
 /* Random Numbers                                                             */
 /* -------------------------------------------------------------------------- */
@@ -183,6 +192,48 @@ void platform_mutex_unlock(platform_mutex_t *mutex) {
 
 void platform_mutex_destroy(platform_mutex_t *mutex) {
     if (mutex) pthread_mutex_destroy(mutex);
+}
+
+void platform_condvar_init(platform_condvar_t *condvar) {
+    if (condvar) pthread_cond_init(condvar, NULL);
+}
+
+bool platform_condvar_wait(platform_condvar_t *condvar, platform_mutex_t *mutex, int timeout_ms) {
+    if (!condvar || !mutex) return false;
+    if (timeout_ms <= 0)
+        return pthread_cond_wait(condvar, mutex) == 0;
+
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    return pthread_cond_timedwait(condvar, mutex, &deadline) == 0;
+}
+
+void platform_condvar_signal(platform_condvar_t *condvar) {
+    if (condvar) pthread_cond_signal(condvar);
+}
+
+void platform_condvar_broadcast(platform_condvar_t *condvar) {
+    if (condvar) pthread_cond_broadcast(condvar);
+}
+
+void platform_condvar_destroy(platform_condvar_t *condvar) {
+    if (condvar) pthread_cond_destroy(condvar);
+}
+
+bool platform_thread_begin_mmcss(const char *task_name, platform_mmcss_token *token) {
+    (void)task_name;
+    if (token) *token = 0;
+    return false;
+}
+
+void platform_thread_end_mmcss(platform_mmcss_token *token) {
+    if (token) *token = 0;
 }
 
 /* -------------------------------------------------------------------------- */
