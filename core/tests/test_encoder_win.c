@@ -25,46 +25,53 @@ static void assert_dict_value(AVDictionary *dict, const char *key, const char *e
 static void test_low_latency_options(void) {
     AVDictionary *options = NULL;
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_H264, false, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_H264, false, false, false);
     assert_dict_value(options, "preset", "p1");
     assert_dict_value(options, "tune", "ll");
     assert_dict_value(options, "rc-lookahead", "0");
     assert_dict_value(options, "multipass", "disabled");
     assert_dict_value(options, "bf", "0");
+    assert_dict_value(options, "surfaces", "12");
+    assert_dict_value(options, "delay", "2");
+    av_dict_free(&options);
+
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_H264, false, false, true);
+    assert_dict_value(options, "preset", "p1");
     assert_dict_value(options, "surfaces", "4");
+    assert_dict_value(options, "delay", "0");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_HEVC, true, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_HEVC, true, false, false);
     assert_dict_value(options, "preset", "p2");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_AV1, false, true);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_NVIDIA, GSR_WIN_CODEC_AV1, false, true, false);
     assert_dict_value(options, "preset", "p2");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, false, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, false, false, false);
     assert_dict_value(options, "usage", "ultralowlatency");
     assert_dict_value(options, "quality", "speed");
     assert_dict_value(options, "async_depth", "2");
     assert_dict_value(options, "bf", "0");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, true, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_AMD, GSR_WIN_CODEC_H264, true, false, false);
     assert_dict_value(options, "async_depth", "1");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_H264, false, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_H264, false, false, false);
     assert_dict_value(options, "preset", "veryfast");
     assert_dict_value(options, "async_depth", "2");
     assert_dict_value(options, "low_power", "0");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_HEVC, true, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_INTEL, GSR_WIN_CODEC_HEVC, true, false, false);
     assert_dict_value(options, "low_power", "1");
     assert_dict_value(options, "async_depth", "1");
     av_dict_free(&options);
 
-    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_OTHER, GSR_WIN_CODEC_H264, false, false);
+    gsr_win_encoder_apply_low_latency(&options, GSR_WIN_VENDOR_OTHER, GSR_WIN_CODEC_H264, false, false, false);
     assert_dict_value(options, "scenario", "display");
     assert_dict_value(options, "quality", "speed");
     av_dict_free(&options);

@@ -119,7 +119,9 @@ static bool test_zero_copy_device_shared(void) {
     assert(hw_device == device);
     assert(hw_context == context);
 
-    /* Feed an NV12 texture through the same handoff the capture backend uses. */
+    /* Feed 24 consecutive NV12 frames through the same handoff and assert
+       that the pre-warmed D3D11VA buffer pool reuses textures without
+       per-frame allocation churn. */
     D3D11_TEXTURE2D_DESC desc = {};
     desc.Width = 64;
     desc.Height = 64;
@@ -132,17 +134,33 @@ static bool test_zero_copy_device_shared(void) {
     ID3D11Texture2D *src_tex = NULL;
     const HRESULT create_src_hr = device->CreateTexture2D(&desc, NULL, &src_tex);
     assert(SUCCEEDED(create_src_hr));
-    gsr_video_encoder_d3d11_submit_texture(device, context, src_tex);
-    encoder->copy_textures_to_frame(encoder, frame, NULL);
+    void *seen_textures[24] = {0};
+    int unique_textures = 0;
+    for (int f = 0; f < 24; ++f) {
+        gsr_video_encoder_d3d11_submit_texture(device, context, src_tex);
+        encoder->copy_textures_to_frame(encoder, frame, NULL);
+        void *tex_ptr = frame->data[0];
+        assert(tex_ptr != NULL);
+        bool known = false;
+        for (int k = 0; k < unique_textures; ++k) {
+            if (seen_textures[k] == tex_ptr) {
+                known = true;
+                break;
+            }
+        }
+        if (!known && unique_textures < 24)
+            seen_textures[unique_textures++] = tex_ptr;
+    }
+    assert(unique_textures <= 12);
 
     uint64_t zero_copy = 0;
     uint64_t staging = 0;
     gsr_video_encoder_d3d11_get_copy_stats(&zero_copy, &staging);
-    assert(zero_copy >= 1);
+    assert(zero_copy >= 24);
     const uint64_t staging_before = staging;
     assert(staging_before == 0);
-    printf("OK (shared device, %llu GPU copy, %llu staging)\n",
-           (unsigned long long)zero_copy, (unsigned long long)staging);
+    printf("OK (shared device, %d pooled tex across 24 frames, %llu GPU copy, %llu staging)\n",
+           unique_textures, (unsigned long long)zero_copy, (unsigned long long)staging);
 
     src_tex->Release();
     gsr_video_encoder_d3d11_submit_texture(NULL, NULL, NULL);
@@ -202,6 +220,30 @@ static void test_scaler_output_formats(void) {
         SOURIS_SCALER_BILINEAR, 0.0f, SOURIS_D3D11_OUTPUT_NV12);
     assert(nv12);
     nv12->GetDesc(&out_desc);
+    assert(out_desc.Format == DXGI_FORMAT_NV12);
+    assert(out_desc.Width == 32 && out_desc.Height == 32);
+
+    /* 1:1 + CAS fast path -> NV12 */
+    ID3D11Texture2D *cas_1to1 = souris_d3d11_scaler_process(scaler, src, 64, 64,
+        SOURIS_SCALER_LANCZOS, 0.25f, SOURIS_D3D11_OUTPUT_NV12);
+    assert(cas_1to1);
+    cas_1to1->GetDesc(&out_desc);
+    assert(out_desc.Format == DXGI_FORMAT_NV12);
+    assert(out_desc.Width == 64 && out_desc.Height == 64);
+
+    /* Downscale separable Lanczos-3 + CAS -> NV12 */
+    ID3D11Texture2D *lanczos_down = souris_d3d11_scaler_process(scaler, src, 32, 32,
+        SOURIS_SCALER_LANCZOS, 0.20f, SOURIS_D3D11_OUTPUT_NV12);
+    assert(lanczos_down);
+    lanczos_down->GetDesc(&out_desc);
+    assert(out_desc.Format == DXGI_FORMAT_NV12);
+    assert(out_desc.Width == 32 && out_desc.Height == 32);
+
+    /* Downscale separable Bicubic -> NV12 */
+    ID3D11Texture2D *bicubic_down = souris_d3d11_scaler_process(scaler, src, 32, 32,
+        SOURIS_SCALER_BICUBIC, 0.0f, SOURIS_D3D11_OUTPUT_NV12);
+    assert(bicubic_down);
+    bicubic_down->GetDesc(&out_desc);
     assert(out_desc.Format == DXGI_FORMAT_NV12);
     assert(out_desc.Width == 32 && out_desc.Height == 32);
 

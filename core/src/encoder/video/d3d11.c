@@ -12,6 +12,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/frame.h>
@@ -157,6 +158,17 @@ static bool create_capture_hw_device(gsr_video_encoder_d3d11 *self, ID3D11Device
     if (!device || !context)
         return false;
 
+    /* Belt-and-suspenders: ensure the D3D11 immediate context is protected for
+       cross-thread capture/scaler/encoder use even if the caller did not set it. */
+    static const GUID sgsr_IID_ID3D11Multithread = {
+        0x9B7E4E00, 0x342C, 0x4106, { 0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0 }
+    };
+    ID3D11Multithread *multithread = NULL;
+    if (SUCCEEDED(ID3D11Device_QueryInterface(device, &sgsr_IID_ID3D11Multithread, (void**)&multithread)) && multithread) {
+        ID3D11Multithread_SetMultithreadProtected(multithread, TRUE);
+        ID3D11Multithread_Release(multithread);
+    }
+
     InitializeCriticalSection(&self->hw_lock);
     self->hw_lock_initialized = true;
     self->hw_device_ctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
@@ -251,6 +263,21 @@ static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecCon
                 frames_hwctx->MiscFlags = 0;
 
                 if (av_hwframe_ctx_init(self->hw_frames_ctx) >= 0) {
+                    /* Pre-warm FFmpeg's AVBufferPool with 12 individual ArraySize=1
+                       textures so steady-state capture/encode reuses textures
+                       without per-frame CreateTexture2D or NVENC registration churn. */
+                    enum { SOURIS_D3D11_PREWARM_FRAMES = 12 };
+                    AVFrame *warm_frames[SOURIS_D3D11_PREWARM_FRAMES] = {0};
+                    for (int wi = 0; wi < SOURIS_D3D11_PREWARM_FRAMES; ++wi) {
+                        warm_frames[wi] = av_frame_alloc();
+                        if (!warm_frames[wi] || av_hwframe_get_buffer(self->hw_frames_ctx, warm_frames[wi], 0) < 0)
+                            break;
+                    }
+                    for (int wi = 0; wi < SOURIS_D3D11_PREWARM_FRAMES; ++wi) {
+                        if (warm_frames[wi])
+                            av_frame_free(&warm_frames[wi]);
+                    }
+
                     video_codec_context->pix_fmt = AV_PIX_FMT_D3D11;
                     video_codec_context->hw_frames_ctx = av_buffer_ref(self->hw_frames_ctx);
                     frame->format = AV_PIX_FMT_D3D11;
@@ -680,6 +707,9 @@ static void gsr_video_encoder_d3d11_copy_textures_to_frame(gsr_video_encoder *en
                                                           (ID3D11Resource*)dst_tex, dst_subresource,
                                                           0, 0, 0,
                                                           (ID3D11Resource*)src_tex, 0, &box);
+                /* Submit the command list to WDDM before handing dst_tex to the
+                   encoder thread so NVENC cannot read stale pooled contents. */
+                ID3D11DeviceContext_Flush(d3d11va->device_context);
                 d3d11va->unlock(d3d11va->lock_ctx);
                 atomic_fetch_add_explicit(&g_zero_copy_copies, 1, memory_order_relaxed);
             } else {
@@ -696,6 +726,7 @@ static void gsr_video_encoder_d3d11_copy_textures_to_frame(gsr_video_encoder *en
                                                                       (ID3D11Resource*)dst_tex, dst_subresource,
                                                                       0, 0, 0,
                                                                       (ID3D11Resource*)opened_tex, 0, NULL);
+                            ID3D11DeviceContext_Flush(d3d11va->device_context);
                             d3d11va->unlock(d3d11va->lock_ctx);
                             ID3D11Texture2D_Release(opened_tex);
                             copied = true;

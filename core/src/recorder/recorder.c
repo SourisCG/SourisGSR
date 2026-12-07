@@ -1095,6 +1095,7 @@ int gsr_recorder_run(gsr_recorder *self) {
 
     gsr_recording_clock_start(self->recording_clock);
     self->record_start_time = gsr_recording_clock_get_start_time(self->recording_clock);
+    platform_process_boost_capture_priority();
 
     if(gsr_audio_capture_start(&self->audio_capture, self->audio_max_frame_size, self->uses_amix) != GSR_ERROR_OK) {
         /* The audio threads that did start have to stop before they can be joined */

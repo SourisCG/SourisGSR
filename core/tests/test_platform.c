@@ -180,6 +180,19 @@ static void test_mmcss(void) {
     printf("OK (%s)\n", registered ? "registered" : "unavailable, fallback priority");
 }
 
+static void test_process_priority_boost(void) {
+    printf("[test] process_priority_boost... ");
+    const bool boosted = platform_process_boost_capture_priority();
+    assert(boosted);
+#if defined(SOURIS_OS_WINDOWS)
+    assert(GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS);
+#endif
+    /* D3DKMT GPU scheduling priority requires an active D3D11 device in the
+       process; without one it cleanly returns false on Windows. */
+    (void)platform_process_set_gpu_priority_high();
+    printf("OK\n");
+}
+
 static void test_user_dirs(void) {
     printf("[test] user_dirs... ");
     char videos_dir[512];
@@ -308,6 +321,8 @@ int main(void) {
     test_condvar();
     fflush(stdout);
     test_mmcss();
+    fflush(stdout);
+    test_process_priority_boost();
     fflush(stdout);
     test_user_dirs();
     fflush(stdout);

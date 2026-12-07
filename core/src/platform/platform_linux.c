@@ -236,6 +236,14 @@ void platform_thread_end_mmcss(platform_mmcss_token *token) {
     if (token) *token = 0;
 }
 
+bool platform_process_boost_capture_priority(void) {
+    return true;
+}
+
+bool platform_process_set_gpu_priority_high(void) {
+    return true;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Console & Process Signals                                                  */
 /* -------------------------------------------------------------------------- */

@@ -493,6 +493,49 @@ void platform_thread_end_mmcss(platform_mmcss_token *token) {
     *token = NULL;
 }
 
+bool platform_process_boost_capture_priority(void) {
+    /* High CPU priority (games run at HIGH; ABOVE_NORMAL loses CPU under
+       heavy game load; never REALTIME_PRIORITY_CLASS). */
+    const BOOL prio_ok = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+
+    /* Disable Windows 11 EcoQoS / background execution-speed throttling so a
+       windowless recorder process does not get parked on efficiency cores. */
+#ifdef PROCESS_POWER_THROTTLING_CURRENT_VERSION
+    PROCESS_POWER_THROTTLING_STATE state;
+    ZeroMemory(&state, sizeof(state));
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = 0;
+    (void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+#endif
+
+    return prio_ok != FALSE;
+}
+
+bool platform_process_set_gpu_priority_high(void) {
+    typedef LONG (WINAPI *pfn_D3DKMTSetProcessSchedulingPriorityClass)(HANDLE, int);
+    HMODULE loaded = NULL;
+    HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll");
+    if (!gdi32) {
+        loaded = LoadLibraryExW(L"gdi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        gdi32 = loaded;
+    }
+    if (!gdi32)
+        return false;
+
+    pfn_D3DKMTSetProcessSchedulingPriorityClass set_gpu_prio =
+        (pfn_D3DKMTSetProcessSchedulingPriorityClass)GetProcAddress(
+            gdi32, "D3DKMTSetProcessSchedulingPriorityClass");
+    LONG status = -1;
+    if (set_gpu_prio) {
+        /* 4 = D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH */
+        status = set_gpu_prio(GetCurrentProcess(), 4);
+    }
+    if (loaded)
+        FreeLibrary(loaded);
+    return status == 0;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Console & Process Signals                                                  */
 /* -------------------------------------------------------------------------- */

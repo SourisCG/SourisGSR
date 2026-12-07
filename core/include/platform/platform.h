@@ -105,6 +105,18 @@ void platform_condvar_destroy(platform_condvar_t *condvar);
 bool platform_thread_begin_mmcss(const char *task_name, platform_mmcss_token *token);
 void platform_thread_end_mmcss(platform_mmcss_token *token);
 
+/* Raises process CPU priority to HIGH_PRIORITY_CLASS and disables Windows 11
+   EcoQoS / execution-speed power throttling so background recording is not
+   starved by games. No-op returning true on Linux. */
+bool platform_process_boost_capture_priority(void);
+
+/* Raises the process's WDDM GPU scheduling priority to HIGH (4) via
+   gdi32!D3DKMTSetProcessSchedulingPriorityClass -- the same lever OBS uses
+   under HAGS so WGC + NVENC do not starve behind a 99% GPU game.
+   Must be called after a D3D11 device exists in the process.
+   No-op returning true on Linux. */
+bool platform_process_set_gpu_priority_high(void);
+
 /* -------------------------------------------------------------------------- */
 /* Console & Process Signals                                                  */
 /* -------------------------------------------------------------------------- */

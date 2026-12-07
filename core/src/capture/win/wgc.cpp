@@ -13,7 +13,9 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <utility>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_6.h>
 
 // C++/WinRT
@@ -43,17 +45,36 @@ struct souris_wgc_session {
     winrt::Windows::Graphics::SizeInt32 last_size{0, 0};
     bool started = false;
 
-    /* FrameArrived is delivered on a free-threaded worker. Keep the newest
-       texture (6-buffer pool) so the recorder never polls TryGetNextFrame and
-       a busy GPU has room to deliver while the capture tick copies the
-       previous frame into its own ring. */
+    /* FrameArrived is delivered on a free-threaded worker. Copy into our
+       private 3-slot D3D11 ring before closing Direct3D11CaptureFrame so
+       WGC/DWM can never overwrite a texture slot while capture is reading it. */
+    static constexpr int RING_SIZE = 3;
     std::mutex frame_mutex;
-    ID3D11Texture2D *latest_texture = nullptr;
+    ID3D11Texture2D *ring[RING_SIZE] = { nullptr, nullptr, nullptr };
+    UINT ring_w = 0;
+    UINT ring_h = 0;
+    DXGI_FORMAT ring_fmt = DXGI_FORMAT_UNKNOWN;
+    int latest_slot = -1;
+    int acquired_slot = -1;
     std::atomic<uint64_t> published_frames{0};
     winrt::event_token frame_token{};
     bool frame_handler_attached = false;
     int target_fps = 60;
 };
+
+static void wgc_release_ring_locked(souris_wgc_session *s) {
+    for (int i = 0; i < souris_wgc_session::RING_SIZE; ++i) {
+        if (s->ring[i]) {
+            s->ring[i]->Release();
+            s->ring[i] = nullptr;
+        }
+    }
+    s->ring_w = 0;
+    s->ring_h = 0;
+    s->ring_fmt = DXGI_FORMAT_UNKNOWN;
+    s->latest_slot = -1;
+    s->acquired_slot = -1;
+}
 
 static void ensure_winrt_apartment(void) {
     try {
@@ -108,6 +129,14 @@ static bool wgc_create_device(souris_wgc_session *s) {
                                 device.put(), &chosen, context.put()))) {
         return false;
     }
+    winrt::com_ptr<ID3D11Multithread> multithread;
+    if(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(multithread.put()))) && multithread) {
+        multithread->SetMultithreadProtected(TRUE);
+    }
+    winrt::com_ptr<IDXGIDevice> dxgi_dev;
+    if(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(dxgi_dev.put()))) && dxgi_dev) {
+        dxgi_dev->SetGPUThreadPriority(7);
+    }
     s->d3d_device = device;
     s->d3d_context = context;
     s->winrt_device = dxgi_to_winrt_device(device.get());
@@ -116,7 +145,12 @@ static bool wgc_create_device(souris_wgc_session *s) {
 
 static void wgc_publish_frame(souris_wgc_session *s) {
     try {
-        auto frame = s->pool.TryGetNextFrame();
+        Direct3D11CaptureFrame frame{nullptr};
+        while (auto next = s->pool.TryGetNextFrame()) {
+            if (frame)
+                frame.Close();
+            frame = std::move(next);
+        }
         if (!frame)
             return;
         const auto content_size = frame.ContentSize();
@@ -130,14 +164,52 @@ static void wgc_publish_frame(souris_wgc_session *s) {
         auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         winrt::com_ptr<ID3D11Texture2D> texture;
         winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture.put())));
-        ID3D11Texture2D *raw = texture.detach();
+        D3D11_TEXTURE2D_DESC src_desc = {};
+        texture->GetDesc(&src_desc);
+
+        bool copied = false;
         {
             std::lock_guard<std::mutex> lock(s->frame_mutex);
-            if (s->latest_texture)
-                s->latest_texture->Release();
-            s->latest_texture = raw;
+            if (s->ring_w != src_desc.Width || s->ring_h != src_desc.Height || s->ring_fmt != src_desc.Format) {
+                wgc_release_ring_locked(s);
+                s->ring_w = src_desc.Width;
+                s->ring_h = src_desc.Height;
+                s->ring_fmt = src_desc.Format;
+            }
+
+            int write_slot = -1;
+            for (int i = 0; i < souris_wgc_session::RING_SIZE; ++i) {
+                if (i != s->latest_slot && i != s->acquired_slot) {
+                    write_slot = i;
+                    break;
+                }
+            }
+            if (write_slot >= 0) {
+                if (!s->ring[write_slot]) {
+                    D3D11_TEXTURE2D_DESC dst_desc = {};
+                    dst_desc.Width = src_desc.Width;
+                    dst_desc.Height = src_desc.Height;
+                    dst_desc.MipLevels = 1;
+                    dst_desc.ArraySize = 1;
+                    dst_desc.Format = src_desc.Format;
+                    dst_desc.SampleDesc.Count = 1;
+                    dst_desc.Usage = D3D11_USAGE_DEFAULT;
+                    dst_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                    (void)s->d3d_device->CreateTexture2D(&dst_desc, nullptr, &s->ring[write_slot]);
+                }
+                if (s->ring[write_slot]) {
+                    s->d3d_context->CopyResource(s->ring[write_slot], texture.get());
+                    /* Submit CopyResource to WDDM before Close() returns the
+                       shared surface back to DWM. */
+                    s->d3d_context->Flush();
+                    s->latest_slot = write_slot;
+                    copied = true;
+                }
+            }
         }
-        s->published_frames.fetch_add(1, std::memory_order_release);
+        frame.Close();
+        if (copied)
+            s->published_frames.fetch_add(1, std::memory_order_release);
     } catch (...) {
     }
 }
@@ -216,7 +288,7 @@ static HWND create_picker_owner_window(void) {
 
     const int screen_width = GetSystemMetrics(SM_CXSCREEN);
     const int screen_height = GetSystemMetrics(SM_CYSCREEN);
-    HWND helper = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WGC_PICKER_OWNER_CLASS,
+    HWND helper = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST, WGC_PICKER_OWNER_CLASS,
                            L"SourisGSR Screen Picker", WS_POPUP,
                            screen_width > 0 ? screen_width / 2 : 0,
                            screen_height > 0 ? screen_height / 2 : 0,
@@ -224,10 +296,14 @@ static HWND create_picker_owner_window(void) {
     if(!helper)
         return nullptr;
 
-    /* The picker is modal above its owner. A hidden owner makes Windows 11
-       open the dialog behind the game or refuse to foreground it, so the
-       helper must actually be shown (it is a 1x1 tool window) and activated. */
-    ShowWindow(helper, SW_SHOWNA);
+    /* Make the 1x1 owner virtually invisible while remaining a real,
+       activatable top-level window so GraphicsCapturePicker opens reliably. */
+    SetLayeredWindowAttributes(helper, 0, 1, LWA_ALPHA);
+
+    /* The picker is modal above its owner. A hidden or SW_SHOWNA owner makes
+       Windows 11 fail or open the dialog in the background, so show and
+       activate it directly. */
+    ShowWindow(helper, SW_SHOW);
     UpdateWindow(helper);
     SetWindowPos(helper, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     BringWindowToTop(helper);
@@ -365,14 +441,16 @@ souris_wgc_session* souris_wgc_session_create_from_picker_ex(unsigned long long 
                 return;
             }
 
-            /* Make sure the picker owner can be brought to the foreground. */
+            /* Make sure the picker owner can be brought to the foreground and
+               pump pending activation messages before initializing the picker. */
             BringWindowToTop(dialog_owner);
             SetForegroundWindow(dialog_owner);
 
-            /* Ensure this thread has a message queue before the picker tries
-               to create its modal dialog. */
             MSG priming_msg{};
-            PeekMessageW(&priming_msg, nullptr, 0, 0, PM_NOREMOVE);
+            while(PeekMessageW(&priming_msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&priming_msg);
+                DispatchMessageW(&priming_msg);
+            }
 
             GraphicsCapturePicker picker{};
             auto initialize_with_window = picker.as<::IInitializeWithWindow>();
@@ -481,7 +559,11 @@ void souris_wgc_session_set_min_update_interval(souris_wgc_session *s, int fps) 
     try {
         if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
                 L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
-            winrt::Windows::Foundation::TimeSpan interval{ 10000000LL / fps }; /* 100 ns units */
+            /* Do not throttle WGC at 10000000LL / fps: a strict minimum equal to
+               the DWM VSync period (16.67 ms at 60 Hz) aliases into 30 fps due
+               to frame-arrival jitter. Let WGC deliver frames unthrottled and
+               let the recorder's CFR/VFR clock pace encoding. */
+            winrt::Windows::Foundation::TimeSpan interval{ 0 };
             s->session.MinUpdateInterval(interval);
         }
     } catch (...) {}
@@ -522,9 +604,13 @@ void* souris_wgc_session_acquire(souris_wgc_session *s) {
     ID3D11Texture2D *texture = nullptr;
     {
         std::lock_guard<std::mutex> lock(s->frame_mutex);
-        texture = s->latest_texture;
-        if (texture)
-            texture->AddRef();
+        if (s->latest_slot >= 0 && s->latest_slot < souris_wgc_session::RING_SIZE) {
+            texture = s->ring[s->latest_slot];
+            if (texture) {
+                s->acquired_slot = s->latest_slot;
+                texture->AddRef();
+            }
+        }
     }
     return texture;
 }
@@ -545,10 +631,7 @@ void souris_wgc_session_destroy(souris_wgc_session *s) {
     }
     {
         std::lock_guard<std::mutex> lock(s->frame_mutex);
-        if (s->latest_texture) {
-            s->latest_texture->Release();
-            s->latest_texture = nullptr;
-        }
+        wgc_release_ring_locked(s);
     }
     delete s;
 }

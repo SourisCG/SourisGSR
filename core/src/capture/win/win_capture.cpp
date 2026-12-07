@@ -70,7 +70,52 @@ typedef struct {
     int output_height;
     platform_mmcss_token mmcss;
     bool mmcss_registered;
+    double wgc_start_time;
+    bool wgc_fallback_attempted;
 } gsr_capture_win_priv;
+
+static void gsr_capture_win_try_dxgi_fallback(gsr_capture_win_priv *priv) {
+    if (!priv || priv->params.use_picker || priv->params.hwnd != 0 || priv->wgc_fallback_attempted)
+        return;
+    priv->wgc_fallback_attempted = true;
+
+    int dxgi_w = 0, dxgi_h = 0;
+    souris_dxgi_session *dxgi = souris_dxgi_session_create(priv->params.monitor_index, &dxgi_w, &dxgi_h);
+    if (!dxgi)
+        return;
+
+    gsr_video_encoder_d3d11_submit_texture(NULL, NULL, NULL);
+    if (priv->crop_tex) {
+        priv->crop_tex->Release();
+        priv->crop_tex = NULL;
+        priv->crop_fmt = DXGI_FORMAT_UNKNOWN;
+    }
+    if (priv->scaler) {
+        souris_d3d11_scaler_destroy(priv->scaler);
+        priv->scaler = NULL;
+    }
+    if (priv->wgc) {
+        souris_wgc_session_destroy(priv->wgc);
+        priv->wgc = NULL;
+    }
+
+    priv->dxgi = dxgi;
+    priv->using_wgc = false;
+    priv->width = dxgi_w;
+    priv->height = dxgi_h;
+    priv->d3d_device = (ID3D11Device*)souris_dxgi_session_get_device(dxgi);
+    priv->d3d_context = (ID3D11DeviceContext*)souris_dxgi_session_get_context(dxgi);
+    if (priv->d3d_device && priv->d3d_context) {
+        priv->scaler = souris_d3d11_scaler_create(priv->d3d_device, priv->d3d_context);
+        if (priv->scaler)
+            souris_d3d11_scaler_set_color_range(priv->scaler, priv->params.full_range);
+        gsr_video_encoder_d3d11_set_capture_device(priv->d3d_device, priv->d3d_context);
+        (void)platform_process_set_gpu_priority_high();
+    }
+    souris_dxgi_session_set_target_fps(priv->dxgi, priv->params.fps);
+    souris_dxgi_session_set_cursor_enabled(priv->dxgi, priv->params.record_cursor);
+    gsr_log(GSR_LOG_LEVEL_WARNING, "gsr_capture_win: WGC produced no initial frames; fell back to DXGI desktop duplication");
+}
 
 static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture_metadata) {
     gsr_capture_win_priv *priv = (gsr_capture_win_priv*)cap->priv;
@@ -85,6 +130,9 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
     priv->frames_captured = 0;
     priv->frames_damaged = 0;
     priv->scaler_time_ns = 0;
+    priv->wgc_start_time = platform_clock_get_monotonic_seconds();
+    priv->wgc_fallback_attempted = false;
+    platform_process_boost_capture_priority();
     priv->mmcss_registered = platform_thread_begin_mmcss("Video", &priv->mmcss);
 
     if (priv->params.use_picker) {
@@ -156,6 +204,9 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
             souris_d3d11_scaler_set_color_range(priv->scaler, priv->params.full_range);
         /* Let the encoder wrap this exact device for GPU->GPU frame copies. */
         gsr_video_encoder_d3d11_set_capture_device(priv->d3d_device, priv->d3d_context);
+        if (platform_process_set_gpu_priority_high()) {
+            gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: elevated WDDM GPU scheduling priority (HIGH)");
+        }
     }
     if (priv->using_wgc && priv->wgc) {
         souris_wgc_session_set_min_update_interval(priv->wgc, priv->params.fps);
@@ -351,8 +402,22 @@ static bool gsr_capture_win_is_damaged(gsr_capture *cap) {
 
     if (priv->using_wgc && priv->wgc) {
         const uint64_t frame_id = souris_wgc_session_frame_id(priv->wgc);
-        if (frame_id == priv->last_wgc_frame_id)
+        if (frame_id == priv->last_wgc_frame_id) {
+            if (priv->frames_captured == 0 && !priv->wgc_fallback_attempted &&
+                !priv->params.use_picker && priv->params.hwnd == 0 &&
+                (platform_clock_get_monotonic_seconds() - priv->wgc_start_time) >= 2.5) {
+                gsr_capture_win_try_dxgi_fallback(priv);
+                if (priv->dxgi) {
+                    ID3D11Texture2D *tex = (ID3D11Texture2D*)souris_dxgi_session_acquire(priv->dxgi, 0);
+                    if (tex) {
+                        priv->pending_tex = tex;
+                        priv->pending_damage = true;
+                        return true;
+                    }
+                }
+            }
             return false;
+        }
         priv->last_wgc_frame_id = frame_id;
 
         /* Normal CFR/VFR recording re-encodes every frame, so a new WGC frame

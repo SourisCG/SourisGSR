@@ -409,11 +409,13 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         av_dict_set_int(&options, "lag-in-frames", 0, 0);
     } else if(egl->gpu_info.vendor == GSR_GPU_VENDOR_NVIDIA) {
 #ifdef _WIN32
-        /* NVENC: no lookahead, no B-frames, shallow surface queue. */
+        /* NVENC: no lookahead, no B-frames, shallow async surface queue (or
+           delay=0 for livestream / -low-latency). */
         gsr_win_encoder_apply_low_latency(&options,
             win_vendor_from_gpu(egl->gpu_info.vendor),
             win_codec_from_id(codec_context->codec_id),
-            low_power, settings->tune == GSR_TUNE_QUALITY);
+            low_power, settings->tune == GSR_TUNE_QUALITY,
+            settings->low_latency_recording || settings->is_livestream);
 #else
         av_dict_set(&options, "tune", "ll", 0);
         av_dict_set(&options, "delay", "0", 0);
@@ -471,7 +473,8 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         gsr_win_encoder_apply_low_latency(&options,
             win_vendor_from_gpu(egl->gpu_info.vendor),
             win_codec_from_id(codec_context->codec_id),
-            low_power, settings->tune == GSR_TUNE_QUALITY);
+            low_power, settings->tune == GSR_TUNE_QUALITY,
+            settings->low_latency_recording || settings->is_livestream);
 #endif
     }
 

@@ -31,12 +31,15 @@ typedef enum {
 
 /* Adds vendor-specific low-latency options. |low_power| comes from
    -low-power and only makes sense on QSV; on NVENC it selects the p2 preset,
-   on AMF a shallower async queue. |quality_tune| is -tune quality. */
+   on AMF a shallower async queue. |quality_tune| is -tune quality.
+   |zero_delay| forces synchronous zero-frame delay (for streaming / -low-latency);
+   local recording sets |zero_delay|=false to allow shallow async pipelining. */
 void gsr_win_encoder_apply_low_latency(AVDictionary **options,
                                        gsr_win_encoder_vendor vendor,
                                        gsr_win_encoder_codec codec,
                                        bool low_power,
-                                       bool quality_tune);
+                                       bool quality_tune,
+                                       bool zero_delay);
 
 #ifdef __cplusplus
 }

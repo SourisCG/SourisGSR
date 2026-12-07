@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <new>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_6.h>
 #include <stdio.h>
 #include <string.h>
@@ -327,6 +328,18 @@ souris_dxgi_session* souris_dxgi_session_create(int monitor_index, int *out_widt
         target_output->Release();
         delete s;
         return nullptr;
+    }
+    {
+        ID3D11Multithread *multithread = nullptr;
+        if(SUCCEEDED(s->device->QueryInterface(__uuidof(ID3D11Multithread), (void **)&multithread)) && multithread) {
+            multithread->SetMultithreadProtected(TRUE);
+            multithread->Release();
+        }
+        IDXGIDevice *dxgi_dev = nullptr;
+        if(SUCCEEDED(s->device->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxgi_dev)) && dxgi_dev) {
+            dxgi_dev->SetGPUThreadPriority(7);
+            dxgi_dev->Release();
+        }
     }
     target_adapter->Release();
 
