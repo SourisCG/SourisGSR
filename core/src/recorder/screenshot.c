@@ -91,8 +91,12 @@ static int gsr_screenshot_take_win32(const gsr_screenshot_params *params) {
 
     bool captured = false;
     bool should_stop_error = false;
+    const double deadline = params->timeout_ms > 0
+        ? platform_clock_get_monotonic_seconds() + (double)params->timeout_ms / 1000.0 : 0.0;
 
     while(atomic_load(running)) {
+        if(deadline > 0.0 && platform_clock_get_monotonic_seconds() >= deadline)
+            break;
         while(gsr_window_process_event(window)) {
             for(size_t video_source_index = 0; video_source_index < video_sources->num_items; ++video_source_index) {
                 gsr_video_source *video_source = &video_sources->items[video_source_index];
@@ -231,8 +235,12 @@ int gsr_screenshot_take(const gsr_screenshot_params *params) {
     gsr_color_conversion *output_color_conversion = plugins.num_plugins > 0 ? &plugins.color_conversion : &color_conversion;
 
     bool should_stop_error = false;
+    const double deadline = params->timeout_ms > 0
+        ? platform_clock_get_monotonic_seconds() + (double)params->timeout_ms / 1000.0 : 0.0;
 
     while(atomic_load(running)) {
+        if(deadline > 0.0 && platform_clock_get_monotonic_seconds() >= deadline)
+            break;
         while(gsr_window_process_event(window)) {
             for(size_t video_source_index = 0; video_source_index < video_sources->num_items; ++video_source_index) {
                 gsr_video_source *video_source = &video_sources->items[video_source_index];

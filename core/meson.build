@@ -273,6 +273,28 @@ test_volparse = executable('test-volparse', ['tests/test_volparse.c'],
     include_directories : include_directories('include'))
 test('vol= parse + tracks + resolve precedence', test_volparse)
 
+# C ABI layout and lifecycle/concurrency (registry, idempotent stop, callback
+# reentrancy). The engine-dependent part skips when capture is unavailable.
+test_c_abi_layout = executable('test-c-abi-layout', ['tests/test_c_abi_layout.c'],
+    include_directories : [include_directories('include'), include_directories('../include')])
+test('C ABI struct layout', test_c_abi_layout)
+
+test_c_abi_concurrency = executable('test-c-abi-concurrency', ['tests/test_c_abi_concurrency.c'],
+    link_with : souris_gsr_static, dependencies : dep,
+    include_directories : [include_directories('include'), include_directories('../include')])
+test('C ABI lifecycle, stop idempotency and callback reentrancy', test_c_abi_concurrency,
+    timeout : 120, is_parallel : false)
+
+test_replay_disk_race = executable('test-replay-disk-race', ['tests/test_replay_disk_race.c'],
+    link_with : souris_gsr_static, dependencies : dep,
+    include_directories : include_directories('include'))
+test('replay disk buffer clone/append race', test_replay_disk_race)
+
+test_ipc_stress = executable('test-ipc-stress', ['tests/test_ipc_stress.c'],
+    link_with : souris_gsr_static, dependencies : dep,
+    include_directories : include_directories('include'))
+test('IPC partial reads, concurrent clients and clean shutdown', test_ipc_stress)
+
 # Strict platform abstraction unit test (Win32 & POSIX)
 platform_test_src = ['tests/test_platform.c']
 if is_windows

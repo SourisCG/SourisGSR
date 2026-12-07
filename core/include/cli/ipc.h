@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <limits.h>
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -15,6 +16,16 @@
 #include "../platform/platform.h"
 typedef platform_thread_t pthread_t;
 typedef platform_mutex_t pthread_mutex_t;
+#endif
+
+/* Windows SOCKET is UINT_PTR, not int; never truncate it. On POSIX this is
+   int, so the layout stays source-compatible. */
+#ifdef _WIN32
+typedef uintptr_t gsr_ipc_socket_t;
+#define GSR_IPC_SOCKET_INVALID ((gsr_ipc_socket_t)(~0))
+#else
+typedef int gsr_ipc_socket_t;
+#define GSR_IPC_SOCKET_INVALID (-1)
 #endif
 
 #define GSR_IPC_MAX_CLIENTS 8
@@ -65,7 +76,7 @@ typedef enum {
 
 typedef struct {
     gsr_ipc_deferred_request_state state;
-    int client_fd;
+    gsr_ipc_socket_t client_fd;
     int64_t request_id;
     bool success;
     bool has_filepath;
@@ -73,7 +84,7 @@ typedef struct {
 } gsr_ipc_deferred_request;
 
 typedef struct {
-    int fd;
+    gsr_ipc_socket_t fd;
     char request[GSR_IPC_MAX_REQUEST_SIZE];
     size_t request_size;
     bool request_too_large;
@@ -84,11 +95,12 @@ typedef struct {
 /* Receives newline terminated json requests on a unix domain socket and replies to every request */
 typedef struct {
     bool initialized;
-    int socket_fd;
+    atomic_bool shutting_down;
+    gsr_ipc_socket_t socket_fd;
     int poll_fd;
     bool socket_bound;
     char socket_filepath[PATH_MAX];
-    int wakeup_pipe[2];
+    gsr_ipc_socket_t wakeup_pipe[2];
     gsr_ipc_client clients[GSR_IPC_MAX_CLIENTS];
     int num_clients;
     gsr_ipc_handlers handlers;
@@ -96,7 +108,7 @@ typedef struct {
     pthread_mutex_t deferred_requests_mutex;
     bool deferred_requests_mutex_created;
     pthread_t thread;
-    bool thread_running;
+    atomic_bool thread_running;
 } gsr_ipc;
 
 /* Returns a |gsr_error| value. Creates the socket, requests are not handled until gsr_ipc_start is called */

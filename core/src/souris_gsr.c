@@ -84,6 +84,20 @@ static inline char* win_dirname(char *path) {
 #define SGSR_STATE_RECORDING 1
 #define SGSR_STATE_PAUSED 2
 
+#define SGSR_HANDLE_MAGIC 0x53475352u /* 'SGSR' */
+#define SGSR_MAX_HANDLES 32
+#define SGSR_MAX_PENDING_SAVES 8
+
+#ifdef _WIN32
+#define SGSR_TLS __declspec(thread)
+#else
+#define SGSR_TLS _Thread_local
+#endif
+
+/* Set while an event callback is running on this thread. Lifecycle entry
+   points reject calls made from a callback instead of deadlocking. */
+static SGSR_TLS int sgsr_tls_in_callback = 0;
+
 typedef struct {
     float rms_l;
     float rms_r;
@@ -106,6 +120,10 @@ static int64_t sgsr_now_ms(void) {
 }
 
 struct sgsr_recorder {
+    uint32_t magic;
+    atomic_int refcount;
+    atomic_int closing;
+
     sgsr_event_cb on_event;
     void *event_userdata;
 
@@ -117,7 +135,15 @@ struct sgsr_recorder {
     char *portal_token_path;
     char **audio_strs;
     int num_audio_strs;
-    char pending_save_path[PATH_MAX];
+
+    /* Completed replay saves are correlated FIFO with the requests that were
+       queued in sgsr_save_replay_seconds(). Multiple saves may be in flight. */
+    struct {
+        unsigned long long request_id;
+        char path[PATH_MAX];
+    } pending_saves[SGSR_MAX_PENDING_SAVES];
+    int num_pending_saves;
+    atomic_ullong next_save_request_id;
 
     gsr_recorder_settings settings;
     gsr_capture_sources capture_sources;
@@ -163,6 +189,91 @@ struct sgsr_recorder {
     sgsr_bus_vu_state app_vu;
 };
 
+/* ------------------------------------------------------------------------- */
+/* Handle registry: validates every public entry point and keeps a handle    */
+/* alive until the last in-flight call returns. stop() waits for that.       */
+/* ------------------------------------------------------------------------- */
+static sgsr_recorder *g_sgsr_handles[SGSR_MAX_HANDLES];
+static int g_sgsr_num_handles;
+static pthread_mutex_t g_sgsr_registry_mutex;
+static atomic_int g_sgsr_registry_state; /* 0 uninit, 1 initializing, 2 ready */
+static atomic_int g_sgsr_engine_active;
+
+static void sgsr_registry_ensure_init(void) {
+    int expected = 0;
+    if(atomic_compare_exchange_strong(&g_sgsr_registry_state, &expected, 1)) {
+        pthread_mutex_init(&g_sgsr_registry_mutex, NULL);
+        atomic_store(&g_sgsr_registry_state, 2);
+        return;
+    }
+    while(atomic_load(&g_sgsr_registry_state) != 2)
+        usleep(100);
+}
+
+static bool sgsr_registry_add(sgsr_recorder *r) {
+    sgsr_registry_ensure_init();
+    bool added = false;
+    pthread_mutex_lock(&g_sgsr_registry_mutex);
+    if(g_sgsr_num_handles < SGSR_MAX_HANDLES) {
+        g_sgsr_handles[g_sgsr_num_handles++] = r;
+        added = true;
+    }
+    pthread_mutex_unlock(&g_sgsr_registry_mutex);
+    return added;
+}
+
+static void sgsr_registry_remove(sgsr_recorder *r) {
+    pthread_mutex_lock(&g_sgsr_registry_mutex);
+    for(int i = 0; i < g_sgsr_num_handles; ++i) {
+        if(g_sgsr_handles[i] == r) {
+            g_sgsr_handles[i] = g_sgsr_handles[--g_sgsr_num_handles];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sgsr_registry_mutex);
+}
+
+/* Returns |r| with a reference held, or NULL when the pointer is stale,
+   already closing, or was never a live handle. */
+static sgsr_recorder* sgsr_handle_acquire(sgsr_recorder *r) {
+    if(!r)
+        return NULL;
+    sgsr_registry_ensure_init();
+    sgsr_recorder *result = NULL;
+    pthread_mutex_lock(&g_sgsr_registry_mutex);
+    for(int i = 0; i < g_sgsr_num_handles; ++i) {
+        if(g_sgsr_handles[i] == r) {
+            if(r->magic == SGSR_HANDLE_MAGIC && !atomic_load(&r->closing)) {
+                atomic_fetch_add(&r->refcount, 1);
+                result = r;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sgsr_registry_mutex);
+    return result;
+}
+
+static void sgsr_free_handle(sgsr_recorder *r);
+
+static void sgsr_handle_release(sgsr_recorder *r) {
+    if(atomic_fetch_sub(&r->refcount, 1) == 1 && atomic_load(&r->closing))
+        sgsr_free_handle(r);
+}
+
+static bool sgsr_reject_from_callback(void) {
+    return sgsr_tls_in_callback != 0;
+}
+
+static void sgsr_dispatch_event(sgsr_recorder *r, const sgsr_event *ev) {
+    if(!r->on_event)
+        return;
+    const int prev = sgsr_tls_in_callback;
+    sgsr_tls_in_callback = 1;
+    r->on_event(ev, r->event_userdata);
+    sgsr_tls_in_callback = prev;
+}
+
 static void* sgsr_level_thread(void *ud) {
     sgsr_recorder *r = ud;
     float last = -1.0f;
@@ -175,7 +286,7 @@ static void* sgsr_level_thread(void *ud) {
             memset(&ev, 0, sizeof(ev));
             ev.kind = SGSR_EVENT_LEVEL_METER;
             ev.data0 = lvl;
-            r->on_event(&ev, r->event_userdata);
+            sgsr_dispatch_event(r, &ev);
             last = lvl;
         }
         usleep(100 * 1000);
@@ -214,7 +325,7 @@ static void emit_event(sgsr_recorder *r, sgsr_event_kind kind, int code, double 
     ev.data0 = data0;
     if(message)
         snprintf(ev.message, sizeof(ev.message), "%s", message);
-    r->on_event(&ev, r->event_userdata);
+    sgsr_dispatch_event(r, &ev);
 }
 
 static void on_recording_started(const char *filepath, void *userdata) {
@@ -237,10 +348,15 @@ static void on_replay_saved(const char *filepath, void *userdata) {
     if(filepath)
         snprintf(final_path, sizeof(final_path), "%s", filepath);
 
+    /* Saves complete in request order, so the oldest queued path belongs to
+       this completion. Never reset the replay buffer here. */
     pthread_mutex_lock(&r->save_path_mutex);
-    if(r->pending_save_path[0]) {
-        snprintf(desired_path, sizeof(desired_path), "%s", r->pending_save_path);
-        r->pending_save_path[0] = '\0';
+    if(r->num_pending_saves > 0) {
+        snprintf(desired_path, sizeof(desired_path), "%s", r->pending_saves[0].path);
+        for(int i = 1; i < r->num_pending_saves; ++i)
+            r->pending_saves[i - 1] = r->pending_saves[i];
+        --r->num_pending_saves;
+        r->pending_saves[r->num_pending_saves].path[0] = '\0';
     }
     pthread_mutex_unlock(&r->save_path_mutex);
 
@@ -511,33 +627,55 @@ static bool sgsr_app_audio_name_callback(const char *app_name, void *userdata) {
 #endif
 #endif
 
-sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
+static sgsr_error sgsr_start_internal(const sgsr_config *config, sgsr_recorder **out) {
     if(!config || !out) return SGSR_ERR_INVALID_ARG;
     if(config->fps < 1 || config->fps > 1000) return SGSR_ERR_INVALID_ARG;
     if(config->num_audio_inputs < 0 || config->num_audio_inputs > 8) return SGSR_ERR_INVALID_ARG;
     if(config->mic_volume_percent < 0 || config->mic_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
     if(config->system_volume_percent < 0 || config->system_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
     if(config->app_volume_percent < 0 || config->app_volume_percent > 200) return SGSR_ERR_INVALID_ARG;
+    if(config->replay_buffer_secs < 0 || config->replay_buffer_secs > 24 * 60 * 60) return SGSR_ERR_INVALID_ARG;
+    if(config->video_bitrate_kbps < 0 || config->video_bitrate_kbps > 1000000) return SGSR_ERR_INVALID_ARG;
+    if(config->audio_limiter < -1) return SGSR_ERR_INVALID_ARG;
+    if(config->cas_sharpness_percent > 100) return SGSR_ERR_INVALID_ARG;
     if(!config->output_path || !config->output_path[0]) return SGSR_ERR_INVALID_ARG;
+    if(strlen(config->output_path) >= PATH_MAX) return SGSR_ERR_INVALID_ARG;
+
+    /* One embedded engine per process: the Windows D3D11 capture handoff is
+       process-global, so allow only one live engine. */
+    int expected_engine = 0;
+    if(!atomic_compare_exchange_strong(&g_sgsr_engine_active, &expected_engine, 1))
+        return SGSR_ERR_ALREADY_RUNNING;
 
     sgsr_recorder *r = calloc(1, sizeof(*r));
-    if(!r) return SGSR_ERR_GENERIC;
+    if(!r) {
+        atomic_store(&g_sgsr_engine_active, 0);
+        return SGSR_ERR_GENERIC;
+    }
+    r->magic = SGSR_HANDLE_MAGIC;
+    atomic_init(&r->refcount, 1);
+    atomic_init(&r->closing, 0);
+    atomic_init(&r->next_save_request_id, 0);
+    r->num_pending_saves = 0;
     atomic_init(&r->state, SGSR_STATE_STOPPED);
     atomic_init(&r->level_running, 0);
     atomic_init(&r->stopping, 0);
     atomic_init(&r->shot_running, 1);
     if(pthread_mutex_init(&r->ctrl_mutex, NULL) != 0) {
+        atomic_store(&g_sgsr_engine_active, 0);
         free(r);
         return SGSR_ERR_GENERIC;
     }
     if(pthread_mutex_init(&r->save_path_mutex, NULL) != 0) {
         pthread_mutex_destroy(&r->ctrl_mutex);
+        atomic_store(&g_sgsr_engine_active, 0);
         free(r);
         return SGSR_ERR_GENERIC;
     }
     if(pthread_mutex_init(&r->screenshot_mutex, NULL) != 0) {
         pthread_mutex_destroy(&r->save_path_mutex);
         pthread_mutex_destroy(&r->ctrl_mutex);
+        atomic_store(&g_sgsr_engine_active, 0);
         free(r);
         return SGSR_ERR_GENERIC;
     }
@@ -545,6 +683,7 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         pthread_mutex_destroy(&r->screenshot_mutex);
         pthread_mutex_destroy(&r->save_path_mutex);
         pthread_mutex_destroy(&r->ctrl_mutex);
+        atomic_store(&g_sgsr_engine_active, 0);
         free(r);
         return SGSR_ERR_GENERIC;
     }
@@ -699,8 +838,11 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
     s->system_volume_percent = atomic_load(&r->system_volume_percent);
     s->app_volume_percent = atomic_load(&r->app_volume_percent);
     s->separate_audio_tracks = config->separate_audio_tracks != 0;
-    s->audio_limiter_enabled = config->audio_limiter != 0;
+    /* <0 means "use the default" (enabled); 0 explicitly disables. */
+    s->audio_limiter_enabled = config->audio_limiter < 0 ? true : (config->audio_limiter != 0);
     s->mic_noise_suppression = config->mic_noise_suppression != 0;
+    /* Saving a replay must not interrupt the continuous replay buffer. */
+    s->restart_replay_on_save = false;
     s->scaler_mode = SOURIS_SCALER_AUTO;
     if(config->scaler_mode && config->scaler_mode[0]) {
         if(!souris_scaler_mode_from_str(config->scaler_mode, &s->scaler_mode)) {
@@ -907,10 +1049,15 @@ sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
         }
     }
 
+    if(!sgsr_registry_add(r)) {
+        result = SGSR_ERR_GENERIC;
+        goto fail;
+    }
     *out = r;
     return SGSR_OK;
 
 fail:
+    r->magic = 0;
     sgsr_teardown(r);
     pthread_mutex_destroy(&r->vu_mutex);
     pthread_mutex_destroy(&r->screenshot_mutex);
@@ -927,92 +1074,154 @@ fail:
         free(r->audio_strs);
     }
     free(r);
+    atomic_store(&g_sgsr_engine_active, 0);
     return result;
+}
+
+#define SGSR_CONFIG_MIN_SIZE offsetof(sgsr_config, resolution_preset)
+
+sgsr_error sgsr_start_ex(const sgsr_config *config, size_t config_size, sgsr_recorder **out) {
+    if(!config || !out)
+        return SGSR_ERR_INVALID_ARG;
+    if(config_size < SGSR_CONFIG_MIN_SIZE)
+        return SGSR_ERR_INVALID_ARG;
+
+    sgsr_config copy;
+    memset(&copy, 0, sizeof(copy));
+    const size_t copy_size = config_size < sizeof(copy) ? config_size : sizeof(copy);
+    memcpy(&copy, config, copy_size);
+    return sgsr_start_internal(&copy, out);
+}
+
+sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out) {
+    return sgsr_start_ex(config, sizeof(sgsr_config), out);
+}
+
+static void sgsr_free_handle(sgsr_recorder *r) {
+    if(!r)
+        return;
+    r->magic = 0;
+    sgsr_teardown(r);
+    pthread_mutex_destroy(&r->vu_mutex);
+    pthread_mutex_destroy(&r->screenshot_mutex);
+    pthread_mutex_destroy(&r->save_path_mutex);
+    pthread_mutex_destroy(&r->ctrl_mutex);
+    free(r->container);
+    free(r->filename);
+    free(r->replay_dir);
+    free(r->capture_str);
+    free(r->portal_token_path);
+    if(r->audio_strs) {
+        for(int i = 0; i < r->num_audio_strs; ++i)
+            free(r->audio_strs[i]);
+        free(r->audio_strs);
+    }
+    free(r);
+    atomic_store(&g_sgsr_engine_active, 0);
 }
 
 sgsr_error sgsr_stop(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_exchange(&r->stopping, 1) != 0)
-        return SGSR_ERR_NOT_RUNNING;
-    atomic_store(&r->shot_running, 0);
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED && !r->thread_started) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING; /* already stopped or stale */
+
+    int expected = 0;
+    if(!atomic_compare_exchange_strong(&h->closing, &expected, 1)) {
+        sgsr_handle_release(h);
+        return SGSR_ERR_NOT_RUNNING; /* idempotent stop */
     }
-    if(r->rec)
-        gsr_recorder_stop(r->rec);
-    atomic_store(&r->state, SGSR_STATE_STOPPED);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    sgsr_teardown(r);
-    pthread_mutex_destroy(&r->vu_mutex);
-    pthread_mutex_destroy(&r->screenshot_mutex);
-    pthread_mutex_destroy(&r->save_path_mutex);
-    pthread_mutex_destroy(&r->ctrl_mutex);
-    free(r->container);
-    free(r->filename);
-    free(r->replay_dir);
-    free(r->capture_str);
-    free(r->portal_token_path);
-    if(r->audio_strs) {
-        for(int i = 0; i < r->num_audio_strs; ++i)
-            free(r->audio_strs[i]);
-        free(r->audio_strs);
-    }
-    free(r);
+
+    /* No new calls can acquire the handle now. */
+    sgsr_registry_remove(h);
+    atomic_store(&h->stopping, 1);
+    atomic_store(&h->shot_running, 0);
+
+    if(h->thread_started && h->rec)
+        gsr_recorder_stop(h->rec);
+    atomic_store(&h->state, SGSR_STATE_STOPPED);
+
+    /* Wait for calls that entered before closing to leave. They hold a ref. */
+    for(int waited_ms = 0; atomic_load(&h->refcount) > 1 && waited_ms < 30000; ++waited_ms)
+        usleep(1000);
+
+    /* Drop our ref: the last release tears the handle down exactly once. */
+    sgsr_handle_release(h);
     return SGSR_OK;
 }
 
 sgsr_error sgsr_pause(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) != SGSR_STATE_RECORDING || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
+    sgsr_error result = SGSR_OK;
+    pthread_mutex_lock(&h->ctrl_mutex);
+    if(atomic_load(&h->state) != SGSR_STATE_RECORDING || !h->rec) {
+        result = SGSR_ERR_NOT_RUNNING;
+    } else {
+        gsr_recorder_set_paused(h->rec, true);
+        atomic_store(&h->state, SGSR_STATE_PAUSED);
     }
-    gsr_recorder_set_paused(r->rec, true);
-    atomic_store(&r->state, SGSR_STATE_PAUSED);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    emit_event(r, SGSR_EVENT_PAUSED, 0, 0.0, NULL);
-    return SGSR_OK;
+    pthread_mutex_unlock(&h->ctrl_mutex);
+    if(result == SGSR_OK)
+        emit_event(h, SGSR_EVENT_PAUSED, 0, 0.0, NULL);
+    sgsr_handle_release(h);
+    return result;
 }
 
 sgsr_error sgsr_resume(sgsr_recorder *r) {
     if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) != SGSR_STATE_PAUSED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
+    sgsr_error result = SGSR_OK;
+    pthread_mutex_lock(&h->ctrl_mutex);
+    if(atomic_load(&h->state) != SGSR_STATE_PAUSED || !h->rec) {
+        result = SGSR_ERR_NOT_RUNNING;
+    } else {
+        gsr_recorder_set_paused(h->rec, false);
+        atomic_store(&h->state, SGSR_STATE_RECORDING);
     }
-    gsr_recorder_set_paused(r->rec, false);
-    atomic_store(&r->state, SGSR_STATE_RECORDING);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    emit_event(r, SGSR_EVENT_RESUMED, 0, 0.0, NULL);
-    return SGSR_OK;
+    pthread_mutex_unlock(&h->ctrl_mutex);
+    if(result == SGSR_OK)
+        emit_event(h, SGSR_EVENT_RESUMED, 0, 0.0, NULL);
+    sgsr_handle_release(h);
+    return result;
 }
 
 sgsr_error sgsr_save_replay_seconds(sgsr_recorder *r, int seconds, const char *path) {
     if(!r || !path || !path[0]) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    if(strlen(path) >= sizeof(r->pending_save_path)) return SGSR_ERR_INVALID_ARG;
+    if(strlen(path) >= PATH_MAX) return SGSR_ERR_INVALID_ARG;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
 
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
+    sgsr_error result = SGSR_OK;
+    pthread_mutex_lock(&h->ctrl_mutex);
+    if(atomic_load(&h->state) == SGSR_STATE_STOPPED || !h->rec) {
+        result = SGSR_ERR_NOT_RUNNING;
+    } else if(!h->settings.is_replaying) {
+        result = SGSR_ERR_UNSUPPORTED;
+    } else {
+        pthread_mutex_lock(&h->save_path_mutex);
+        if(h->num_pending_saves >= SGSR_MAX_PENDING_SAVES) {
+            result = SGSR_ERR_GENERIC;
+        } else {
+            int idx = h->num_pending_saves++;
+            h->pending_saves[idx].request_id = atomic_fetch_add(&h->next_save_request_id, 1);
+            snprintf(h->pending_saves[idx].path, sizeof(h->pending_saves[idx].path), "%s", path);
+        }
+        pthread_mutex_unlock(&h->save_path_mutex);
+        if(result == SGSR_OK) {
+            gsr_recorder_save_replay(h->rec, seconds <= 0 ? GSR_SAVE_REPLAY_SECONDS_FULL : seconds,
+                                     GSR_RESTART_REPLAY_USE_OPTION);
+        }
     }
-    if(!r->settings.is_replaying) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_UNSUPPORTED;
-    }
-    pthread_mutex_lock(&r->save_path_mutex);
-    snprintf(r->pending_save_path, sizeof(r->pending_save_path), "%s", path);
-    pthread_mutex_unlock(&r->save_path_mutex);
-    gsr_recorder_save_replay(r->rec, seconds <= 0 ? GSR_SAVE_REPLAY_SECONDS_FULL : seconds, GSR_RESTART_REPLAY_USE_OPTION);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    return SGSR_OK;
+    pthread_mutex_unlock(&h->ctrl_mutex);
+    sgsr_handle_release(h);
+    return result;
 }
 
 sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path) {
@@ -1021,29 +1230,37 @@ sgsr_error sgsr_save_replay(sgsr_recorder *r, const char *path) {
 
 sgsr_error sgsr_screenshot(sgsr_recorder *r, const char *path) {
     if(!r || !path || !path[0]) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
+    if(strlen(path) >= PATH_MAX) return SGSR_ERR_INVALID_ARG;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
+    if(atomic_load(&h->state) == SGSR_STATE_STOPPED || !h->rec) {
+        sgsr_handle_release(h);
         return SGSR_ERR_NOT_RUNNING;
     }
-    pthread_mutex_lock(&r->screenshot_mutex);
-    gsr_recorder_settings shot_settings = r->settings;
+
+    /* Serialize screenshots against each other. Do NOT hold ctrl_mutex while
+       waiting for a frame: the recorder thread may need it, and stop() must
+       not be blocked behind a capture. The handle ref keeps |h| alive. */
+    pthread_mutex_lock(&h->screenshot_mutex);
+    atomic_store(&h->shot_running, 1);
+    gsr_recorder_settings shot_settings = h->settings;
     shot_settings.filename = path;
-    atomic_store(&r->shot_running, 1);
     gsr_screenshot_params params;
     memset(&params, 0, sizeof(params));
     params.settings = &shot_settings;
-    params.egl = &r->windowing.egl;
-    params.window = r->windowing.window;
-    params.capture_deps = &r->capture_deps;
-    params.capture_sources = &r->capture_sources;
+    params.egl = &h->windowing.egl;
+    params.window = h->windowing.window;
+    params.capture_deps = &h->capture_deps;
+    params.capture_sources = &h->capture_sources;
     params.image_format = GSR_IMAGE_FORMAT_JPEG;
-    params.running = &r->shot_running;
+    params.timeout_ms = 5000; /* bounded: capture may never deliver a frame */
+    params.running = &h->shot_running;
     get_image_format_from_filename(path, &params.image_format);
     int ret = gsr_screenshot_take(&params);
-    pthread_mutex_unlock(&r->screenshot_mutex);
-    pthread_mutex_unlock(&r->ctrl_mutex);
+    atomic_store(&h->shot_running, 0);
+    pthread_mutex_unlock(&h->screenshot_mutex);
+    sgsr_handle_release(h);
     return ret == GSR_ERROR_OK ? SGSR_OK : map_gsr_error(ret);
 }
 
@@ -1051,15 +1268,18 @@ sgsr_error sgsr_set_volumes(sgsr_recorder *r, int mic, int system, int app) {
     if(!r) return SGSR_ERR_INVALID_ARG;
     if(mic < 0 || mic > 200 || system < 0 || system > 200 || app < 0 || app > 200)
         return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
     /* Recording only: effective gain update; never the OS mixer. */
-    pthread_mutex_lock(&r->ctrl_mutex);
-    atomic_store(&r->mic_volume_percent, mic);
-    atomic_store(&r->system_volume_percent, system);
-    atomic_store(&r->app_volume_percent, app);
-    if(r->rec)
-        gsr_recorder_set_volumes(r->rec, mic, system, app);
-    pthread_mutex_unlock(&r->ctrl_mutex);
+    pthread_mutex_lock(&h->ctrl_mutex);
+    atomic_store(&h->mic_volume_percent, mic);
+    atomic_store(&h->system_volume_percent, system);
+    atomic_store(&h->app_volume_percent, app);
+    if(h->rec)
+        gsr_recorder_set_volumes(h->rec, mic, system, app);
+    pthread_mutex_unlock(&h->ctrl_mutex);
+    sgsr_handle_release(h);
     return SGSR_OK;
 }
 
@@ -1119,77 +1339,70 @@ static void sgsr_update_bus_vu(sgsr_bus_vu_state *st, bool active, float level_l
 sgsr_error sgsr_get_audio_levels(sgsr_recorder *r, sgsr_audio_levels *levels) {
     if(!r || !levels) return SGSR_ERR_INVALID_ARG;
     memset(levels, 0, sizeof(*levels));
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
 
     float mic_l = 0.0f, mic_r = 0.0f;
     float system_l = 0.0f, system_r = 0.0f;
     float app_l = 0.0f, app_r = 0.0f;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(r->rec && atomic_load(&r->state) == SGSR_STATE_RECORDING) {
-        gsr_recorder_get_bus_levels(r->rec, &mic_l, &mic_r, &system_l, &system_r, &app_l, &app_r);
+    pthread_mutex_lock(&h->ctrl_mutex);
+    if(h->rec && atomic_load(&h->state) == SGSR_STATE_RECORDING) {
+        gsr_recorder_get_bus_levels(h->rec, &mic_l, &mic_r, &system_l, &system_r, &app_l, &app_r);
     }
-    pthread_mutex_unlock(&r->ctrl_mutex);
+    pthread_mutex_unlock(&h->ctrl_mutex);
 
     const int64_t now_ms = sgsr_now_ms();
 
-    pthread_mutex_lock(&r->vu_mutex);
-    sgsr_update_bus_vu(&r->mic_vu, r->has_mic_bus, mic_l, mic_r, now_ms, &levels->mic);
-    sgsr_update_bus_vu(&r->system_vu, r->has_system_bus, system_l, system_r, now_ms, &levels->system);
-    sgsr_update_bus_vu(&r->app_vu, r->has_app_bus, app_l, app_r, now_ms, &levels->app);
-    pthread_mutex_unlock(&r->vu_mutex);
+    pthread_mutex_lock(&h->vu_mutex);
+    sgsr_update_bus_vu(&h->mic_vu, h->has_mic_bus, mic_l, mic_r, now_ms, &levels->mic);
+    sgsr_update_bus_vu(&h->system_vu, h->has_system_bus, system_l, system_r, now_ms, &levels->system);
+    sgsr_update_bus_vu(&h->app_vu, h->has_app_bus, app_l, app_r, now_ms, &levels->app);
+    pthread_mutex_unlock(&h->vu_mutex);
 
+    sgsr_handle_release(h);
     return SGSR_OK;
+}
+
+typedef enum {
+    SGSR_REPLAY_START,
+    SGSR_REPLAY_STOP,
+    SGSR_REPLAY_TOGGLE,
+} sgsr_replay_control_op;
+
+static sgsr_error sgsr_replay_control(sgsr_recorder *r, sgsr_replay_control_op op) {
+    if(!r) return SGSR_ERR_INVALID_ARG;
+    if(sgsr_reject_from_callback()) return SGSR_ERR_INVALID_ARG;
+    sgsr_recorder *h = sgsr_handle_acquire(r);
+    if(!h) return SGSR_ERR_NOT_RUNNING;
+    sgsr_error result = SGSR_OK;
+    pthread_mutex_lock(&h->ctrl_mutex);
+    if(atomic_load(&h->state) == SGSR_STATE_STOPPED || !h->rec) {
+        result = SGSR_ERR_NOT_RUNNING;
+    } else if(!h->settings.is_replaying) {
+        result = SGSR_ERR_UNSUPPORTED;
+    } else {
+        switch(op) {
+            case SGSR_REPLAY_START:  gsr_recorder_start_replay_recording(h->rec); break;
+            case SGSR_REPLAY_STOP:   gsr_recorder_stop_replay_recording(h->rec); break;
+            case SGSR_REPLAY_TOGGLE: gsr_recorder_toggle_replay_recording(h->rec); break;
+        }
+    }
+    pthread_mutex_unlock(&h->ctrl_mutex);
+    sgsr_handle_release(h);
+    return result;
 }
 
 sgsr_error sgsr_start_replay_recording(sgsr_recorder *r) {
-    if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
-    }
-    if(!r->settings.is_replaying) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_UNSUPPORTED;
-    }
-    gsr_recorder_start_replay_recording(r->rec);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    return SGSR_OK;
+    return sgsr_replay_control(r, SGSR_REPLAY_START);
 }
 
 sgsr_error sgsr_stop_replay_recording(sgsr_recorder *r) {
-    if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
-    }
-    if(!r->settings.is_replaying) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_UNSUPPORTED;
-    }
-    gsr_recorder_stop_replay_recording(r->rec);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    return SGSR_OK;
+    return sgsr_replay_control(r, SGSR_REPLAY_STOP);
 }
 
 sgsr_error sgsr_toggle_replay_recording(sgsr_recorder *r) {
-    if(!r) return SGSR_ERR_INVALID_ARG;
-    if(atomic_load(&r->stopping)) return SGSR_ERR_NOT_RUNNING;
-    pthread_mutex_lock(&r->ctrl_mutex);
-    if(atomic_load(&r->state) == SGSR_STATE_STOPPED || !r->rec) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_NOT_RUNNING;
-    }
-    if(!r->settings.is_replaying) {
-        pthread_mutex_unlock(&r->ctrl_mutex);
-        return SGSR_ERR_UNSUPPORTED;
-    }
-    gsr_recorder_toggle_replay_recording(r->rec);
-    pthread_mutex_unlock(&r->ctrl_mutex);
-    return SGSR_OK;
+    return sgsr_replay_control(r, SGSR_REPLAY_TOGGLE);
 }
 
 static const char* sgsr_gpu_vendor_str(gsr_gpu_vendor vendor) {

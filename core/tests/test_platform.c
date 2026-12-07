@@ -199,10 +199,35 @@ static void test_ipc_af_unix(void) {
     printf("OK\n");
 }
 
+static void* concurrent_init_thread(void *arg) {
+    (void)arg;
+    double prev = platform_clock_get_monotonic_seconds();
+    for(int i = 0; i < 50; ++i) {
+        const double now = platform_clock_get_monotonic_seconds();
+        assert(now >= prev);
+        prev = now;
+        assert(platform_ipc_init());
+        platform_ipc_cleanup();
+    }
+    return NULL;
+}
+
+static void test_concurrent_platform_init(void) {
+    printf("[test] concurrent_platform_init... ");
+    platform_thread_t threads[8];
+    for(int i = 0; i < 8; ++i)
+        assert(platform_thread_create(&threads[i], concurrent_init_thread, NULL));
+    for(int i = 0; i < 8; ++i)
+        assert(platform_thread_join(threads[i], NULL));
+    printf("OK\n");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("=== SOURIS PLATFORM LAYER STRICT UNIT TESTS ===\n");
     test_clock_monotonic();
+    fflush(stdout);
+    test_concurrent_platform_init();
     fflush(stdout);
     test_random_chars();
     fflush(stdout);

@@ -36,21 +36,28 @@ static void* replay_save_thread(void *userdata) {
     gsr_replay_buffer_iterator replay_iterator = self->video_start_iterator;
 
     for(;;) {
-        AVPacket *replay_packet = gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, replay_iterator);
+        AVPacket replay_packet;
         uint8_t *replay_packet_data = NULL;
-        if(replay_packet) {
-            platform_mutex_lock(&self->encoder->replay_mutex);
-            replay_packet_data = gsr_replay_buffer_iterator_get_packet_data(self->cloned_replay_buffer, replay_iterator);
-            platform_mutex_unlock(&self->encoder->replay_mutex);
-        }
+        bool have_packet = false;
 
-        if(!replay_packet) {
+        /* Copy the packet metadata while holding replay_mutex: the disk
+           buffer may realloc its packet array as the writer appends. */
+        platform_mutex_lock(&self->encoder->replay_mutex);
+        AVPacket *source_packet = gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, replay_iterator);
+        if(source_packet) {
+            replay_packet = *source_packet;
+            replay_packet_data = gsr_replay_buffer_iterator_get_packet_data(self->cloned_replay_buffer, replay_iterator);
+            have_packet = true;
+        }
+        platform_mutex_unlock(&self->encoder->replay_mutex);
+
+        if(!have_packet) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_replay_save: no replay packet");
             success = false;
             break;
         }
 
-        if(!replay_packet->data && !replay_packet_data) {
+        if(!replay_packet.data && !replay_packet_data) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_replay_save: no replay packet data");
             success = false;
             break;
@@ -60,12 +67,12 @@ static void* replay_save_thread(void *userdata) {
         AVPacket av_packet;
         memset(&av_packet, 0, sizeof(av_packet));
         //av_packet_from_data(av_packet, replay_packet->data, replay_packet->size);
-        av_packet.data = replay_packet->data ? replay_packet->data : replay_packet_data;
-        av_packet.size = replay_packet->size;
-        av_packet.stream_index = replay_packet->stream_index;
-        av_packet.pts = replay_packet->pts;
-        av_packet.dts = replay_packet->dts;
-        av_packet.flags = replay_packet->flags;
+        av_packet.data = replay_packet.data ? replay_packet.data : replay_packet_data;
+        av_packet.size = replay_packet.size;
+        av_packet.stream_index = replay_packet.stream_index;
+        av_packet.pts = replay_packet.pts;
+        av_packet.dts = replay_packet.dts;
+        av_packet.flags = replay_packet.flags;
         //av_packet.duration = replay_packet->duration;
 
         AVStream *stream = self->recording_output.video_stream;
@@ -106,7 +113,11 @@ static void* replay_save_thread(void *userdata) {
         free(replay_packet_data);
 
         //av_packet_free(&av_packet);
-        if(!gsr_replay_buffer_iterator_next(self->cloned_replay_buffer, &replay_iterator))
+        bool has_next;
+        platform_mutex_lock(&self->encoder->replay_mutex);
+        has_next = gsr_replay_buffer_iterator_next(self->cloned_replay_buffer, &replay_iterator);
+        platform_mutex_unlock(&self->encoder->replay_mutex);
+        if(!has_next)
             break;
     }
 
@@ -140,15 +151,17 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
     }
 
     const gsr_replay_buffer_iterator start_iterator = {0, 0};
+    platform_mutex_lock(&encoder->replay_mutex);
     const gsr_replay_buffer_iterator search_start_iterator = current_save_replay_seconds == GSR_SAVE_REPLAY_SECONDS_FULL ? start_iterator : gsr_replay_buffer_find_packet_index_by_time_passed(self->cloned_replay_buffer, current_save_replay_seconds);
     self->video_start_iterator = gsr_replay_buffer_find_keyframe(self->cloned_replay_buffer, search_start_iterator, video_stream_index, false);
+    if(self->video_start_iterator.packet_index != (size_t)-1)
+        self->video_pts_offset = gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, self->video_start_iterator)->dts;
+    platform_mutex_unlock(&encoder->replay_mutex);
     if(self->video_start_iterator.packet_index == (size_t)-1) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "failed to save replay: failed to find a video keyframe. perhaps replay was saved too fast, before anything has been recorded");
         gsr_replay_save_cleanup(self);
         return false;
     }
-
-    self->video_pts_offset = gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, self->video_start_iterator)->dts;
 
     if(audio_capture->num_tracks > 0) {
         self->audio_pts_offsets = calloc(audio_capture->num_tracks, sizeof(gsr_audio_pts_offset));
@@ -161,8 +174,10 @@ bool gsr_replay_save_start(gsr_replay_save *self, AVCodecContext *video_codec_co
 
     for(size_t i = 0; i < audio_capture->num_tracks; ++i) {
         const gsr_audio_track *audio_track = &audio_capture->tracks[i];
+        platform_mutex_lock(&encoder->replay_mutex);
         const gsr_replay_buffer_iterator audio_start_iterator = gsr_replay_buffer_find_keyframe(self->cloned_replay_buffer, self->video_start_iterator, audio_track->stream_index, false);
         const int64_t audio_pts_offset = audio_start_iterator.packet_index == (size_t)-1 ? 0 : gsr_replay_buffer_iterator_get_packet(self->cloned_replay_buffer, audio_start_iterator)->pts;
+        platform_mutex_unlock(&encoder->replay_mutex);
         self->audio_pts_offsets[i].pts_offset = audio_pts_offset;
         self->audio_pts_offsets[i].stream_index = audio_track->stream_index;
         ++self->num_audio_pts_offsets;

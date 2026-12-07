@@ -37,6 +37,22 @@ extern "C" {
 #define VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK L"VAD\\Process_Loopback"
 #endif
 
+/* Matches CoInitializeEx with CoUninitialize on every path (including early
+   returns) and leaves the thread's existing apartment untouched on failure. */
+class CoInitGuard {
+public:
+    CoInitGuard() : hr_(CoInitializeEx(NULL, COINIT_MULTITHREADED)) {}
+    ~CoInitGuard() {
+        if (SUCCEEDED(hr_))
+            CoUninitialize();
+    }
+    CoInitGuard(const CoInitGuard&) = delete;
+    CoInitGuard& operator=(const CoInitGuard&) = delete;
+    HRESULT hr() const { return hr_; }
+private:
+    HRESULT hr_;
+};
+
 typedef struct {
     IAudioClient *client;
     IAudioCaptureClient *capture;
@@ -153,7 +169,17 @@ public:
             activate_hr_ = hr_act;
         }
         if (done_event_) SetEvent(done_event_);
+        /* The waiter timed out and kept this handler alive for us. */
+        if (abandoned_.exchange(false))
+            Release();
         return S_OK;
+    }
+
+    /* Called when Wait() timed out: hold an extra reference until the async
+       activation completes, otherwise COM may call into freed memory. */
+    void Abandon() {
+        abandoned_.store(true);
+        AddRef();
     }
 
     bool Wait(DWORD timeout_ms) {
@@ -170,6 +196,7 @@ public:
 
 private:
     std::atomic<ULONG> ref_count_;
+    std::atomic<bool> abandoned_{false};
     HANDLE done_event_;
     IAudioClient *client_ = nullptr;
     HRESULT activate_hr_ = E_FAIL;
@@ -288,9 +315,11 @@ static IAudioClient* activate_process_loopback_client(DWORD pid, bool exclude) {
 
     IAudioClient *client = nullptr;
     if (SUCCEEDED(hr)) {
-        if (handler->Wait(5000) && SUCCEEDED(handler->ActivateResult())) {
+        const bool completed = handler->Wait(5000);
+        if (completed && SUCCEEDED(handler->ActivateResult()))
             client = handler->DetachClient();
-        }
+        else if (!completed)
+            handler->Abandon(); /* keep alive until ActivateCompleted runs */
         if (async_op) async_op->Release();
     } else {
         gsr_log(GSR_LOG_LEVEL_ERROR, "ActivateAudioInterfaceAsync(PROCESS_LOOPBACK, pid=%lu) failed: 0x%08X",
@@ -354,7 +383,8 @@ int sound_device_get_by_name(SoundDevice *device, const char *node_name, const c
     device->handle = NULL;
     device->frames = 0;
 
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    CoInitGuard co_init;
+    (void)co_init;
 
     wasapi_handle *w = (wasapi_handle*)calloc(1, sizeof(wasapi_handle));
     if (!w) return -1;
@@ -666,7 +696,8 @@ void get_pulseaudio_inputs(gsr_audio_devices *audio_devices) {
     if (!audio_devices) return;
     memset(audio_devices, 0, sizeof(*audio_devices));
 
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    CoInitGuard co_init;
+    (void)co_init;
     IMMDeviceEnumerator *enumerator = NULL;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
                                 __uuidof(IMMDeviceEnumerator), (void**)&enumerator))) {

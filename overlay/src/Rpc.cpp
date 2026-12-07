@@ -53,12 +53,39 @@ namespace gsr {
         ioctlsocket(socket_fd, FIONBIO, &enabled);
     }
 
+    static bool send_all(SOCKET fd, const char *data, size_t size) {
+        size_t offset = 0;
+        while(offset < size) {
+            const int sent = send(fd, data + offset, (int)(size - offset), 0);
+            if(sent > 0) {
+                offset += (size_t)sent;
+                continue;
+            }
+            if(sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+                fd_set write_fds;
+                FD_ZERO(&write_fds);
+                FD_SET(fd, &write_fds);
+                timeval timeout{};
+                timeout.tv_sec = 1;
+                if(select(0, NULL, &write_fds, NULL, &timeout) <= 0)
+                    return false;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
     Rpc::Rpc() {
         ensure_winsock_initialized();
         num_polls = 0;
     }
 
     Rpc::~Rpc() {
+        for(int i = 1; i < num_polls; ++i) {
+            if(polls[i].fd > 0)
+                close_fd(polls[i].fd);
+        }
         if(socket_fd > 0)
             close_fd(socket_fd);
         socket_fd = 0;
@@ -264,6 +291,10 @@ namespace gsr {
                         polls_data[i].buffer_size = polls_data[num_polls - 1].buffer_size;
                         memcpy(polls_data[i].buffer, polls_data[num_polls - 1].buffer, (size_t)polls_data[num_polls - 1].buffer_size);
                         --num_polls;
+                        polls[num_polls].fd = 0;
+                        polls[num_polls].events = 0;
+                        polls[num_polls].revents = 0;
+                        polls_data[num_polls].buffer_size = 0;
                         --i;
                     }
                     did_work = true;
@@ -288,7 +319,7 @@ namespace gsr {
                 if(it != handlers_by_name.end()) {
                     const std::string response = it->second(name);
                     if(!response.empty())
-                        send((SOCKET)polls[i].fd, response.data(), (int)response.size(), 0);
+                        send_all((SOCKET)polls[i].fd, response.data(), response.size());
                 }
                 did_work = true;
             }
@@ -320,7 +351,7 @@ namespace gsr {
 
         const std::string response = it->second(name);
         if(!response.empty())
-            send((SOCKET)client_fd, response.data(), (int)response.size(), 0);
+            send_all((SOCKET)client_fd, response.data(), response.size());
     }
 
     bool Rpc::add_handler(const std::string &name, RpcCallback callback) {
@@ -370,6 +401,10 @@ namespace gsr {
     }
 
     Rpc::~Rpc() {
+        for(int i = 1; i < num_polls; ++i) {
+            if(polls[i].fd > 0)
+                close_fd(polls[i].fd);
+        }
         if(socket_fd > 0)
             close_fd(socket_fd);
     }
@@ -537,6 +572,10 @@ namespace gsr {
                     polls_data[i].buffer_size = polls_data[num_polls - 1].buffer_size;
 
                     --num_polls;
+                    polls[num_polls].fd = 0;
+                    polls[num_polls].events = 0;
+                    polls[num_polls].revents = 0;
+                    polls_data[num_polls].buffer_size = 0;
                     --i;
                 }
 
@@ -567,8 +606,21 @@ namespace gsr {
             return;
 
         const std::string response = it->second(name);
-        if(!response.empty())
-            send((int)client_fd, response.data(), response.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if(!response.empty()) {
+            size_t sent_total = 0;
+            while(sent_total < response.size()) {
+                const ssize_t sent = send((int)client_fd, response.data() + sent_total,
+                                          response.size() - sent_total,
+                                          MSG_NOSIGNAL | MSG_DONTWAIT);
+                if(sent > 0) {
+                    sent_total += (size_t)sent;
+                } else if(sent == -1 && errno == EINTR) {
+                    continue;
+                } else {
+                    break;
+                }
+            }
+        }
     }
 
     bool Rpc::add_handler(const std::string &name, RpcCallback callback) {

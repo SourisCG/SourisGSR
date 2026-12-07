@@ -76,15 +76,15 @@ typedef struct {
 } gsr_ipc_request;
 
 #ifdef _WIN32
-typedef SOCKET gsr_ipc_fd_t;
-#define GSR_IPC_INVALID_FD INVALID_SOCKET
-static inline gsr_ipc_fd_t ipc_fd_from_int(int fd) {
-    return fd == -1 ? INVALID_SOCKET : (SOCKET)(unsigned int)fd;
+typedef gsr_ipc_socket_t gsr_ipc_fd_t;
+#define GSR_IPC_INVALID_FD GSR_IPC_SOCKET_INVALID
+static inline gsr_ipc_fd_t ipc_fd_from_int(gsr_ipc_socket_t fd) {
+    return fd;
 }
 #else
-typedef int gsr_ipc_fd_t;
-#define GSR_IPC_INVALID_FD (-1)
-static inline gsr_ipc_fd_t ipc_fd_from_int(int fd) {
+typedef gsr_ipc_socket_t gsr_ipc_fd_t;
+#define GSR_IPC_INVALID_FD GSR_IPC_SOCKET_INVALID
+static inline gsr_ipc_fd_t ipc_fd_from_int(gsr_ipc_socket_t fd) {
     return fd;
 }
 #endif
@@ -251,7 +251,7 @@ static int ipc_poller_wait(gsr_ipc *self, gsr_ipc_event *events, int events_capa
     return out;
 }
 
-static int ipc_create_wakeup_pair(int sv[2]) {
+static int ipc_create_wakeup_pair(gsr_ipc_socket_t sv[2]) {
     SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if(listener == INVALID_SOCKET)
         return -1;
@@ -293,8 +293,8 @@ static int ipc_create_wakeup_pair(int sv[2]) {
         return -1;
     }
 
-    sv[0] = (int)server;
-    sv[1] = (int)client;
+    sv[0] = (gsr_ipc_socket_t)server;
+    sv[1] = (gsr_ipc_socket_t)client;
     return 0;
 }
 #elif defined(__linux__)
@@ -724,7 +724,7 @@ static const char* deferred_request_failed_error(gsr_ipc_deferred_request_type t
     return "the request failed";
 }
 
-static bool ipc_set_deferred_request_pending(gsr_ipc *self, gsr_ipc_deferred_request_type type, int client_fd, int64_t request_id) {
+static bool ipc_set_deferred_request_pending(gsr_ipc *self, gsr_ipc_deferred_request_type type, gsr_ipc_socket_t client_fd, int64_t request_id) {
     ipc_mutex_lock(&self->deferred_requests_mutex);
     gsr_ipc_deferred_request *deferred_request = &self->deferred_requests[type];
     const bool was_empty = deferred_request->state == GSR_IPC_DEFERRED_REQUEST_STATE_EMPTY;
@@ -886,7 +886,7 @@ static void ipc_add_client(gsr_ipc *self, gsr_ipc_fd_t client_fd) {
     }
 
     gsr_ipc_client *client = &self->clients[self->num_clients];
-    client->fd = (int)client_fd;
+    client->fd = client_fd;
     client->request_size = 0;
     client->request_too_large = false;
     client->send_buffer_size = 0;
@@ -907,7 +907,7 @@ static void ipc_accept_clients(gsr_ipc *self) {
 }
 
 static void ipc_remove_client(gsr_ipc *self, int index) {
-    const int client_fd = self->clients[index].fd;
+    const gsr_ipc_socket_t client_fd = self->clients[index].fd;
 
     ipc_mutex_lock(&self->deferred_requests_mutex);
     for(int i = 0; i < GSR_IPC_DEFERRED_REQUEST_TYPE_COUNT; ++i) {
@@ -1260,7 +1260,7 @@ int gsr_ipc_init(gsr_ipc *self, const char *socket_filepath) {
             closesocket(listen_sock);
             self->socket_fd = -1;
         } else {
-            self->socket_fd = (int)listen_sock;
+            self->socket_fd = (gsr_ipc_socket_t)listen_sock;
         }
     } else {
         self->socket_fd = -1;
@@ -1301,6 +1301,7 @@ void gsr_ipc_deinit(gsr_ipc *self) {
     if(!self->initialized)
         return;
 
+    atomic_store(&self->shutting_down, true);
     gsr_ipc_stop(self);
     ipc_close(self);
     self->initialized = false;
@@ -1311,6 +1312,7 @@ int gsr_ipc_start(gsr_ipc *self, const gsr_ipc_handlers *handlers) {
         return GSR_ERROR_OK;
 
     self->handlers = *handlers;
+    atomic_store(&self->shutting_down, false);
 
 #ifdef _WIN32
     if(!platform_thread_create(&self->thread, ipc_thread, self)) {
@@ -1340,6 +1342,7 @@ void gsr_ipc_stop(gsr_ipc *self) {
     if(!self->thread_running)
         return;
 
+    atomic_store(&self->shutting_down, true);
     ipc_wakeup_thread(self, 'q');
 #ifdef _WIN32
     platform_thread_join(self->thread, NULL);
@@ -1350,7 +1353,7 @@ void gsr_ipc_stop(gsr_ipc *self) {
 }
 
 void gsr_ipc_complete_request(gsr_ipc *self, gsr_ipc_deferred_request_type type, bool success, const char *filepath) {
-    if(!self->initialized)
+    if(!self->initialized || atomic_load(&self->shutting_down) || !self->thread_running)
         return;
 
     ipc_mutex_lock(&self->deferred_requests_mutex);

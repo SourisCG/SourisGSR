@@ -141,6 +141,9 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
             const int64_t packet_pts_timestamp = gsr_encoder_get_packet_timestamp(codec_context, av_packet->pts, pts);
             const int64_t packet_dts_timestamp = gsr_encoder_get_packet_timestamp(codec_context, av_packet->dts, pts);
 
+            /* first_pts is shared by all encoder streams and may be updated
+               from audio and video threads concurrently. */
+            platform_mutex_lock(&self->file_write_mutex);
             if(self->first_pts == -1)
                 self->first_pts = packet_dts_timestamp;
 
@@ -151,6 +154,7 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
             av_packet->stream_index = stream_index;
             av_packet->pts = packet_pts_timestamp - self->first_pts;
             av_packet->dts = packet_dts_timestamp - self->first_pts;
+            platform_mutex_unlock(&self->file_write_mutex);
 
             if(self->replay_buffer) {
                 platform_mutex_lock(&self->replay_mutex);
@@ -228,19 +232,21 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
 }
 
 size_t gsr_encoder_add_recording_destination(gsr_encoder *self, AVCodecContext *codec_context, AVFormatContext *format_context, AVStream *stream, int64_t first_pts) {
+    platform_mutex_lock(&self->file_write_mutex);
     if(self->num_recording_destinations >= GSR_MAX_RECORDING_DESTINATIONS) {
+        platform_mutex_unlock(&self->file_write_mutex);
         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_add_recording_destination: failed to add destination, reached the max amount of recording destinations (%d)", GSR_MAX_RECORDING_DESTINATIONS);
         return (size_t)-1;
     }
 
     for(size_t i = 0; i < self->num_recording_destinations; ++i) {
         if(self->recording_destinations[i].stream == stream) {
+            platform_mutex_unlock(&self->file_write_mutex);
             gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_encoder_add_recording_destination: failed to add destination, the stream %p already exists as an output", (void*)stream);
             return (size_t)-1;
         }
     }
 
-    platform_mutex_lock(&self->file_write_mutex);
     gsr_encoder_recording_destination *recording_destination = &self->recording_destinations[self->num_recording_destinations];
     recording_destination->id = self->recording_destination_id_counter;
     recording_destination->codec_context = codec_context;

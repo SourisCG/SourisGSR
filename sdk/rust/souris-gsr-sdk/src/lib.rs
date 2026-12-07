@@ -964,18 +964,18 @@ pub fn list_windows() -> Vec<(String, String, i32, i32)> {
 /// `stop()` consumes like the C engine frees. All control calls are thread-safe.
 #[cfg(feature = "ffi")]
 pub struct Engine {
-    raw: std::sync::Mutex<*mut ffi::RawRecorder>,
+    // Stored as integers so the compiler derives Send + Sync from the mutexes;
+    // the C handle is only dereferenced while `op` is held.
+    raw: std::sync::Mutex<usize>,
     cfg: Config,
     #[allow(dead_code)]
     on_event: Option<Arc<dyn Fn(Event) + Send + Sync>>,
     // Owns the boxed Arc passed as userdata to C (reclaimed on stop).
-    holder: std::sync::Mutex<*mut std::ffi::c_void>,
+    holder: std::sync::Mutex<usize>,
+    // Serializes every C call (including stop) so a concurrent stop cannot
+    // free the handle while another method is inside the C ABI.
+    op: std::sync::Mutex<()>,
 }
-
-#[cfg(feature = "ffi")]
-unsafe impl Send for Engine {}
-#[cfg(feature = "ffi")]
-unsafe impl Sync for Engine {}
 
 #[cfg(feature = "ffi")]
 struct EngineHolder {
@@ -1053,8 +1053,11 @@ impl Engine {
         // Validate strings before calling sgsr_init() so we don't leak init on InvalidArg.
         let codec = to_cstring(cfg.codec.as_str(), "codec")?;
         let container = to_cstring(&cfg.container, "container")?;
-        let output_lossy = cfg.output.to_string_lossy();
-        let output = to_cstring(&output_lossy, "output")?;
+        let output = cfg
+            .output
+            .to_str()
+            .ok_or_else(|| Error::InvalidArg("output path is not valid UTF-8".into()))?;
+        let output = to_cstring(output, "output")?;
         let mut audio_c: Vec<CString> = Vec::with_capacity(cfg.audio_inputs.len());
         for s in &cfg.audio_inputs {
             audio_c.push(to_cstring(s, "audio_inputs")?);
@@ -1067,8 +1070,10 @@ impl Engine {
             .portal_token_path
             .as_ref()
             .map(|p| {
-                let s = p.to_string_lossy();
-                to_cstring(&s, "portal_token_path")
+                let s = p.to_str().ok_or_else(|| {
+                    Error::InvalidArg("portal token path is not valid UTF-8".into())
+                })?;
+                to_cstring(s, "portal_token_path")
             })
             .transpose()?;
         let resolution_c = opt_to_cstring(cfg.resolution_preset.as_deref(), "resolution_preset")?;
@@ -1172,7 +1177,13 @@ impl Engine {
             pixel_format: pixel_format_c.as_ptr(),
         };
         let mut out: *mut ffi::RawRecorder = std::ptr::null_mut();
-        let rc = unsafe { ffi::sgsr_start(&raw_cfg, &mut out) };
+        let rc = unsafe {
+            ffi::sgsr_start_ex(
+                &raw_cfg,
+                std::mem::size_of::<ffi::RawConfig>(),
+                &mut out,
+            )
+        };
         if rc != ffi::RawError::Ok || out.is_null() {
             if !holder.is_null() {
                 unsafe {
@@ -1183,15 +1194,16 @@ impl Engine {
             return Err(map_raw(rc, &format!("sgsr_start: {}", cfg.output.display())));
         }
         Ok(Self {
-            raw: std::sync::Mutex::new(out),
+            raw: std::sync::Mutex::new(out as usize),
             cfg,
             on_event,
-            holder: std::sync::Mutex::new(holder),
+            holder: std::sync::Mutex::new(holder as usize),
+            op: std::sync::Mutex::new(()),
         })
     }
 
     fn raw_ptr(&self) -> Result<*mut ffi::RawRecorder> {
-        let p = *self.raw.lock().unwrap();
+        let p = *self.raw.lock().unwrap() as *mut ffi::RawRecorder;
         if p.is_null() {
             return Err(Error::NotRunning);
         }
@@ -1199,6 +1211,7 @@ impl Engine {
     }
 
     pub fn pause(&self) -> Result<()> {
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_pause(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "pause"));
@@ -1207,6 +1220,7 @@ impl Engine {
     }
 
     pub fn resume(&self) -> Result<()> {
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_resume(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "resume"));
@@ -1216,6 +1230,7 @@ impl Engine {
 
     /// Hot 0-200% volumes, recording only.
     pub fn set_volumes(&self, mic: u8, system: u8, app: u8) -> Result<()> {
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_set_volumes(self.raw_ptr()?, mic as i32, system as i32, app as i32) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "set_volumes 0-200"));
@@ -1224,6 +1239,7 @@ impl Engine {
     }
 
     pub fn get_audio_levels(&self) -> Result<ffi::RawAudioLevels> {
+        let _op = self.op.lock().unwrap();
         let mut levels = ffi::RawAudioLevels::default();
         let rc = unsafe { ffi::sgsr_get_audio_levels(self.raw_ptr()?, &mut levels) };
         if rc != ffi::RawError::Ok {
@@ -1243,6 +1259,7 @@ impl Engine {
         let secs = std::os::raw::c_int::try_from(seconds)
             .map_err(|_| Error::InvalidArg(format!("replay seconds {seconds} exceeds i32::MAX")))?;
         let c = ffi::path_to_cstring(path).map_err(|_| Error::InvalidArg("bad replay path".into()))?;
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_save_replay_seconds(self.raw_ptr()?, secs, c.as_ptr()) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "save_replay_seconds"));
@@ -1252,6 +1269,7 @@ impl Engine {
 
     pub fn screenshot(&self, path: &Path) -> Result<()> {
         let c = ffi::path_to_cstring(path).map_err(|_| Error::InvalidArg("bad screenshot path".into()))?;
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_screenshot(self.raw_ptr()?, c.as_ptr()) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "screenshot"));
@@ -1264,16 +1282,17 @@ impl Engine {
     }
 
     fn stop_inner(&self) -> Result<()> {
+        let _op = self.op.lock().unwrap();
         let raw = {
             let mut g = self.raw.lock().unwrap();
-            std::mem::replace(&mut *g, std::ptr::null_mut())
+            std::mem::replace(&mut *g, 0usize) as *mut ffi::RawRecorder
         };
         if raw.is_null() {
             return Err(Error::NotRunning);
         }
         let holder = {
             let mut g = self.holder.lock().unwrap();
-            std::mem::replace(&mut *g, std::ptr::null_mut())
+            std::mem::replace(&mut *g, 0usize) as *mut std::ffi::c_void
         };
         let rc = unsafe { ffi::sgsr_stop(raw) };
         if !holder.is_null() {
@@ -1288,7 +1307,9 @@ impl Engine {
         Ok(())
     }
 
-    pub fn stop(self) -> Result<()> {
+    /// Stops the engine. Safe to call through an `Arc`; subsequent calls and
+    /// `Drop` are no-ops.
+    pub fn stop(&self) -> Result<()> {
         self.stop_inner()
     }
 
@@ -1296,6 +1317,7 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_start_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "start_replay_recording"));
@@ -1307,6 +1329,7 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_stop_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "stop_replay_recording"));
@@ -1318,6 +1341,7 @@ impl Engine {
         if self.cfg.replay.is_none() {
             return Err(Error::Unsupported("replay not configured (use .replay())".into()));
         }
+        let _op = self.op.lock().unwrap();
         let rc = unsafe { ffi::sgsr_toggle_replay_recording(self.raw_ptr()?) };
         if rc != ffi::RawError::Ok {
             return Err(map_raw(rc, "toggle_replay_recording"));
@@ -1336,6 +1360,38 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ffi")]
+    #[test]
+    fn engine_is_send_sync_without_unsafe_impls() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Engine>();
+    }
+
+    #[test]
+    fn recorder_concurrent_controls_are_serialized() {
+        let rec = Arc::new(
+            Recorder::builder()
+                .output("concurrent-controls.mp4")
+                .start()
+                .unwrap(),
+        );
+        let mut handles = Vec::new();
+        for i in 0..8u8 {
+            let rec = Arc::clone(&rec);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..50 {
+                    rec.set_volumes(i * 10, 100, 100).unwrap();
+                    assert_eq!(rec.config().fps, 60);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        rec.set_volumes(100, 100, 100).unwrap();
+        std::sync::Arc::try_unwrap(rec).ok().unwrap().stop().unwrap();
+    }
 
     #[test]
     fn volume_clamps_and_gain() {

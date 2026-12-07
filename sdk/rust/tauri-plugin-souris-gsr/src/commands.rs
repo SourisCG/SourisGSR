@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{command, AppHandle, Emitter, Runtime, State};
 
@@ -13,12 +13,12 @@ use souris_gsr_sdk::{
     list_video_sources_detailed as sdk_list_video_sources,
     list_windows as sdk_list_windows,
     query_info as sdk_query_info,
-    BitrateMode, Codec, Engine, FramerateMode, PixelFormat, Recorder, Source, Tune,
-    VideoSourceInfo,
+    BitrateMode, Codec, Engine, Event, FramerateMode, PixelFormat, Recorder, Source, Tune,
+    VideoSource,
 };
 
 pub struct PluginStateInner {
-    pub recorder: Option<Engine>,
+    pub recorder: Option<Arc<Engine>>,
     pub is_recording: bool,
     pub is_replay: bool,
     pub mic_volume: u8,
@@ -26,18 +26,25 @@ pub struct PluginStateInner {
     pub app_volume: u8,
 }
 
-pub struct PluginState(pub Mutex<PluginStateInner>);
+pub struct PluginState {
+    pub inner: Mutex<PluginStateInner>,
+    /// Serializes start/stop so a second start cannot race the first one.
+    pub lifecycle: Mutex<()>,
+}
 
 impl Default for PluginState {
     fn default() -> Self {
-        Self(Mutex::new(PluginStateInner {
-            recorder: None,
-            is_recording: false,
-            is_replay: false,
-            mic_volume: 100,
-            system_volume: 100,
-            app_volume: 100,
-        }))
+        Self {
+            inner: Mutex::new(PluginStateInner {
+                recorder: None,
+                is_recording: false,
+                is_replay: false,
+                mic_volume: 100,
+                system_volume: 100,
+                app_volume: 100,
+            }),
+            lifecycle: Mutex::new(()),
+        }
     }
 }
 
@@ -55,7 +62,7 @@ pub fn list_windows() -> Result<Vec<WindowItem>, String> {
         .collect())
 }
 
-fn map_monitor_item(s: VideoSourceInfo) -> MonitorItem {
+fn map_monitor_item(s: VideoSource) -> MonitorItem {
     let kind = if s.id == "portal" { "portal" } else { "monitor" };
     let title = if s.title.is_empty() {
         format!("Monitor ({})", s.id)
@@ -166,8 +173,11 @@ pub fn start_recording<R: Runtime>(
     state: State<'_, PluginState>,
     opts: StartRecordingOptions,
 ) -> Result<(), String> {
+    // Serialize the whole start against stop/other starts.
+    let _lifecycle = state.lifecycle.lock().map_err(|e| e.to_string())?;
+
     let (default_mic, default_sys, default_app) = {
-        let st = state.0.lock().map_err(|e| e.to_string())?;
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
         if st.is_recording {
             return Err("Ya se encuentra una grabación o replay en curso".into());
         }
@@ -192,6 +202,10 @@ pub fn start_recording<R: Runtime>(
         .app_volume(app_vol)
         .record_cursor(opts.record_cursor.unwrap_or(true))
         .on_event(move |ev| {
+            // Replay-saved is emitted only when the engine reports completion.
+            if let Event::ReplaySaved { path } = &ev {
+                let _ = app_clone.emit("sourisgsr://replay-saved", path.to_string_lossy());
+            }
             let _ = app_clone.emit("sourisgsr://event", format!("{ev:?}"));
         });
 
@@ -261,7 +275,7 @@ pub fn start_recording<R: Runtime>(
     let rec = builder.start_engine().map_err(|e| e.to_string())?;
 
     {
-        let mut st = state.0.lock().map_err(|e| e.to_string())?;
+        let mut st = state.inner.lock().map_err(|e| e.to_string())?;
         if st.is_recording {
             drop(st);
             let _ = rec.stop();
@@ -270,7 +284,7 @@ pub fn start_recording<R: Runtime>(
         st.mic_volume = mic_vol;
         st.system_volume = sys_vol;
         st.app_volume = app_vol;
-        st.recorder = Some(rec);
+        st.recorder = Some(Arc::new(rec));
         st.is_recording = true;
         st.is_replay = is_replay;
     }
@@ -284,8 +298,9 @@ pub fn stop_recording<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PluginState>,
 ) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().map_err(|e| e.to_string())?;
     let rec = {
-        let mut st = state.0.lock().map_err(|e| e.to_string())?;
+        let mut st = state.inner.lock().map_err(|e| e.to_string())?;
         if !st.is_recording {
             return Ok(());
         }
@@ -295,6 +310,7 @@ pub fn stop_recording<R: Runtime>(
     };
 
     if let Some(rec) = rec {
+        // Do not hold the state mutex while the C engine joins its threads.
         let _ = rec.stop();
     }
 
@@ -304,14 +320,17 @@ pub fn stop_recording<R: Runtime>(
 
 #[command]
 pub fn save_replay<R: Runtime>(
-    app: AppHandle<R>,
+    _app: AppHandle<R>,
     state: State<'_, PluginState>,
     save_path: Option<String>,
 ) -> Result<String, String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    if !st.is_recording || !st.is_replay {
-        return Err("El búfer de repetición instantánea no está activo".into());
-    }
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        if !st.is_recording || !st.is_replay {
+            return Err("El búfer de repetición instantánea no está activo".into());
+        }
+        st.recorder.clone()
+    };
 
     let path = match save_path {
         Some(p) => PathBuf::from(p),
@@ -325,13 +344,11 @@ pub fn save_replay<R: Runtime>(
         }
     };
 
-    if let Some(rec) = &st.recorder {
+    if let Some(rec) = rec {
         rec.save_replay(&path).map_err(|e| e.to_string())?;
     }
-
-    let path_str = path.to_string_lossy().into_owned();
-    let _ = app.emit("sourisgsr://replay-saved", &path_str);
-    Ok(path_str)
+    // The engine emits sourisgsr://replay-saved from its completion callback.
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[command]
@@ -339,10 +356,13 @@ pub fn take_screenshot(
     state: State<'_, PluginState>,
     path: Option<String>,
 ) -> Result<String, String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    if !st.is_recording {
-        return Err("Se requiere una sesión activa para tomar screenshot".into());
-    }
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        if !st.is_recording {
+            return Err("Se requiere una sesión activa para tomar screenshot".into());
+        }
+        st.recorder.clone()
+    };
 
     let target = match path {
         Some(p) => PathBuf::from(p),
@@ -356,7 +376,7 @@ pub fn take_screenshot(
         }
     };
 
-    if let Some(rec) = &st.recorder {
+    if let Some(rec) = rec {
         rec.screenshot(&target).map_err(|e| e.to_string())?;
     }
 
@@ -368,14 +388,16 @@ pub fn set_volumes(
     state: State<'_, PluginState>,
     opts: SetVolumesOptions,
 ) -> Result<(), String> {
-    let mut st = state.0.lock().map_err(|e| e.to_string())?;
-    st.mic_volume = opts.mic.min(200);
-    st.system_volume = opts.system.min(200);
-    st.app_volume = opts.app.min(200);
+    let (mic, system, app, rec) = {
+        let mut st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.mic_volume = opts.mic.min(200);
+        st.system_volume = opts.system.min(200);
+        st.app_volume = opts.app.min(200);
+        (st.mic_volume, st.system_volume, st.app_volume, st.recorder.clone())
+    };
 
-    if let Some(rec) = &st.recorder {
-        rec.set_volumes(st.mic_volume, st.system_volume, st.app_volume)
-            .map_err(|e| e.to_string())?;
+    if let Some(rec) = rec {
+        rec.set_volumes(mic, system, app).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -395,8 +417,11 @@ fn map_channel_levels(c: RawChannelLevels) -> ChannelVuLevels {
 
 #[command]
 pub fn get_audio_levels(state: State<'_, PluginState>) -> Result<AudioLevels, String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    if let Some(rec) = &st.recorder {
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    if let Some(rec) = rec {
         let raw = rec.get_audio_levels().map_err(|e| e.to_string())?;
         return Ok(AudioLevels {
             mic: map_channel_levels(raw.mic),
@@ -409,52 +434,57 @@ pub fn get_audio_levels(state: State<'_, PluginState>) -> Result<AudioLevels, St
 
 #[command]
 pub fn pause_recording(state: State<'_, PluginState>) -> Result<(), String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    let rec = st
-        .recorder
-        .as_ref()
-        .ok_or_else(|| "No hay grabación activa".to_string())?;
-    rec.pause().map_err(|e| e.to_string())
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    rec.ok_or_else(|| "No hay grabación activa".to_string())?
+        .pause()
+        .map_err(|e| e.to_string())
 }
 
 #[command]
 pub fn resume_recording(state: State<'_, PluginState>) -> Result<(), String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    let rec = st
-        .recorder
-        .as_ref()
-        .ok_or_else(|| "No hay grabación activa".to_string())?;
-    rec.resume().map_err(|e| e.to_string())
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    rec.ok_or_else(|| "No hay grabación activa".to_string())?
+        .resume()
+        .map_err(|e| e.to_string())
 }
 
 #[command]
 pub fn start_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    let rec = st
-        .recorder
-        .as_ref()
-        .ok_or_else(|| "No hay grabación activa".to_string())?;
-    rec.start_replay_recording().map_err(|e| e.to_string())
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    rec.ok_or_else(|| "No hay grabación activa".to_string())?
+        .start_replay_recording()
+        .map_err(|e| e.to_string())
 }
 
 #[command]
 pub fn stop_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    let rec = st
-        .recorder
-        .as_ref()
-        .ok_or_else(|| "No hay grabación activa".to_string())?;
-    rec.stop_replay_recording().map_err(|e| e.to_string())
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    rec.ok_or_else(|| "No hay grabación activa".to_string())?
+        .stop_replay_recording()
+        .map_err(|e| e.to_string())
 }
 
 #[command]
 pub fn toggle_replay_recording(state: State<'_, PluginState>) -> Result<(), String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
-    let rec = st
-        .recorder
-        .as_ref()
-        .ok_or_else(|| "No hay grabación activa".to_string())?;
-    rec.toggle_replay_recording().map_err(|e| e.to_string())
+    let rec = {
+        let st = state.inner.lock().map_err(|e| e.to_string())?;
+        st.recorder.clone()
+    };
+    rec.ok_or_else(|| "No hay grabación activa".to_string())?
+        .toggle_replay_recording()
+        .map_err(|e| e.to_string())
 }
 
 #[command]
@@ -464,7 +494,7 @@ pub fn query_info() -> Result<String, String> {
 
 #[command]
 pub fn is_recording(state: State<'_, PluginState>) -> Result<bool, String> {
-    let st = state.0.lock().map_err(|e| e.to_string())?;
+    let st = state.inner.lock().map_err(|e| e.to_string())?;
     Ok(st.is_recording)
 }
 
@@ -548,6 +578,29 @@ mod tests {
     fn resolve_videos_dir_prefers_xdg_then_home_then_userprofile_then_temp() {
         let tmp = std::env::temp_dir();
         let tmp_str = tmp.to_str().unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            let profile = PathBuf::from("C:\\Users\\u").join("Videos").join("SourisGSR");
+            assert_eq!(
+                resolve_videos_dir(Some(tmp_str), Some("/home/u"), Some("C:\\Users\\u")),
+                profile
+            );
+            assert_eq!(
+                resolve_videos_dir(Some("/nonexistent/xdg/dir"), Some("/home/u"), Some("C:\\Users\\u")),
+                profile
+            );
+            assert_eq!(
+                resolve_videos_dir(None, None, Some("C:\\Users\\u")),
+                profile
+            );
+            assert_eq!(
+                resolve_videos_dir(None, None, None),
+                std::env::temp_dir().join("SourisGSR")
+            );
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
         assert_eq!(
             resolve_videos_dir(Some(tmp_str), Some("/home/u"), Some("C:\\Users\\u")),
             tmp.join("SourisGSR")
@@ -564,11 +617,12 @@ mod tests {
             resolve_videos_dir(None, None, None),
             std::env::temp_dir().join("SourisGSR")
         );
+        }
     }
 
     #[test]
     fn map_monitor_item_assigns_kind_and_fallback_title() {
-        let portal = map_monitor_item(VideoSourceInfo {
+        let portal = map_monitor_item(VideoSource {
             id: "portal".into(),
             title: "".into(),
             width: 0,
@@ -579,7 +633,7 @@ mod tests {
         assert_eq!(portal.kind, "portal");
         assert_eq!(portal.title, "Monitor (portal)");
 
-        let mon = map_monitor_item(VideoSourceInfo {
+        let mon = map_monitor_item(VideoSource {
             id: "DP-1".into(),
             title: "Main".into(),
             width: 1920,
@@ -619,5 +673,35 @@ mod tests {
         assert_eq!(map_framerate_mode("cfr"), FramerateMode::Cfr);
         assert_eq!(map_tune("quality"), Tune::Quality);
         assert_eq!(map_pixel_format("yuv444"), PixelFormat::Yuv444);
+    }
+
+    #[test]
+    fn lifecycle_mutex_serializes_concurrent_start_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let state = Arc::new(PluginState::default());
+        let in_critical = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let state = Arc::clone(&state);
+            let in_critical = Arc::clone(&in_critical);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..25 {
+                    let _lifecycle = state.lifecycle.lock().unwrap();
+                    assert!(!in_critical.swap(true, Ordering::SeqCst));
+                    {
+                        let mut st = state.inner.lock().unwrap();
+                        st.mic_volume = (st.mic_volume + 1).min(200);
+                    }
+                    std::thread::yield_now();
+                    in_critical.store(false, Ordering::SeqCst);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(!in_critical.load(Ordering::SeqCst));
     }
 }

@@ -435,12 +435,13 @@ static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audi
 
         /* SourisGSR VU peak (post-gain, thread-safe, throttled by reader). */
         {
-            float peak = souris_frame_peak(device->frame, track->codec_context);
+            const float peak = souris_frame_peak(device->frame, track->codec_context);
             float cur = atomic_load(&self->level);
-            if(peak > cur)
-                atomic_store(&self->level, peak);
-            else
-                atomic_store(&self->level, cur * 0.95f + peak * 0.05f);
+            for(;;) {
+                const float next = peak > cur ? peak : cur * 0.95f + peak * 0.05f;
+                if(atomic_compare_exchange_weak(&self->level, &cur, next))
+                    break;
+            }
         }
 
         /* SourisGSR per-bus stereo L/R peaks (post-gain). */

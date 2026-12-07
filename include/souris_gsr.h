@@ -136,7 +136,7 @@ typedef struct {
     const char *scaler_mode;       /* "auto", "lanczos", "bicubic", "area", "bilinear" */
     int cas_sharpness_percent;     /* 0..100, or <0 for default (20%) */
     int separate_audio_tracks;     /* 1 yes, 0 no */
-    int audio_limiter;             /* 1 yes, 0 no (default 1) */
+    int audio_limiter;             /* 1 on, 0 off, <0 = default (on) */
     int mic_noise_suppression;     /* 1 yes, 0 no (default 0) */
     const char *replay_storage;    /* "ram" (default), "disk" */
     int video_bitrate_kbps;        /* 0 = auto */
@@ -167,8 +167,20 @@ SGSR_API void sgsr_free_audio_devices(sgsr_audio_device *p);
 
 /* Full control. config must stay alive during start (it is copied).
    start() brings up windowing+EGL and runs the real engine on a worker
-   thread; stop() joins it. All control calls are thread-safe. */
+   thread; stop() joins it. All control calls are thread-safe.
+   Only one engine may run per process; a second start() returns
+   SGSR_ERR_ALREADY_RUNNING. stop() is idempotent and waits for in-flight
+   calls, and no event callback is invoked after stop() returns.
+
+   Lifecycle calls (start/stop/pause/resume/save/screenshot/volumes and the
+   replay-recording controls) must not be made from an event callback; they
+   return SGSR_ERR_INVALID_ARG instead of deadlocking. */
 SGSR_API sgsr_error sgsr_start(const sgsr_config *config, sgsr_recorder **out);
+/* Size-aware start. |config_size| is sizeof(sgsr_config) at the caller.
+   Fields beyond |config_size| are treated as zero (forward compatible);
+   a size smaller than the v1 prefix is rejected with SGSR_ERR_INVALID_ARG.
+   Prefer this over sgsr_start() in new code. */
+SGSR_API sgsr_error sgsr_start_ex(const sgsr_config *config, size_t config_size, sgsr_recorder **out);
 SGSR_API sgsr_error sgsr_stop(sgsr_recorder *r);
 SGSR_API sgsr_error sgsr_pause(sgsr_recorder *r);
 SGSR_API sgsr_error sgsr_resume(sgsr_recorder *r);

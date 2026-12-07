@@ -52,9 +52,10 @@ int main(void) {
     printf("Active monitors detected: %d (primary 'screen' found, max res: %dx%d)\n",
            ctx.count, ctx.max_width, ctx.max_height);
 
-    bool event_res = gsr_window_process_event(win);
-    assert(event_res == true);
-    printf("Process events: OK\n");
+    /* There may be no pending message; PeekMessage returning false is valid.
+       (Asserting true hung headless runs on a modal assert dialog.) */
+    const bool event_res = gsr_window_process_event(win);
+    printf("Process events: %s\n", event_res ? "message processed" : "queue empty (OK)");
 
     gsr_window_destroy(win);
     printf("Destroy window: OK\n");

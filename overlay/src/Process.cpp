@@ -182,8 +182,16 @@ namespace gsr {
             {
                 std::lock_guard<std::mutex> lock(process_mutex);
                 ProcessEntry *entry = find_process_entry_locked((pid_t)pid);
-                if(entry)
-                    handle = entry->handle;
+                if(entry && entry->handle) {
+                    /* Duplicate under the lock: release_process_handle may
+                       close the map's handle as soon as we unlock. */
+                    if(!DuplicateHandle(GetCurrentProcess(), entry->handle,
+                                        GetCurrentProcess(), &handle,
+                                        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                        FALSE, 0))
+                        handle = NULL;
+                    owns_handle = handle != NULL;
+                }
             }
             if(!handle) {
                 handle = open_process_handle(pid);
@@ -373,7 +381,7 @@ namespace gsr {
             return -1;
 
         DWORD exit_code = (DWORD)-1;
-        wait_process((DWORD)process_id, INFINITE, &exit_code);
+        wait_process((DWORD)process_id, 5 * 60 * 1000, &exit_code);
         release_process_handle(process_id);
 
         if(read_fd != -1) {
@@ -426,8 +434,11 @@ namespace gsr {
     bool wait_for_process_exit(pid_t pid, int timeout_ms) {
         if(pid <= 0)
             return true;
+        /* Never block the UI forever; cap at 5 minutes. */
+        DWORD wait_ms = timeout_ms < 0 ? 5 * 60 * 1000u
+                                       : (DWORD)(timeout_ms > 5 * 60 * 1000 ? 5 * 60 * 1000 : timeout_ms);
         DWORD exit_code = 0;
-        return wait_process((DWORD)pid, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms, &exit_code);
+        return wait_process((DWORD)pid, wait_ms, &exit_code);
     }
 
     void kill_process_after_timeout(pid_t pid, int timeout_ms) {
@@ -447,8 +458,13 @@ namespace gsr {
         {
             std::lock_guard<std::mutex> lock(process_mutex);
             ProcessEntry *entry = find_process_entry_locked(pid);
-            if(entry)
-                handle = entry->handle;
+            if(entry && entry->handle) {
+                if(!DuplicateHandle(GetCurrentProcess(), entry->handle,
+                                    GetCurrentProcess(), &handle,
+                                    SYNCHRONIZE, FALSE, 0))
+                    handle = NULL;
+                owns_handle = handle != NULL;
+            }
         }
         if(!handle) {
             handle = open_process_handle((DWORD)pid);

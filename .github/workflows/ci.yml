@@ -49,6 +49,35 @@ jobs:
           export PATH="/tmp/build-core:$PATH"
           ./tools/test_volumes_e2e.sh || echo "E2E volumes not runnable here (see SKIP above)"
 
+  linux-sanitizers:
+    name: Linux ASan/UBSan + TSan core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build pkg-config gcc g++ meson \
+            libpulse-dev libva-dev libdrm-dev \
+            libcap-dev libwayland-dev wayland-protocols \
+            libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev \
+            libswresample-dev libavfilter-dev \
+            libglvnd-dev libvulkan-dev linux-libc-dev
+      - name: ASan + UBSan
+        working-directory: core
+        run: |
+          meson setup /tmp/build-asan -Db_sanitize=address,undefined -Dcapabilities=false -Dsystemd=false
+          meson compile -C /tmp/build-asan
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 meson test -C /tmp/build-asan --print-errorlogs
+      - name: TSan (concurrency regression tests)
+        working-directory: core
+        run: |
+          meson setup /tmp/build-tsan -Db_sanitize=thread -Dcapabilities=false -Dsystemd=false
+          meson compile -C /tmp/build-tsan
+          TSAN_OPTIONS=halt_on_error=1 meson test -C /tmp/build-tsan --print-errorlogs
+
   linux-overlay:
     name: Linux overlay UI (Wayland-only)
     runs-on: ubuntu-24.04

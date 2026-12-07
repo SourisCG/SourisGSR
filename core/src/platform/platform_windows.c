@@ -46,15 +46,24 @@ static void platform_enable_high_resolution_timer(void) {
     InitOnceExecuteOnce(&timer_once, platform_timer_init_cb, NULL, NULL);
 }
 
+static BOOL CALLBACK platform_qpc_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    LARGE_INTEGER *freq = (LARGE_INTEGER*)*ctx;
+    if (!QueryPerformanceFrequency(freq))
+        return FALSE;
+    return TRUE;
+}
+
 double platform_clock_get_monotonic_seconds(void) {
     static LARGE_INTEGER freq;
-    static int initialized = 0;
-    if (!initialized) {
-        QueryPerformanceFrequency(&freq);
-        initialized = 1;
-    }
+    static INIT_ONCE freq_once = INIT_ONCE_STATIC_INIT;
+    LARGE_INTEGER *freq_ptr = &freq;
+    InitOnceExecuteOnce(&freq_once, platform_qpc_init_cb, NULL, &freq_ptr);
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
+    if (freq.QuadPart <= 0)
+        return (double)GetTickCount64() / 1000.0;
     return (double)now.QuadPart / (double)freq.QuadPart;
 }
 
@@ -389,14 +398,16 @@ void platform_mutex_destroy(platform_mutex_t *mutex) {
 /* Console & Process Signals                                                  */
 /* -------------------------------------------------------------------------- */
 static platform_ctrl_handler_t g_ctrl_handler = NULL;
+static INIT_ONCE g_ctrl_once = INIT_ONCE_STATIC_INIT;
 
 static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    platform_ctrl_handler_t handler = (platform_ctrl_handler_t)g_ctrl_handler;
     switch (ctrl_type) {
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
         case CTRL_CLOSE_EVENT:
-            if (g_ctrl_handler) {
-                g_ctrl_handler();
+            if (handler) {
+                handler();
                 return TRUE;
             }
             break;
@@ -406,34 +417,47 @@ static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
     return FALSE;
 }
 
+static BOOL CALLBACK ctrl_register_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    return SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+}
+
 void platform_set_ctrl_c_handler(platform_ctrl_handler_t handler) {
-    g_ctrl_handler = handler;
-    if (handler) {
-        SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
-    } else {
-        SetConsoleCtrlHandler(console_ctrl_handler, FALSE);
-    }
+    /* Register the process handler exactly once; the callback pointer itself is
+       a single aligned store, so concurrent setters cannot race the handler. */
+    InitOnceExecuteOnce(&g_ctrl_once, ctrl_register_cb, NULL, NULL);
+    InterlockedExchangePointer((PVOID volatile*)&g_ctrl_handler, (PVOID)handler);
 }
 
 /* -------------------------------------------------------------------------- */
 /* Local IPC Sockets (AF_UNIX)                                                */
 /* -------------------------------------------------------------------------- */
-static int g_wsa_initialized = 0;
+static SRWLOCK g_wsa_lock = SRWLOCK_INIT;
+static int g_wsa_refcount = 0;
 
 bool platform_ipc_init(void) {
-    if (!g_wsa_initialized) {
+    bool ok = true;
+    AcquireSRWLockExclusive(&g_wsa_lock);
+    if (g_wsa_refcount == 0) {
         WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-        g_wsa_initialized = 1;
+        ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
     }
-    return true;
+    if (ok)
+        ++g_wsa_refcount;
+    ReleaseSRWLockExclusive(&g_wsa_lock);
+    return ok;
 }
 
 void platform_ipc_cleanup(void) {
-    if (g_wsa_initialized) {
-        WSACleanup();
-        g_wsa_initialized = 0;
+    AcquireSRWLockExclusive(&g_wsa_lock);
+    if (g_wsa_refcount > 0) {
+        --g_wsa_refcount;
+        if (g_wsa_refcount == 0)
+            WSACleanup();
     }
+    ReleaseSRWLockExclusive(&g_wsa_lock);
 }
 
 platform_socket_t platform_ipc_server_create(const char *socket_path) {

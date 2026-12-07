@@ -20,6 +20,8 @@ typedef struct {
     const char **plugin_filepaths;
     int num_plugin_filepaths;
     const atomic_int *running;
+    /* Optional hard deadline for one screenshot (0 = no deadline). */
+    int timeout_ms;
     void (*screenshot_saved)(const char *filepath, void *userdata);
     void *userdata;
 } gsr_screenshot_params;

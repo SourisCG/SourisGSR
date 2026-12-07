@@ -153,6 +153,7 @@ unsafe extern "C" {
     pub fn sgsr_free_video_sources(p: *mut RawSource);
     pub fn sgsr_free_audio_devices(p: *mut RawAudioDevice);
     pub fn sgsr_start(config: *const RawConfig, out: *mut *mut RawRecorder) -> RawError;
+    pub fn sgsr_start_ex(config: *const RawConfig, config_size: usize, out: *mut *mut RawRecorder) -> RawError;
     pub fn sgsr_stop(r: *mut RawRecorder) -> RawError;
     pub fn sgsr_pause(r: *mut RawRecorder) -> RawError;
     pub fn sgsr_resume(r: *mut RawRecorder) -> RawError;
@@ -269,7 +270,8 @@ pub fn list_windows() -> Result<Vec<(String, String, i32, i32)>, RawError> {
 }
 
 pub fn path_to_cstring(p: &Path) -> Result<CString, RawError> {
-    CString::new(p.to_string_lossy().as_bytes()).map_err(|_| RawError::InvalidArg)
+    let s = p.to_str().ok_or(RawError::InvalidArg)?;
+    CString::new(s.as_bytes()).map_err(|_| RawError::InvalidArg)
 }
 
 pub fn query_info() -> Result<String, RawError> {
