@@ -54,12 +54,18 @@
 
 ## Windows settings and replay
 
-- **MP4 looks stuttery although the game ran at 60 FPS.** Variable-framerate
-  (VFR) output uses the timestamps of the frames WGC actually delivered; uneven
-  delivery makes players repeat/drop frames even when the game was smooth.
-  Select **Constant** (or **Auto**, which is CFR in the Windows overlay) at
-  60 FPS, or pass `-fm cfr` on the CLI. The verified output is 60/1 CFR with
-  16.67 ms PTS. Use **Variable** only when smaller VFR files matter.
+- **MP4 looks stuttery although the game ran at 60 FPS.** On VFR the output
+  uses the timestamps of the frames WGC actually delivered, so uneven delivery
+  makes players repeat/drop frames even when the game was smooth. Select
+  **Constant** (or **Auto**, which is CFR in the Windows overlay) at 60 FPS,
+  or pass `-fm cfr` on the CLI. The previous CFR catch-up cap skipped missed
+  slots and could leave 50–200 ms holes; the current pipeline encodes every
+  missed slot as a duplicate and keeps a contiguous 60/1 timeline at
+  16.67 ms PTS. If a game still stutters, run with `-v yes` and compare
+  `captured` vs `encoded` (plus `dup`, `eq`, `eq_drop`, `skips`,
+  `writer_drops`): a large `dup` count with `captured` < target means the
+  source/compositor is slow, while a full `eq` and `eq_drop` mean the encoder
+  is the bottleneck. Use **Variable** only when smaller VFR files matter.
 - **`-fm content` behaves differently.** Content mode keeps the WGC 64×40
   fingerprint and skips static frames; normal CFR/VFR records every delivered
   frame and avoids the per-frame readback. Do not use content mode for gameplay.
@@ -86,18 +92,21 @@
 
 ## Windows performance and jitter
 
-- **Recording stutters under load.** Run with `-verbose` and look at the
-  once-per-second line: `captured/encoded/dup/drop`, `queue`, and
-  `capture/scaler/encode/mux` milliseconds. A growing `queue` with drops means
-  the writer/disk or network cannot keep up; high `encode` means the encoder is
-  saturated.
-- **Packet queue drops.** The writer queue is bounded (4096 packets / 256 MiB)
-  and drops the oldest packet rather than stalling capture. Record to a faster
-  local SSD, avoid slow network shares, lower bitrate/FPS or resolution, and
-  prefer hardware NVENC/AMF/QSV over CPU encoding.
-- **Frame pacing backlog.** After a stall, at most two duplicate frames are
-  encoded; older frames are skipped and counted. Persistent `dup`/`drop` rates
-  mean the machine cannot sustain the selected FPS/resolution.
+- **Recording stutters under load.** Run with `-verbose` (`-v yes`) and look
+  at the once-per-second line: `captured`/`encoded`/`dup`, encoder queue
+  `eq`/`eq_drop`, writer queue `wq`/`writer_drops`, and
+  `capture/scaler/encode/mux` milliseconds. A full `eq` with `eq_drop` means
+  the encoder cannot keep up; a growing `wq` with `writer_drops` means
+  disk/network is the bottleneck.
+- **Packet/encoder queue drops.** The writer queue (4096 packets / 256 MiB)
+  and the capture→encoder queue (depth 8) both drop the oldest entry rather
+  than stalling capture. CFR duplicates the missing slot, so playback stays
+  contiguous. Record to a faster local SSD, avoid slow network shares, lower
+  bitrate/FPS or resolution, and prefer hardware NVENC/AMF/QSV over CPU.
+- **Frame pacing backlog.** CFR has no catch-up cap: every missed slot is
+  encoded as a duplicate, so persistent `dup` means the machine cannot sustain
+  the selected FPS/resolution. VFR/content never duplicate frames; use their
+  `captured` vs `encoded` rates instead.
 - **CPU/GPU load.** Close overlays/capture tools, update GPU drivers, try
   `-encoder gpu`, QSV `-low-power`, or a lower preset. MMCSS raises capture and
   audio priority but deliberately avoids realtime priority so the compositor

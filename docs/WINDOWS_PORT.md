@@ -28,7 +28,7 @@ while using Windows capture, encode, audio, overlay and IPC primitives.
 │  • Win32 layered click-through HUD + Win32 region selector             │
 │  • RegisterHotKey global hotkeys, Shell_NotifyIcon tray                │
 │  • QPC monotonic clock, Win32 threads/mutexes, AF_UNIX IPC             │
-│  • MMCSS thread priorities, bounded packet writer queue                │
+│  • MMCSS priorities, bounded capture→encoder + writer queues           │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -84,36 +84,61 @@ while using Windows capture, encode, audio, overlay and IPC primitives.
 - DXGI acquires a frame and treats it as damaged; the already-copied frame is
   kept for the capture call.
 
-### 2.5 Packet writer queue
+### 2.5 Capture → encoder frame queue
+
+- `recorder/frame_queue.c` is a bounded queue (depth `8`) of recorder-owned
+  `AVFrame`s. It is portable and unit-tested independently of Windows.
+- **Capture thread** (WGC/DXGI) does capture → scaler → GPU copy into a
+  recorder-owned `AVFrame` → enqueue. It never calls
+  `avcodec_send_frame`/`avcodec_receive_packet`, appends to the replay buffer
+  or performs disk I/O.
+- **Encoder thread** owns send/receive, the EAGAIN retry (bounded at 10 s),
+  replay append and the writer-queue push. Capture therefore keeps running
+  while the encoder or muxer is busy.
+- Queue overflow drops the oldest frame and bumps the encoder-queue drop
+  counter. In CFR the encoder fills the resulting gap with duplicate frames,
+  so the output timeline stays contiguous.
+- The WGC frame pool uses 6 buffers. A frame id identifies damage, the
+  capture texture is released right after the GPU copy, and the recorder
+  reuses pooled `AVFrame`s instead of allocating per frame.
+
+### 2.6 Packet writer queue
 
 - `packet_queue.c` is a bounded queue (`4096` packets / `256 MiB`) that moves
   muxing and disk writes to the encoder writer thread.
-- `gsr_packet_queue_push()` waits briefly for room, then drops the oldest
-  packet instead of stalling capture. Dropped packets are counted and exposed
-  through metrics.
+- `gsr_packet_queue_push()` uses a zero timeout and does not take
+  `file_write_mutex`; it drops the oldest packet instead of stalling the
+  encoder thread. Dropped packets are counted and exposed through metrics.
 - Shutdown is drain-safe: `shutdown()` stops new pushes, `flush()` waits for
   the queue to empty before trailers, and the writer thread exits only after
   draining.
 
-### 2.6 Frame pacing
+### 2.7 Frame pacing and CFR timeline
 
 - `frame_pacing.c` computes the next deadline from the monotonic frame clock
   instead of rounding milliseconds or busy-spinning.
-- At most `GSR_FRAME_PACING_MAX_CATCHUP` (2) duplicate frames are encoded
-  after a stall. Older missed frames advance PTS and are counted as dropped, so
-  a backlog cannot grow feedback-style.
-- Tested at 60/144/240 Hz, paused and `-fm content` modes.
+- **CFR has no catch-up cap.** `gsr_frame_pacing_compute()` returns every
+  missed slot as `frames_to_encode`, `frames_to_skip` is always `0`, and
+  `gsr_cfr_timeline_plan()` reports the remaining PTS gap so the encoder
+  duplicates the previous frame for each slot. 45/50/60 fps capture
+  simulations and a 45 fps source all produce 60/1 output with 16.67 ms PTS
+  deltas and no holes. The old cap could leave 50–200 ms holes.
+- VFR and `-fm content` never duplicate frames; content mode only uses a short
+  yield before polling capture again.
+- Tested at 60/144/240 Hz, paused, VFR and `-fm content` modes.
 
-### 2.7 MMCSS and metrics
+### 2.8 MMCSS and metrics
 
 - `platform_thread_begin_mmcss()` registers capture/audio threads with MMCSS
   task names (`Capture`, `Audio`, `Games`, `Video`) and raises them to
   `AVRT_PRIORITY_HIGH`. It deliberately does **not** use realtime priority:
   starving the compositor causes dropped frames and input lag.
-- `perf_metrics.c` keeps lock-free counters for captured/encoded/duplicate/
-  dropped frames, capture/scaler/encode/mux time and queue depth. With
-  `-verbose`, the recorder logs one line per second (`update fps`, `damage
-  fps`, capture/encode/dup/drop rates, queue, and stage timings).
+- `perf_metrics.c` keeps lock-free counters for captured/encoded/duplicate
+  frames, encoder-queue depth and drops, maximum catch-up, timeline skips,
+  writer drops, capture/scaler/encode/mux time and writer queue depth. With
+  `-verbose`, the recorder logs one line per second (`captured`, `encoded`,
+  `dup`, `eq_drop`, `max_catchup`, `skips`, `eq`, `writer_drops`, `wq`, and
+  stage timings).
 
 ---
 
@@ -312,17 +337,20 @@ cargo test --features ffi --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
 cargo test --manifest-path sdk/rust/tauri-plugin-souris-gsr/Cargo.toml
 ```
 
-Expected counts on the current tree: **18 core**, **5 overlay**, **13 Rust mock**,
-**20 Rust FFI**, **4 Tauri** tests, plus CLI smoke checks.
+Expected counts on the current tree: **19 core**, **5 overlay**, **13 Rust mock**,
+**20 Rust FFI**, **4 Tauri** tests, plus CLI smoke checks and the
+`tools/test-cfr-pipeline.ps1` end-to-end CFR check.
 
 ### 8.1 Test matrix
 
 | Suite | Coverage |
 | --- | --- |
 | `test-gain`, `test-scaler`, `test-volparse` | Offline gain/DSP, scaler and `vol=` parsing |
-| `test-recorder-timing`, `test-perf-metrics` | 60/144/240 Hz pacing, catch-up, counters |
+| `test-recorder-timing`, `test-perf-metrics` | 60/144/240 Hz pacing, CFR timeline, counters |
+| `test-frame-queue` | Bounded capture→encoder queue, stall drops, CFR timeline gaps |
 | `test-packet-queue` | Bounded writer queue, backpressure, drops, shutdown |
-| `test-capture-win`, `test-encoder-win` | WGC/DXGI/scaler, encoder selection and low-latency options |
+| `test-capture-win`, `test-encoder-win` | WGC pool/frame-id damage, DXGI/scaler, encoder selection |
+| `tools/test-cfr-pipeline.ps1` | 1080p60 CFR E2E: 60/1 and 16.67 ms PTS under CPU load |
 | `test-audio-wasapi`, `test-cli-parity` | WASAPI lifetime/loopback, Windows CLI flags |
 | `test-c-abi-layout`, `test-c-abi-concurrency`, `test-c-abi-v3` | ABI layout, `sgsr_start_ex`, registry, reentrancy |
 | `test-replay-disk-race`, `test-ipc-stress`, `test-platform` | Replay clone/append, IPC fragmentation, platform init races |
@@ -350,9 +378,19 @@ PageHeap/Application Verifier/ASan/TSan instructions and
 - **Process waits are synchronous**: overlay waits for helper/recorder
   processes on the calling thread (capped at 5 minutes). A stuck child can
   still delay that UI action, though it cannot block forever.
-- **Queue drops**: a stalled disk can overflow the bounded writer queue; the
-  oldest packets are dropped and counted rather than stalling capture. Check
-  the `-verbose` `queue`/`drops` fields.
+- **Per-frame D3D11 texture allocation**: FFmpeg's D3D11VA fixed pool is
+  rejected by this driver, so every damaged WGC frame still calls
+  `av_hwframe_get_buffer` and allocates a texture. `AVFrame`/queue allocations
+  are pooled and duplicates reuse references, but the texture allocation is
+  not eliminated.
+- **Async pipeline is Windows-only**: Linux keeps the synchronous
+  capture/encode path. The encoder EAGAIN retry has a 10 s safety bound; a
+  frame is dropped only if the encoder stays blocked past it.
+- **Queue drops**: a stalled disk can overflow the bounded writer queue, and a
+  slow encoder can overflow the depth-8 capture→encoder queue. The oldest
+  entry is dropped and counted rather than stalling capture; CFR fills encoder
+  gaps with duplicates. Check the `-verbose` `eq`/`eq_drop`/`writer_drops`/
+  `wq` fields.
 - **WGC picker focus**: Windows can refuse foreground activation from a
   background process; the picker uses a visible owner and
   `AllowSetForegroundWindow`, but locked-down desktops may still show it behind

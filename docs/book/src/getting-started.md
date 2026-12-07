@@ -30,9 +30,12 @@ screen/window picker. The overlay normally opens its own Win32 picker instead
 (see Instant Replay below). Use `Ctrl-C` to stop a CLI recording.
 
 **Framerate on Windows:** in the overlay, **Auto** means **Constant (CFR)**
-at the selected FPS (60/1, 16.67 ms PTS) for smooth playback. Choose
-**Variable** only if you prefer smaller VFR files. On the CLI use `-fm cfr`
-or `-fm vfr` explicitly; Linux keeps Auto → VFR.
+at the selected FPS (60/1, 16.67 ms PTS) for smooth playback. CFR keeps a
+contiguous timeline: when a capture slot is missed, the previous frame is
+duplicated for that slot instead of skipping PTS (so 45/50/60 fps delivery
+all yield 60/1 with 16.67 ms deltas). **Variable** is opt-in and emits only
+the frames WGC delivered; choose it only if smaller VFR files matter. On the
+CLI use `-fm cfr` or `-fm vfr` explicitly; Linux keeps Auto → VFR.
 
 ## List devices
 

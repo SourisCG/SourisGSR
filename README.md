@@ -28,6 +28,7 @@ include/souris_gsr.h  stable C ABI v3 (sole surface for the SDK)
 sdk/rust/             souris-gsr-sdk (mock + Engine ffi), Tauri plugin, examples
 tools/archive_libsouris.sh  libsouris_gsr.a helper for Unix SDK link
 tools/benchmark-win.ps1     Windows recording benchmark (ffprobe stats)
+tools/test-cfr-pipeline.ps1 Windows 60/1 CFR end-to-end check under CPU load
 ```
 
 Docs: `docs/book/src/` (`mdbook build docs/book`). Windows port details:
@@ -96,9 +97,13 @@ per process; lifecycle calls are rejected from event callbacks.
   saving a clip does not restart it. On explicit activation the overlay can
   show a screen/window picker (`ask_capture_source_on_start`, enabled by
   default on Windows).
-- **Performance**: bounded packet writer queue, frame pacing (60/144/240 Hz),
-  MMCSS thread priorities and once-per-second `-verbose` metrics (capture,
-  scaler, encode, mux, queue depth, drops).
+- **Performance**: bounded capture→encoder frame queue (depth 8) and a
+  dedicated encoder thread on Windows, so capture never blocks on encode,
+  replay append or disk I/O. CFR keeps a contiguous timeline: every missed
+  PTS slot is encoded as a duplicate instead of being skipped (verified 60/1
+  with 16.67 ms deltas under CPU load). Adds a 6-buffer WGC pool, a bounded
+  packet writer queue, MMCSS thread priorities and once-per-second `-verbose`
+  metrics (capture, scaler, encode, mux, duplicate, queue/drop counters).
 - **Concurrency**: handle registry with refcounts, idempotent `stop()`,
   serialized screenshots with a 5 s deadline, FIFO replay-save queue, AF_UNIX
   IPC with timeouts and WASAPI COM lifetime guards.
@@ -130,8 +135,10 @@ $env:LIB = "C:\ffmpeg\lib;C:\vcpkg_installed\x64-windows\lib;$env:LIB"
 powershell -ExecutionPolicy Bypass -File packaging\windows\build_dist.ps1
 ```
 `build_dist.ps1` builds `sgsr.exe`, `sgsr-cli.exe`, `libsouris_gsr`/DLL,
-`sgsr-ui.exe` and helper tools, runs the core/overlay tests, then stages
-`dist\windows`. The Windows overlay uses the vendored `overlay/win32_mglpp`
+`sgsr-ui.exe` and helper tools, runs the core tests (19) and overlay tests
+(5), then stages `dist\windows`. `tools/test-cfr-pipeline.ps1` records a
+1080p60 CFR clip with background CPU load and asserts 60/1 with all PTS
+deltas at 16.67 ms. The Windows overlay uses the vendored `overlay/win32_mglpp`
 backend, so no `mglpp`/`mgl` clone is required (that is Linux-only). It also
 builds the SDK with `--features ffi`. See
 [`docs/book/src/build-windows.md`](docs/book/src/build-windows.md).

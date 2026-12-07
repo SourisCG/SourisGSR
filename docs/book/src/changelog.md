@@ -30,15 +30,26 @@
 
 ### Performance
 
-- Bounded packet writer queue moves mux/disk writes off the capture thread and
-  drops the oldest packet instead of stalling.
-- WGC fingerprint/readback now runs only in `-fm content`; normal CFR/VFR
+- CFR no longer has a catch-up cap: every missed PTS slot is encoded as a
+  duplicate, so the timeline stays contiguous. 45/50/60 fps simulations and a
+  45 fps source produce 60/1 with all PTS deltas at 16.67 ms; the old cap
+  could leave 50–200 ms holes.
+- Windows capture and encode are decoupled by a bounded capture→encoder frame
+  queue (depth 8) and a dedicated encoder thread. The capture thread only
+  captures, scales and copies into a recorder-owned `AVFrame`; the encoder
+  thread handles send/receive, EAGAIN retry (10 s bound), replay append and
+  writer-queue push. Overflow drops the oldest frame and CFR fills the gap.
+- WGC frame pool increased to 6 buffers, damage keyed on frame id, and the
+  capture texture is released right after the GPU copy; duplicate frames reuse
+  `AVFrame` references instead of re-scaling.
+- Bounded packet writer queue pushes with zero timeout and without
+  `file_write_mutex`, moving mux/disk writes off the encoder thread.
+- `gsr_cfr_timeline_plan` centralizes timeline gaps; `frames_to_skip` is always
+  0 for CFR. Metrics add duplicate frames, encoder queue depth/drops, maximum
+  catch-up, timeline skips and writer drops to the `-verbose` line.
+- WGC fingerprint/readback still runs only in `-fm content`; normal CFR/VFR
   records every delivered frame and avoids per-frame GPU readback stalls.
-- Frame pacing deadline math with a capped catch-up (max 2 duplicate frames)
-  and stale-frame skipping.
-- MMCSS capture/audio thread priorities; once-per-second `-verbose` metrics for
-  capture/scaler/encode/mux, queue depth and drops.
-- `tools/benchmark-win.ps1` recording benchmark.
+- MMCSS capture/audio thread priorities and `tools/benchmark-win.ps1`.
 
 ### Concurrency and SDK
 
@@ -55,10 +66,13 @@
 ### Tests and docs
 
 - New core tests: C ABI v3/layout/concurrency, replay-disk race, IPC stress,
-  platform init races, packet queue, frame pacing, perf metrics, Windows
+  platform init races, `test-frame-queue` (capture→encoder queue, stall drops,
+  CFR timeline), packet queue, recorder timing, perf metrics, Windows
   capture/output-resolution/encoder/WASAPI/paths/recorder args/picker/config.
-- Expected suites: 18 core, 5 overlay, 13 Rust mock, 20 Rust FFI, 4 Tauri, plus
-  CLI smoke.
+- `tools/test-cfr-pipeline.ps1` end-to-end check (1080p60 CFR under four CPU
+  hogs) asserts 60/1 and 16.67 ms PTS.
+- Expected suites: 19 core, 5 overlay, 13 Rust mock, 20 Rust FFI, 4 Tauri, plus
+  CLI smoke and the CFR E2E script.
 - Added `docs/WINDOWS_PORT.md` architecture/settings/limitations and
   `docs/CONCURRENCY_TESTING.md` (PageHeap, Application Verifier, ASan/TSan).
 

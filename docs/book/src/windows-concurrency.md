@@ -19,11 +19,21 @@ pipeline. Full details live in the repository docs:
 
 ## Performance checks
 
+- Bounded capture→encoder frame queue (depth 8) with a dedicated encoder
+  thread: capture never blocks on send/receive, replay append or disk I/O.
+  Overflow drops the oldest frame; CFR fills the gap with duplicates.
 - Bounded packet writer queue: a slow disk drops the oldest packet instead of
-  stalling capture.
-- Frame pacing at 60/144/240 Hz with capped catch-up and stale-frame skips.
+  stalling the encoder thread.
+- CFR timeline at 60/144/240 Hz with no catch-up cap: every missed PTS slot is
+  duplicated, `frames_to_skip` is always 0. VFR/content do not duplicate.
 - MMCSS priorities for capture/audio; `-verbose` prints capture, scaler, encode
-  and mux timings plus queue depth and drop rates once per second.
+  and mux timings plus duplicate, encoder queue depth/drops, max catch-up,
+  timeline skips, writer drops and writer queue depth once per second.
+- Tests: `test-frame-queue` covers the bounded capture→encoder queue, stall
+  drops and CFR timeline; `test-recorder-timing` covers 60/144/240 Hz,
+  behind/paused/content and the no-skip CFR path; `test-perf-metrics` covers
+  the new counters. `tools/test-cfr-pipeline.ps1` exercises the real Windows
+  pipeline end-to-end.
 - Use `tools/benchmark-win.ps1` (1080p60, ffprobe stats) and compare its output
   with the `-verbose` metrics.
 

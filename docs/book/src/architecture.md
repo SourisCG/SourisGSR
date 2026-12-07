@@ -19,8 +19,9 @@ core/  CLI + AV pipeline (FFmpeg / D3D11) + gsr_capture vtable
   Common:
     audio_capture.c               gain (souris_gain.h) + VU peak + limiter
     recorder.c                    set_volumes (atomic) + get_audio_level
-    recorder/frame_pacing.c       deadline math, catch-up cap, skip stale
-    recorder/perf_metrics.c       lock-free stage/queue/drop counters
+    recorder/frame_pacing.c       deadline math + gsr_cfr_timeline_plan
+    recorder/frame_queue.c        bounded capture->encoder queue (depth 8)
+    recorder/perf_metrics.c       stage/queue/duplicate/skip counters
     encoder/packet_queue.c        bounded writer queue (drops oldest on stall)
     encoder/encoder.c             writer thread + flush/shutdown drain
     cli/ipc.c + sgsr-cli           stop/pause/save-replay/set-volumes
@@ -59,11 +60,32 @@ sdk/rust  souris-gsr-sdk          Idiomatic Rust SDK with pure C ABI trampoline
 3. `encoder/video/d3d11.c` uses the same capture device for a same-device
    zero-copy `AV_PIX_FMT_D3D11` frame when possible; otherwise it opens a
    shared handle or falls back to staging/CPU upload.
-4. `frame_pacing.c` decides when to capture/duplicate/skip. Encoded packets go
-   through `packet_queue.c`; the `encoder.c` writer thread muxes/writes while
-   the capture thread keeps recording.
-5. `perf_metrics.c` aggregates capture/scaler/encode/mux time, queue depth and
+4. On Windows, `frame_queue.c` decouples the two halves. The capture thread
+   does WGC/DXGI → scaler → GPU copy into a recorder-owned `AVFrame` →
+   enqueue; it never calls `avcodec_send_frame`/`receive_packet`, appends to
+   replay or touches disk. A dedicated encoder thread runs send/receive,
+   retries EAGAIN (10 s bound), appends to replay and pushes packets.
+   Queue overflow drops the oldest frame.
+5. `frame_pacing.c` decides when to capture/duplicate. CFR never skips a PTS
+   slot: `gsr_cfr_timeline_plan()` reports the gap and the encoder duplicates
+   the previous frame for each missed slot, keeping a contiguous 16.67 ms
+   timeline. VFR/content do not duplicate.
+6. `perf_metrics.c` aggregates capture/scaler/encode/mux time, encoder and
+   writer queue depth, duplicate frames, maximum catch-up, timeline skips and
    drops. `-verbose` prints the once-per-second report.
+
+The async queue/encoder split is **Windows-only** for now; Linux keeps the
+synchronous capture/encode loop. `frame_queue.c` and the CFR timeline helper
+are portable and covered by unit tests on both platforms.
+
+## Comparison with OBS/GSR
+
+- OBS counts duplicated frames in its `video_sleep` path and keeps a separate
+  GPU encoder queue, so capture and encode are decoupled similarly.
+- GSR on Linux has no CFR catch-up cap: it encodes duplicates rather than
+  leaving PTS holes.
+- Medal/ShadowPlay equivalents are proprietary or hardware-specific and are
+  not a reference implementation here.
 
 ## Concurrency and lifecycle
 

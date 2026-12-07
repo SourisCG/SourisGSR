@@ -105,7 +105,7 @@ On the current tree the suites report:
 
 | Suite | Command | Expected |
 | --- | --- | --- |
-| Core | `meson test -C build-win/core --print-errorlogs` | **18 tests** |
+| Core | `meson test -C build-win/core --print-errorlogs` | **19 tests** |
 | Overlay | `meson test -C build-win/overlay --print-errorlogs` | **5 tests** |
 | Rust mock | `cargo test --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml` | **13 tests** (+1 doc-test) |
 | Rust FFI | `$env:SOURIS_GSR_LIB_DIR="build-win/core"; cargo test --features ffi --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml` | **20 tests** |
@@ -126,7 +126,19 @@ CLI smoke test:
 ```
 
 On a headless CI runner, capture and WASAPI tests may skip cleanly; the
-offline gain/scaler/pacing/queue/ABI/IPC/replay tests still run.
+offline gain/scaler/pacing/frame-queue/ABI/IPC/replay tests still run.
+
+End-to-end CFR check (needs an interactive desktop and a hardware encoder):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/test-cfr-pipeline.ps1 `
+  -Sgsr .\build-win\core\sgsr.exe -Cli .\build-win\core\sgsr-cli.exe `
+  -FfmpegDir C:\ffmpeg
+```
+
+It records 1080p60 under four CPU hogs, then asserts `r_frame_rate`/
+`avg_frame_rate` are 60/1 and every PTS delta is 16.67 ms. Pass `-AllowSkip`
+on machines without a desktop/encoder.
 
 ## Concurrency and performance checks
 
