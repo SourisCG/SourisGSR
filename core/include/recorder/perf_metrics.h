@@ -29,6 +29,12 @@ typedef struct {
     atomic_uint_fast64_t mux_ns;
     atomic_uint_fast64_t max_queue_depth;
     atomic_uint_fast64_t current_queue_depth;
+    /* CFR timeline health. |timeline_skips| must stay 0: every missed PTS slot
+       is encoded as a duplicate instead of being skipped. */
+    atomic_uint_fast64_t timeline_skips;
+    atomic_uint_fast64_t max_catchup;
+    atomic_uint_fast64_t encoder_queue_depth;
+    atomic_uint_fast64_t encoder_dropped;
 
     /* Recorder-thread only. */
     double window_start;
@@ -41,6 +47,8 @@ typedef struct {
     uint64_t window_encode_ns;
     uint64_t window_mux_ns;
     uint64_t window_max_queue_depth;
+    uint64_t window_timeline_skips;
+    uint64_t window_encoder_dropped;
 } gsr_perf_metrics;
 
 typedef struct {
@@ -55,6 +63,12 @@ typedef struct {
     double mux_ms;
     uint64_t max_queue_depth;
     uint64_t total_dropped;
+    /* CFR timeline: skips must be 0. Writer drops are separate from PTS
+       gaps, and encoder queue depth is the capture->NVENC ring. */
+    uint64_t timeline_skips;
+    uint64_t max_catchup;
+    uint64_t encoder_queue_depth;
+    uint64_t encoder_queue_dropped;
 } gsr_perf_metrics_report;
 
 void gsr_perf_metrics_init(gsr_perf_metrics *metrics, double now);
@@ -66,6 +80,10 @@ void gsr_perf_metrics_add_mux(gsr_perf_metrics *metrics, uint64_t ns);
 void gsr_perf_metrics_add_duplicate_frames(gsr_perf_metrics *metrics, uint64_t count);
 void gsr_perf_metrics_add_dropped_packets(gsr_perf_metrics *metrics, uint64_t count);
 void gsr_perf_metrics_set_queue_depth(gsr_perf_metrics *metrics, uint64_t depth);
+void gsr_perf_metrics_add_timeline_skips(gsr_perf_metrics *metrics, uint64_t count);
+void gsr_perf_metrics_set_max_catchup(gsr_perf_metrics *metrics, uint64_t frames);
+void gsr_perf_metrics_set_encoder_queue_depth(gsr_perf_metrics *metrics, uint64_t depth);
+void gsr_perf_metrics_add_encoder_dropped(gsr_perf_metrics *metrics, uint64_t count);
 
 /* Fills |report| and resets the per-second window when at least |interval|
    seconds have elapsed. Returns true when a report is ready to log. */

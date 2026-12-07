@@ -20,6 +20,10 @@ void gsr_perf_metrics_init(gsr_perf_metrics *metrics, double now) {
     atomic_init(&metrics->mux_ns, 0);
     atomic_init(&metrics->max_queue_depth, 0);
     atomic_init(&metrics->current_queue_depth, 0);
+    atomic_init(&metrics->timeline_skips, 0);
+    atomic_init(&metrics->max_catchup, 0);
+    atomic_init(&metrics->encoder_queue_depth, 0);
+    atomic_init(&metrics->encoder_dropped, 0);
     metrics->window_start = now;
 }
 
@@ -65,6 +69,30 @@ void gsr_perf_metrics_set_queue_depth(gsr_perf_metrics *metrics, uint64_t depth)
     }
 }
 
+void gsr_perf_metrics_add_timeline_skips(gsr_perf_metrics *metrics, uint64_t count) {
+    if (!metrics || count == 0) return;
+    atomic_fetch_add_explicit(&metrics->timeline_skips, count, memory_order_relaxed);
+}
+
+void gsr_perf_metrics_set_max_catchup(gsr_perf_metrics *metrics, uint64_t frames) {
+    if (!metrics) return;
+    uint64_t previous = load_u64(&metrics->max_catchup);
+    while (frames > previous &&
+           !atomic_compare_exchange_weak_explicit(&metrics->max_catchup, &previous, frames,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+    }
+}
+
+void gsr_perf_metrics_set_encoder_queue_depth(gsr_perf_metrics *metrics, uint64_t depth) {
+    if (!metrics) return;
+    atomic_store_explicit(&metrics->encoder_queue_depth, depth, memory_order_relaxed);
+}
+
+void gsr_perf_metrics_add_encoder_dropped(gsr_perf_metrics *metrics, uint64_t count) {
+    if (!metrics || count == 0) return;
+    atomic_fetch_add_explicit(&metrics->encoder_dropped, count, memory_order_relaxed);
+}
+
 bool gsr_perf_metrics_collect(gsr_perf_metrics *metrics, double now, double interval,
                               gsr_perf_metrics_report *report) {
     if (!metrics || !report)
@@ -85,6 +113,10 @@ bool gsr_perf_metrics_collect(gsr_perf_metrics *metrics, double now, double inte
     const uint64_t encode_ns = load_u64(&metrics->encode_ns);
     const uint64_t mux_ns = load_u64(&metrics->mux_ns);
     const uint64_t max_queue = load_u64(&metrics->max_queue_depth);
+    const uint64_t timeline_skips = load_u64(&metrics->timeline_skips);
+    const uint64_t max_catchup = load_u64(&metrics->max_catchup);
+    const uint64_t encoder_queue = load_u64(&metrics->encoder_queue_depth);
+    const uint64_t encoder_dropped = load_u64(&metrics->encoder_dropped);
 
     memset(report, 0, sizeof(*report));
     report->seconds = elapsed;
@@ -104,6 +136,10 @@ bool gsr_perf_metrics_collect(gsr_perf_metrics *metrics, double now, double inte
     }
     report->max_queue_depth = max_queue;
     report->total_dropped = dropped;
+    report->timeline_skips = timeline_skips - metrics->window_timeline_skips;
+    report->max_catchup = max_catchup;
+    report->encoder_queue_depth = encoder_queue;
+    report->encoder_queue_dropped = encoder_dropped - metrics->window_encoder_dropped;
 
     metrics->window_start = now;
     metrics->window_captured = captured;
@@ -114,6 +150,9 @@ bool gsr_perf_metrics_collect(gsr_perf_metrics *metrics, double now, double inte
     metrics->window_scaler_ns = scaler_ns;
     metrics->window_encode_ns = encode_ns;
     metrics->window_mux_ns = mux_ns;
+    metrics->window_timeline_skips = timeline_skips;
+    metrics->window_encoder_dropped = encoder_dropped;
     atomic_store_explicit(&metrics->max_queue_depth, 0, memory_order_relaxed);
+    atomic_store_explicit(&metrics->max_catchup, 0, memory_order_relaxed);
     return true;
 }

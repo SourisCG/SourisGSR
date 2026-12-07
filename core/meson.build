@@ -46,6 +46,7 @@ src_lib = [
     'src/recorder/audio_resampler.c',
     'src/recorder/recording_clock.c',
     'src/recorder/frame_pacing.c',
+    'src/recorder/frame_queue.c',
     'src/recorder/perf_metrics.c',
     'src/recorder/win_encoder_settings.c',
     'src/recorder/muxer.c',
@@ -286,6 +287,7 @@ test_packet_queue = executable('test-packet-queue', ['tests/test_packet_queue.c'
     dependencies : packet_queue_deps,
     include_directories : include_directories('include'))
 test('bounded writer queue backpressure and shutdown', test_packet_queue)
+
 
 test_window_list = executable('test-window-list', ['tests/test_window_list.c', 'src/souris_window_list.c'],
     include_directories : include_directories('include'))

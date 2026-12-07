@@ -265,7 +265,9 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
             const int64_t packet_dts_timestamp = gsr_encoder_get_packet_timestamp(codec_context, av_packet->dts, pts);
 
             /* first_pts is shared by all encoder streams and may be updated
-               from audio and video threads concurrently. */
+               from audio and video threads concurrently. Only the timestamp
+               normalization needs the lock; the queue push must not wait on
+               the muxer/disk. */
             platform_mutex_lock(&self->file_write_mutex);
             if(self->first_pts == -1)
                 self->first_pts = packet_dts_timestamp;
@@ -276,14 +278,18 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
             const int64_t fallback_pts = pts;
             const int64_t normalized_pts = packet_pts_timestamp - self->first_pts;
             const int64_t normalized_dts = packet_dts_timestamp - self->first_pts;
+            platform_mutex_unlock(&self->file_write_mutex);
             av_packet->stream_index = stream_index;
 
             bool queued = false;
             if(self->write_thread_created && self->write_queue) {
+                /* Never block the encoder thread on a slow disk/network. On
+                   overflow the queue drops the oldest packet, which is
+                   reported separately from CFR timeline gaps. */
                 queued = gsr_packet_queue_push(self->write_queue, av_packet, codec_context, stream_index,
                                                av_packet->pts, av_packet->dts,
                                                normalized_pts, normalized_dts,
-                                               fallback_pts, 20);
+                                               fallback_pts, 0);
             }
 
             /* Flushing the encoder drains several packets at once, which all have to get their own timestamp.
@@ -292,7 +298,6 @@ void gsr_encoder_receive_packets(gsr_encoder *self, AVCodecContext *codec_contex
 
             av_packet->pts = normalized_pts;
             av_packet->dts = normalized_dts;
-            platform_mutex_unlock(&self->file_write_mutex);
 
             if(self->replay_buffer) {
                 platform_mutex_lock(&self->replay_mutex);

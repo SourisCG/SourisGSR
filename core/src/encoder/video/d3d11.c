@@ -240,6 +240,10 @@ static bool gsr_video_encoder_d3d11_start(gsr_video_encoder *encoder, AVCodecCon
                 frames_ctx->sw_format = (self->params.color_depth == GSR_COLOR_DEPTH_10_BITS) ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
                 frames_ctx->width = video_codec_context->width;
                 frames_ctx->height = video_codec_context->height;
+                /* Keep individual textures: FFmpeg's fixed-size D3D11VA pool
+                   is an array texture, which NV12 rejects on some drivers
+                   (E_INVALIDARG). The recorder still removes AVFrame
+                   allocation churn with its own capture->encoder ring. */
                 frames_ctx->initial_pool_size = 0;
 
                 AVD3D11VAFramesContext *frames_hwctx = (AVD3D11VAFramesContext*)frames_ctx->hwctx;

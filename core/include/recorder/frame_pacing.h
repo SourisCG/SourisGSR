@@ -17,11 +17,6 @@
 extern "C" {
 #endif
 
-/* Never encode more than this many duplicated frames after a stall. Doing so
-   creates a feedback loop where encoding the backlog makes the next frame
-   later, which grows the backlog further. */
-#define GSR_FRAME_PACING_MAX_CATCHUP 2
-
 typedef struct {
     /* Seconds until the next frame should be captured. Always > 0 when the
        caller should sleep, and never larger than one frame interval. */
@@ -30,10 +25,12 @@ typedef struct {
     int64_t frames_elapsed;
     /* frames_elapsed - video_pts_counter, clamped to >= 0. */
     int64_t missed_frames;
-    /* How many frames to encode now for constant frame rate. Capped at
-       GSR_FRAME_PACING_MAX_CATCHUP. */
+    /* How many frames to encode now for constant frame rate. CFR emits every
+       missed slot as a duplicate; the value is never capped because skipping
+       would leave a permanent hole in the timeline. */
     int64_t frames_to_encode;
-    /* Frames that are too old to encode; pts is advanced past them. */
+    /* Always 0. Kept for source compatibility with older callers/tests; the
+       CFR timeline must never skip PTS slots. */
     int64_t frames_to_skip;
     /* True when the encoder is behind the wall clock. */
     bool behind;
@@ -41,11 +38,27 @@ typedef struct {
 } gsr_frame_pacing_result;
 
 /* |now| and |start_time| are monotonic seconds. |video_pts_counter| is the
-   number of frames already encoded. |content_mode| is -fm content, where
+   number of frames already emitted. |content_mode| is -fm content, where
    duplicated frames are not emitted. */
 gsr_frame_pacing_result gsr_frame_pacing_compute(double now, double start_time,
                                                  double fps, int64_t video_pts_counter,
                                                  bool paused, bool content_mode);
+
+/* Tracks the continuous CFR PTS timeline. Even if the frame queue has to drop
+   an entry under extreme backpressure, the encoder fills the gap with copies
+   of the previous frame before encoding the next real frame. */
+typedef struct {
+    int64_t next_pts;
+    int64_t last_pts;
+    bool has_frame;
+} gsr_cfr_timeline;
+
+void gsr_cfr_timeline_init(gsr_cfr_timeline *timeline);
+
+/* Plans |frame_count| frames starting at |frame_pts| and returns the number of
+   gap-fill duplicates the caller must emit before the first real frame. The
+   returned duplicate PTS range is [old next_pts, frame_pts). */
+int64_t gsr_cfr_timeline_plan(gsr_cfr_timeline *timeline, int64_t frame_pts, int64_t frame_count);
 
 #ifdef __cplusplus
 }

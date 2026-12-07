@@ -44,7 +44,9 @@ struct souris_wgc_session {
     bool started = false;
 
     /* FrameArrived is delivered on a free-threaded worker. Keep the newest
-       texture (3-buffer pool) so the recorder never polls TryGetNextFrame. */
+       texture (6-buffer pool) so the recorder never polls TryGetNextFrame and
+       a busy GPU has room to deliver while the capture tick copies the
+       previous frame into its own ring. */
     std::mutex frame_mutex;
     ID3D11Texture2D *latest_texture = nullptr;
     std::atomic<uint64_t> published_frames{0};
@@ -120,8 +122,9 @@ static void wgc_publish_frame(souris_wgc_session *s) {
         const auto content_size = frame.ContentSize();
         if (content_size.Width > 0 && content_size.Height > 0 &&
            (content_size.Width != s->last_size.Width || content_size.Height != s->last_size.Height)) {
-            /* 3 buffers: one being encoded, one in the pool, one in flight. */
-            s->pool.Recreate(s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, content_size);
+            /* 6 buffers: capture copies into its own ring and releases the
+               WGC texture immediately; the extra slots absorb GPU stalls. */
+            s->pool.Recreate(s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 6, content_size);
             s->last_size = content_size;
         }
         auto access = frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
@@ -161,7 +164,7 @@ static bool wgc_init_from_item(souris_wgc_session *s, const GraphicsCaptureItem 
         *out_height = size.Height;
     s->pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         s->winrt_device, DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        3, size);
+        6, size);
     s->session = s->pool.CreateCaptureSession(s->item);
     wgc_attach_frame_handler(s);
 

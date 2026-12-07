@@ -46,16 +46,15 @@ gsr_frame_pacing_result gsr_frame_pacing_compute(double now, double start_time,
     if (result.behind) {
         /* Yield instead of busy-spinning, then let the caller catch up.
            Content mode never duplicates frames, so it only needs a short
-           yield before polling the capture again. */
+           yield before polling the capture again. CFR emits every missed
+           slot: a cap here would create permanent PTS holes. */
         result.delay_seconds = content_mode
             ? GSR_PACING_CONTENT_BEHIND_DELAY_SECONDS
             : GSR_PACING_BEHIND_DELAY_SECONDS;
 
         if (!content_mode) {
             result.frames_to_encode = result.missed_frames;
-            if (result.frames_to_encode > GSR_FRAME_PACING_MAX_CATCHUP)
-                result.frames_to_encode = GSR_FRAME_PACING_MAX_CATCHUP;
-            result.frames_to_skip = result.missed_frames - result.frames_to_encode;
+            result.frames_to_skip = 0;
         }
         return result;
     }
@@ -68,4 +67,29 @@ gsr_frame_pacing_result gsr_frame_pacing_compute(double now, double start_time,
     result.delay_seconds = delay;
     result.frames_to_encode = 1;
     return result;
+}
+
+void gsr_cfr_timeline_init(gsr_cfr_timeline *timeline) {
+    if (!timeline)
+        return;
+    timeline->next_pts = 0;
+    timeline->last_pts = 0;
+    timeline->has_frame = false;
+}
+
+int64_t gsr_cfr_timeline_plan(gsr_cfr_timeline *timeline, int64_t frame_pts, int64_t frame_count) {
+    if (!timeline || frame_count <= 0)
+        return 0;
+
+    int64_t gap = 0;
+    if (frame_pts > timeline->next_pts) {
+        /* Without a previous frame we fill the initial gap with the first
+           available frame, so the output still starts at PTS 0. */
+        gap = frame_pts - timeline->next_pts;
+    }
+
+    timeline->next_pts = frame_pts + frame_count;
+    timeline->last_pts = frame_pts + frame_count - 1;
+    timeline->has_frame = true;
+    return gap;
 }

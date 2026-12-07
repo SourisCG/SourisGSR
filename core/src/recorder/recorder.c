@@ -8,10 +8,12 @@
 #include "../../include/recorder/audio_capture.h"
 #include "../../include/recorder/recording_clock.h"
 #include "../../include/recorder/frame_pacing.h"
+#include "../../include/recorder/frame_queue.h"
 #include "../../include/recorder/perf_metrics.h"
 #include "../../include/recorder/screenshot.h"
 #ifdef _WIN32
 #include "../../include/capture/win_capture.h"
+#include "../../include/encoder/video/d3d11.h"
 #endif
 #include "../../include/encoder/encoder.h"
 #include "../../include/encoder/video/video.h"
@@ -29,6 +31,7 @@
 #include <math.h>
 #include <assert.h>
 #include <limits.h>
+#include <inttypes.h>
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -42,6 +45,13 @@
 #include <libavformat/avformat.h>
 
 #define GSR_VIDEO_STREAM_INDEX 0
+
+/* OBS-style bounded capture->encoder ring. Eight frames absorb a ~130 ms
+   encode/disk stall; overflow drops the oldest frame and the encoder fills
+   the PTS gap with duplicates. */
+#define GSR_RECORDER_FRAME_QUEUE_CAPACITY 8
+/* Log a pathological catch-up without ever skipping its PTS slots. */
+#define GSR_RECORDER_CATCHUP_LOG_SECONDS 10.0
 
 #define GSR_SET_PAUSED_REQUEST_NONE -1
 #define GSR_SET_PAUSED_REQUEST_UNPAUSE 0
@@ -100,12 +110,25 @@ struct gsr_recorder {
     int damage_fps_counter;
     gsr_perf_metrics perf_metrics;
     uint64_t perf_last_dropped;
+    uint64_t perf_last_encoder_dropped;
     uint64_t perf_last_mux_ns;
     bool paused;
     double record_start_time;
     int64_t video_pts_counter;
     int64_t video_prev_pts;
     bool hdr_metadata_set;
+
+    /* OBS-like capture->encoder pipeline. The capture thread never calls
+       avcodec/muxer/replay code when this is enabled. */
+    gsr_frame_queue *frame_queue;
+    platform_thread_t encoder_thread;
+    bool encoder_thread_created;
+    bool use_async_pipeline;
+    atomic_int encoder_thread_stop;
+    gsr_cfr_timeline cfr_timeline;
+    AVFrame *encoder_last_frame;
+    bool has_captured_frame;
+    double last_catchup_log_time;
 
     atomic_int running;
     atomic_int toggle_pause;
@@ -534,7 +557,10 @@ static bool recorder_tick_video_sources(gsr_recorder *self) {
     damaged |= gsr_plugins_is_damaged(&self->plugins);
 
     // TODO: Readd wayland sync warning when removing this
-    if(self->settings.framerate_mode != GSR_FRAMERATE_MODE_CONTENT)
+    /* VFR keeps its historical every-tick behavior. CFR now trusts the
+       backend's damage/frame-id signal: when WGC has not delivered a new
+       frame we duplicate the previous one instead of re-scaling it. */
+    if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_VARIABLE)
         damaged = true;
 
     if(damaged)
@@ -554,9 +580,14 @@ static void recorder_update_fps_counters(gsr_recorder *self) {
         gsr_perf_metrics_report report;
         if(gsr_perf_metrics_collect(&self->perf_metrics, time_now, 1.0, &report) && self->settings.verbose) {
             gsr_log(GSR_LOG_LEVEL_INFO,
-                    "update fps: %d, damage fps: %d, captured: %.1f/s, encoded: %.1f/s, dup: %.1f/s, drops: %.1f/s, queue: %llu, capture: %.2f ms, scaler: %.2f ms, encode: %.2f ms, mux: %.2f ms",
+                    "update fps: %d, damage fps: %d, captured: %.1f/s, encoded: %.1f/s, dup: %.1f/s, eq_drop: %llu, max_catchup: %llu, skips: %llu, eq: %llu, writer_drops: %.1f/s, wq: %llu, capture: %.2f ms, scaler: %.2f ms, encode: %.2f ms, mux: %.2f ms",
                     self->fps_counter, self->damage_fps_counter,
-                    report.capture_fps, report.encode_fps, report.duplicate_fps, report.drop_fps,
+                    report.capture_fps, report.encode_fps, report.duplicate_fps,
+                    (unsigned long long)report.encoder_queue_dropped,
+                    (unsigned long long)report.max_catchup,
+                    (unsigned long long)report.timeline_skips,
+                    (unsigned long long)report.encoder_queue_depth,
+                    report.drop_fps,
                     (unsigned long long)report.max_queue_depth,
                     report.capture_ms, report.scaler_ms, report.encode_ms, report.mux_ms);
         }
@@ -606,12 +637,127 @@ static void recorder_update_frame_hdr_metadata(gsr_recorder *self) {
     self->force_iframe_frame = true;
 }
 
+/* Sends one frame (and drains its packets). EAGAIN is retried instead of
+   dropping the frame, so an encoder hiccup cannot create a CFR PTS hole. */
+static void recorder_dispatch_frame(gsr_recorder *self, AVFrame *frame, int64_t pts, bool force_iframe) {
+    if(!self->video_codec_context || !frame)
+        return;
+
+    const double encode_start = platform_clock_get_monotonic_seconds();
+    frame->pts = pts;
+    frame->pict_type = force_iframe ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+
+    int retries = 0;
+    for(;;) {
+        const int ret = avcodec_send_frame(self->video_codec_context, frame);
+        if(ret == 0) {
+            gsr_encoder_receive_packets(&self->encoder, self->video_codec_context, pts, GSR_VIDEO_STREAM_INDEX);
+            break;
+        }
+
+        if(ret == AVERROR(EAGAIN)) {
+            /* Encoder input is full. Drain output packets and retry on the
+               next tick instead of dropping the frame. */
+            gsr_encoder_receive_packets(&self->encoder, self->video_codec_context, pts, GSR_VIDEO_STREAM_INDEX);
+            if(++retries > 10000) {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "encoder stayed in EAGAIN for too long; dropping frame at pts %" PRId64, pts);
+                break;
+            }
+            platform_sleep_seconds(0.001);
+            continue;
+        }
+
+        gsr_log(GSR_LOG_LEVEL_ERROR, "avcodec_send_frame failed, error: %s", gsr_av_error_to_string(ret));
+        break;
+    }
+
+    frame->pict_type = AV_PICTURE_TYPE_NONE;
+    const double encode_end = platform_clock_get_monotonic_seconds();
+    gsr_perf_metrics_add_encode(&self->perf_metrics, (uint64_t)((encode_end - encode_start) * 1e9));
+}
+
+/* Writer-queue metrics are polled on the encoder thread, never on capture. */
+static void recorder_poll_writer_metrics(gsr_recorder *self) {
+    if(!self->encoder_initialized)
+        return;
+
+    gsr_perf_metrics_set_queue_depth(&self->perf_metrics, gsr_encoder_get_queue_depth(&self->encoder));
+    const uint64_t dropped = gsr_encoder_get_dropped_packets(&self->encoder);
+    if(dropped > self->perf_last_dropped) {
+        gsr_perf_metrics_add_dropped_packets(&self->perf_metrics, dropped - self->perf_last_dropped);
+        self->perf_last_dropped = dropped;
+    }
+    const uint64_t mux_ns = gsr_encoder_get_mux_time_ns(&self->encoder);
+    if(mux_ns > self->perf_last_mux_ns) {
+        gsr_perf_metrics_add_mux(&self->perf_metrics, mux_ns - self->perf_last_mux_ns);
+        self->perf_last_mux_ns = mux_ns;
+    }
+}
+
+/* Dedicated encoder thread. Pops the bounded capture ring, emits every CFR
+   duplicate, talks to NVENC/muxer/replay and fills any PTS gap left by a
+   dropped queue entry with copies of the last frame. */
+static void* recorder_encoder_thread_main(void *userdata) {
+    gsr_recorder *self = (gsr_recorder*)userdata;
+    platform_mmcss_token mmcss;
+    const bool mmcss_registered = platform_thread_begin_mmcss("Video", &mmcss);
+    const bool cfr = self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT;
+
+    for(;;) {
+        gsr_queued_frame item;
+        if(!gsr_frame_queue_pop(self->frame_queue, &item, 100)) {
+            if(atomic_load_explicit(&self->encoder_thread_stop, memory_order_relaxed) &&
+               gsr_frame_queue_depth(self->frame_queue) == 0)
+                break;
+            continue;
+        }
+
+        const int64_t count = cfr ? (item.duplicates > 0 ? item.duplicates + 1 : 1) : 1;
+
+        if(cfr) {
+            const int64_t gap_start = self->cfr_timeline.next_pts;
+            const int64_t gap = gsr_cfr_timeline_plan(&self->cfr_timeline, item.pts, count);
+            if(gap > 0) {
+                AVFrame *dup = self->encoder_last_frame ? self->encoder_last_frame : item.frame;
+                for(int64_t i = 0; i < gap; ++i) {
+                    recorder_dispatch_frame(self, dup, gap_start + i, false);
+                    gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, 1);
+                }
+            }
+        }
+
+        for(int64_t i = 0; i < count; ++i) {
+            recorder_dispatch_frame(self, item.frame, item.pts + i, item.force_iframe && i == 0);
+            if(i > 0)
+                gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, 1);
+        }
+
+        if(cfr && self->encoder_last_frame) {
+            av_frame_unref(self->encoder_last_frame);
+            if(av_frame_ref(self->encoder_last_frame, item.frame) < 0)
+                gsr_log(GSR_LOG_LEVEL_WARNING, "encoder thread: failed to keep duplicate reference");
+        }
+
+        gsr_frame_queue_release(self->frame_queue, &item);
+        recorder_poll_writer_metrics(self);
+    }
+
+    if(mmcss_registered)
+        platform_thread_end_mmcss(&mmcss);
+    return NULL;
+}
+
 static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) {
     const double this_video_frame_time = gsr_recording_clock_get_time(self->recording_clock);
     const int64_t expected_frames = floor((this_video_frame_time - self->record_start_time) / self->target_fps);
-    int64_t num_missed_frames = expected_frames - self->video_pts_counter;
+    const int64_t num_missed_frames = expected_frames - self->video_pts_counter;
 
-    if(damaged && num_missed_frames >= 1 && !self->paused) {
+    if(self->paused || num_missed_frames < 1)
+        return;
+
+    const bool cfr = self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT;
+    bool captured = false;
+    if(damaged) {
         gsr_video_encoder_prepare_frame(self->video_encoder, self->video_frame, &self->color_conversion);
 
         gsr_plugins_clear_damage(&self->plugins);
@@ -685,6 +831,12 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
         gsr_egl_swap_buffers(self->egl);
 #endif
         gsr_video_encoder_copy_textures_to_frame(self->video_encoder, self->video_frame, &self->color_conversion);
+#ifdef _WIN32
+        /* The frame has been copied into the recorder's own ring. Drop the
+           capture handoff reference so WGC pool textures are released in the
+           same tick instead of waiting for the next submit. */
+        gsr_video_encoder_d3d11_submit_texture(NULL, NULL, NULL);
+#endif
 
         for(size_t video_source_index = 0; video_source_index < self->video_sources->num_items; ++video_source_index) {
             gsr_video_source *video_source = &self->video_sources->items[video_source_index];
@@ -695,69 +847,71 @@ static void recorder_capture_and_encode_frame(gsr_recorder *self, bool damaged) 
         if(self->hdr)
             recorder_update_frame_hdr_metadata(self);
 
-        /* Cap catch-up: encoding a large backlog makes the next frame later,
-           growing the backlog forever. Advance pts past the stale frames. */
-        if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT &&
-           num_missed_frames > GSR_FRAME_PACING_MAX_CATCHUP) {
-            const int64_t skipped = num_missed_frames - GSR_FRAME_PACING_MAX_CATCHUP;
-            self->video_pts_counter += skipped;
-            num_missed_frames = GSR_FRAME_PACING_MAX_CATCHUP;
-            gsr_perf_metrics_add_dropped_packets(&self->perf_metrics, (uint64_t)skipped);
-        }
+        captured = true;
+    }
 
-        // TODO: Check if duplicate frame can be saved just by writing it with a different pts instead of sending it again
-        const int num_frames_to_encode = self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT ? num_missed_frames : 1;
-        const double encode_start = platform_clock_get_monotonic_seconds();
-        for(int i = 0; i < num_frames_to_encode; ++i) {
-            if(self->settings.framerate_mode == GSR_FRAMERATE_MODE_CONSTANT) {
-                self->video_frame->pts = self->video_pts_counter + i;
-            } else {
-                self->video_frame->pts = (this_video_frame_time - self->record_start_time) * (double)AV_TIME_BASE;
-                const bool same_pts = self->video_frame->pts == self->video_prev_pts;
-                self->video_prev_pts = self->video_frame->pts;
-                if(same_pts)
-                    continue;
-            }
+    if(captured)
+        self->has_captured_frame = true;
 
-            if(self->force_iframe_frame) {
-                self->video_frame->pict_type = AV_PICTURE_TYPE_I;
-            }
+    if(!cfr) {
+        /* VFR/content: no duplicated frames. */
+        if(!captured)
+            return;
 
-            int ret = avcodec_send_frame(self->video_codec_context, self->video_frame);
-            if(ret == 0) {
-                // TODO: Move to separate thread because this could write to network (for example when livestreaming)
-                gsr_encoder_receive_packets(&self->encoder, self->video_codec_context, self->video_frame->pts, GSR_VIDEO_STREAM_INDEX);
-            } else {
-                gsr_log(GSR_LOG_LEVEL_ERROR, "avcodec_send_frame failed, error: %s", gsr_av_error_to_string(ret));
-            }
-
-            if(self->force_iframe_frame) {
-                self->force_iframe_frame = false;
-                self->video_frame->pict_type = AV_PICTURE_TYPE_NONE;
-            }
-        }
-        const double encode_end = platform_clock_get_monotonic_seconds();
-        gsr_perf_metrics_add_encode(&self->perf_metrics, (uint64_t)((encode_end - encode_start) * 1e9));
-        if(num_frames_to_encode > 1)
-            gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)(num_frames_to_encode - 1));
-
+        const int64_t pts = (int64_t)((this_video_frame_time - self->record_start_time) * (double)AV_TIME_BASE);
+        const bool same_pts = pts == self->video_prev_pts;
+        self->video_prev_pts = pts;
         self->video_pts_counter += num_missed_frames;
+        if(same_pts)
+            return;
+
+        if(self->use_async_pipeline) {
+            gsr_frame_queue_push(self->frame_queue, self->video_frame, pts, 0, self->force_iframe_frame, true);
+            gsr_perf_metrics_set_encoder_queue_depth(&self->perf_metrics, gsr_frame_queue_depth(self->frame_queue));
+        } else {
+            recorder_dispatch_frame(self, self->video_frame, pts, self->force_iframe_frame);
+            recorder_poll_writer_metrics(self);
+        }
+        self->force_iframe_frame = false;
+        return;
     }
 
-    /* Writer queue depth/drops are cheap atomics on the encode path. */
-    if(self->encoder_initialized) {
-        gsr_perf_metrics_set_queue_depth(&self->perf_metrics, gsr_encoder_get_queue_depth(&self->encoder));
-        const uint64_t dropped = gsr_encoder_get_dropped_packets(&self->encoder);
-        if(dropped > self->perf_last_dropped) {
-            gsr_perf_metrics_add_dropped_packets(&self->perf_metrics, dropped - self->perf_last_dropped);
-            self->perf_last_dropped = dropped;
-        }
-        const uint64_t mux_ns = gsr_encoder_get_mux_time_ns(&self->encoder);
-        if(mux_ns > self->perf_last_mux_ns) {
-            gsr_perf_metrics_add_mux(&self->perf_metrics, mux_ns - self->perf_last_mux_ns);
-            self->perf_last_mux_ns = mux_ns;
-        }
+    if(!self->has_captured_frame)
+        return;
+
+    /* CFR: encode every missed slot as a duplicate. Never skip PTS slots. */
+    const int64_t frames_to_encode = num_missed_frames;
+    if(frames_to_encode > self->settings.fps * (int64_t)GSR_RECORDER_CATCHUP_LOG_SECONDS &&
+       this_video_frame_time - self->last_catchup_log_time >= GSR_RECORDER_CATCHUP_LOG_SECONDS) {
+        self->last_catchup_log_time = this_video_frame_time;
+        gsr_log(GSR_LOG_LEVEL_WARNING,
+                "CFR catch-up: encoding %" PRId64 " frame slots as duplicates to keep the timeline continuous",
+                frames_to_encode);
     }
+
+    const int64_t pts = self->video_pts_counter;
+    if(self->use_async_pipeline) {
+        /* Push never waits for NVENC, replay or disk. Overflow drops the
+           oldest entry; the encoder thread fills the gap with duplicates. */
+        gsr_frame_queue_push(self->frame_queue, self->video_frame, pts, frames_to_encode - 1,
+                             self->force_iframe_frame, true);
+        gsr_perf_metrics_set_encoder_queue_depth(&self->perf_metrics, gsr_frame_queue_depth(self->frame_queue));
+        const uint64_t queue_dropped = gsr_frame_queue_dropped(self->frame_queue);
+        if(queue_dropped > self->perf_last_encoder_dropped) {
+            gsr_perf_metrics_add_encoder_dropped(&self->perf_metrics, queue_dropped - self->perf_last_encoder_dropped);
+            self->perf_last_encoder_dropped = queue_dropped;
+        }
+    } else {
+        for(int64_t i = 0; i < frames_to_encode; ++i)
+            recorder_dispatch_frame(self, self->video_frame, pts + i, self->force_iframe_frame && i == 0);
+        if(frames_to_encode > 1)
+            gsr_perf_metrics_add_duplicate_frames(&self->perf_metrics, (uint64_t)(frames_to_encode - 1));
+        recorder_poll_writer_metrics(self);
+    }
+
+    self->force_iframe_frame = false;
+    self->video_pts_counter += frames_to_encode;
+    gsr_perf_metrics_set_max_catchup(&self->perf_metrics, (uint64_t)frames_to_encode);
 }
 
 static void recorder_apply_pause_toggle(gsr_recorder *self) {
@@ -943,6 +1097,34 @@ int gsr_recorder_run(gsr_recorder *self) {
 
     self->video_pts_counter = 0;
     self->video_prev_pts = 0;
+    self->has_captured_frame = false;
+    self->last_catchup_log_time = 0.0;
+    self->perf_last_encoder_dropped = 0;
+    gsr_cfr_timeline_init(&self->cfr_timeline);
+
+    self->frame_queue = NULL;
+    self->encoder_last_frame = NULL;
+    self->encoder_thread_created = false;
+    self->use_async_pipeline = false;
+    atomic_init(&self->encoder_thread_stop, 0);
+#ifdef _WIN32
+    /* The Windows D3D11 path has a GPU->GPU copy into a recorder-owned
+       AVFrame, so it can queue references safely. Linux keeps the existing
+       synchronous zero-copy path. */
+    if(!self->audio_only) {
+        self->frame_queue = gsr_frame_queue_create(GSR_RECORDER_FRAME_QUEUE_CAPACITY);
+        self->encoder_last_frame = av_frame_alloc();
+        if(self->frame_queue && self->encoder_last_frame &&
+           platform_thread_create(&self->encoder_thread, recorder_encoder_thread_main, self)) {
+            self->encoder_thread_created = true;
+            self->use_async_pipeline = true;
+            gsr_log(GSR_LOG_LEVEL_INFO, "recording pipeline: capture->encoder queue (depth %d) enabled",
+                    GSR_RECORDER_FRAME_QUEUE_CAPACITY);
+        } else {
+            gsr_log(GSR_LOG_LEVEL_WARNING, "recording pipeline: failed to start encoder thread, encoding on capture thread");
+        }
+    }
+#endif
 
     self->hdr_metadata_set = false;
     self->hdr = video_codec_is_hdr(self->settings.video_codec);
@@ -975,6 +1157,16 @@ static void gsr_recorder_flush_video(gsr_recorder *self) {
 
 static void gsr_recorder_stop_recording(gsr_recorder *self) {
     atomic_store(&self->running, 0);
+
+    /* Stop accepting new frames, drain the capture ring on the encoder
+       thread, then flush avcodec from this thread. Doing this before the
+       replay save join keeps the saved buffer consistent. */
+    if(self->encoder_thread_created) {
+        atomic_store(&self->encoder_thread_stop, 1);
+        gsr_frame_queue_shutdown(self->frame_queue);
+        platform_thread_join(self->encoder_thread, NULL);
+        self->encoder_thread_created = false;
+    }
 
     bool final_replay_save_result = false;
     const char *final_replay_save_output_filepath = NULL;
@@ -1029,6 +1221,20 @@ void gsr_recorder_destroy(gsr_recorder *self, bool exiting) {
     if(self->color_conversion_initialized)
         gsr_color_conversion_deinit(&self->color_conversion);
 #endif
+
+    /* Defensive: run() normally joins this before returning. */
+    if(self->encoder_thread_created) {
+        atomic_store(&self->encoder_thread_stop, 1);
+        gsr_frame_queue_shutdown(self->frame_queue);
+        platform_thread_join(self->encoder_thread, NULL);
+        self->encoder_thread_created = false;
+    }
+    if(self->encoder_last_frame)
+        av_frame_free(&self->encoder_last_frame);
+    if(self->frame_queue) {
+        gsr_frame_queue_destroy(self->frame_queue);
+        self->frame_queue = NULL;
+    }
 
     if(self->video_frame)
         av_frame_free(&self->video_frame);
