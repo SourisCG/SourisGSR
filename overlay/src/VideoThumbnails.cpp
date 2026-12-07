@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include "../include/Win32Compat.hpp"
+#include "../include/WinPath.hpp"
+#include <cwchar>
 #else
 #include <dirent.h>
 #include <signal.h>
@@ -144,22 +146,27 @@ namespace gsr {
 
     static void remove_stale_temp_thumbnails(const std::string &thumbnails_dir) {
 #ifdef _WIN32
-        const std::string pattern = thumbnails_dir + "\\*";
-        WIN32_FIND_DATAA find_data{};
-        HANDLE find_handle = FindFirstFileA(pattern.c_str(), &find_data);
+        std::wstring wide_dir = winpath::utf8_to_wide(thumbnails_dir);
+        if(wide_dir.empty())
+            return;
+        if(wide_dir.back() != L'\\' && wide_dir.back() != L'/')
+            wide_dir += L'\\';
+
+        WIN32_FIND_DATAW find_data{};
+        HANDLE find_handle = FindFirstFileW((wide_dir + L"*").c_str(), &find_data);
         if(find_handle == INVALID_HANDLE_VALUE)
             return;
 
         const time_t now = time(nullptr);
         do {
-            if(!strstr(find_data.cFileName, ".jpg."))
+            if(!std::wcsstr(find_data.cFileName, L".jpg."))
                 continue;
 
-            const std::string filepath = thumbnails_dir + "\\" + find_data.cFileName;
+            const std::wstring wide_filepath = wide_dir + find_data.cFileName;
             struct _stat64 st;
-            if(_stat64(filepath.c_str(), &st) == 0 && now - st.st_mtime >= stale_temp_thumbnail_seconds)
-                file_remove(filepath.c_str());
-        } while(FindNextFileA(find_handle, &find_data));
+            if(_wstat64(wide_filepath.c_str(), &st) == 0 && now - st.st_mtime >= stale_temp_thumbnail_seconds)
+                file_remove(winpath::wide_to_utf8(wide_filepath).c_str());
+        } while(FindNextFileW(find_handle, &find_data));
         FindClose(find_handle);
 #else
         DIR *dir = opendir(thumbnails_dir.c_str());

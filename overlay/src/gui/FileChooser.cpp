@@ -3,6 +3,7 @@
 #include "../../include/Utils.hpp"
 #include "../../include/Theme.hpp"
 #include "../../include/Translation.hpp"
+#include "../../include/WinPath.hpp"
 
 #include <mglpp/graphics/Sprite.hpp>
 #include <mglpp/window/Window.hpp>
@@ -24,12 +25,7 @@
 namespace gsr {
 #ifdef _WIN32
     static bool is_windows_virtual_directory(std::string_view directory) {
-        return directory.empty() || directory == "Drives" || directory == "This PC" || directory == "PC";
-    }
-
-    static bool is_windows_drive_root(std::string_view path) {
-        return (path.size() == 2 && path[1] == ':') ||
-            (path.size() == 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'));
+        return winpath::is_virtual_directory(directory);
     }
 #endif
 
@@ -186,92 +182,92 @@ namespace gsr {
             }
         }
 
-        inner_size = mgl::vec2f(size.x, folder_end_pos.y - draw_pos.y);
+        float content_end_y = folder_end_pos.y - draw_pos.y;
+        if(!error_message.empty()) {
+            const int content_padding_top = (int)(content_padding_top_scale * get_theme().window_height);
+            const int content_padding_left = (int)(content_padding_left_scale * get_theme().window_height);
+            mgl::Text error_text(error_message, get_theme().body_font_desc.c_str());
+            error_text.set_wrap_width(std::max(1, (int)size.x - content_padding_left * 2));
+            error_text.set_color(mgl::Color(255, 110, 110));
+            const float error_y = folders.empty() ? (float)content_padding_top : content_end_y;
+            error_text.set_position((draw_pos + mgl::vec2f((float)content_padding_left, error_y)).floor());
+            window.draw(error_text);
+            content_end_y = error_y + error_text.get_bounds().size.y + content_padding_bottom_scale * get_theme().window_height;
+        }
+
+        inner_size = mgl::vec2f(size.x, content_end_y);
     }
 
-    void FileChooserBody::set_current_directory(std::string_view directory) {
-        folders.clear();
-        selected_item = -1;
-        mouse_over_item = -1;
+    bool FileChooserBody::set_current_directory(std::string_view directory) {
+        std::vector<Folder> new_folders;
 
         std::string normalized_directory(directory);
 #ifdef _WIN32
-        for(char &c : normalized_directory) {
-            if(c == '/')
-                c = '\\';
-        }
+        normalized_directory = winpath::normalize(normalized_directory);
 
         if(is_windows_virtual_directory(normalized_directory)) {
-            wchar_t drive_buffer[512]{};
-            const DWORD drive_buffer_length = GetLogicalDriveStringsW((DWORD)(sizeof(drive_buffer) / sizeof(drive_buffer[0])), drive_buffer);
-            if(drive_buffer_length > 0) {
-                for(const wchar_t *drive = drive_buffer; *drive; drive += std::wcslen(drive) + 1) {
-                    if(GetDriveTypeW(drive) == DRIVE_NO_ROOT_DIR)
-                        continue;
-
-                    const int utf8_length = WideCharToMultiByte(CP_UTF8, 0, drive, -1, nullptr, 0, nullptr, nullptr);
-                    if(utf8_length <= 1)
-                        continue;
-                    std::string name((size_t)utf8_length - 1, '\0');
-                    WideCharToMultiByte(CP_UTF8, 0, drive, -1, name.data(), utf8_length, nullptr, nullptr);
-                    folders.push_back({mgl::Text(name, get_theme().body_font_desc.c_str()), 0});
-                }
-            } else {
+            const DWORD required_length = GetLogicalDriveStringsW(0, nullptr);
+            if(required_length == 0) {
+                error_message = "Cannot list drives";
                 fprintf(stderr, "sgsr-ui error: failed to enumerate drives, error: %lu\n", (unsigned long)GetLastError());
+                return false;
             }
-            return;
-        }
-#endif
 
+            std::vector<wchar_t> drive_buffer((size_t)required_length + 1, L'\0');
+            if(GetLogicalDriveStringsW((DWORD)drive_buffer.size(), drive_buffer.data()) == 0) {
+                error_message = "Cannot list drives";
+                fprintf(stderr, "sgsr-ui error: failed to enumerate drives, error: %lu\n", (unsigned long)GetLastError());
+                return false;
+            }
+
+            std::vector<std::string> drive_names;
+            for(const wchar_t *drive = drive_buffer.data(); *drive; drive += std::wcslen(drive) + 1) {
+                if(GetDriveTypeW(drive) == DRIVE_NO_ROOT_DIR)
+                    continue;
+                const std::string name = winpath::wide_to_utf8(std::wstring_view(drive, std::wcslen(drive)));
+                if(!name.empty())
+                    drive_names.push_back(name);
+            }
+
+            std::sort(drive_names.begin(), drive_names.end(), [](const std::string &a, const std::string &b) {
+                const int compare = winpath::compare_ignore_case(a, b);
+                return compare != 0 ? compare < 0 : a < b;
+            });
+
+            for(const std::string &name : drive_names)
+                new_folders.push_back({mgl::Text(name, get_theme().body_font_desc.c_str()), 0});
+        } else {
+            std::vector<winpath::DirectoryEntry> entries;
+            std::string enumeration_error;
+            const winpath::ListDirectoryResult result = winpath::list_subdirectories(normalized_directory, entries, enumeration_error);
+            if(result != winpath::ListDirectoryResult::Ok) {
+                error_message = "Cannot open this folder: ";
+                error_message += enumeration_error.empty() ? winpath::list_directory_result_string(result) : enumeration_error;
+                fprintf(stderr, "sgsr-ui error: failed to open directory: %s, %s\n", normalized_directory.c_str(), error_message.c_str());
+                return false;
+            }
+
+            for(const winpath::DirectoryEntry &entry : entries) {
+                new_folders.push_back({mgl::Text(entry.name, get_theme().body_font_desc.c_str()), entry.last_modified_seconds});
+            }
+
+            std::sort(new_folders.begin(), new_folders.end(), [](const Folder &folder_a, const Folder &folder_b) {
+                if(folder_a.last_modified_seconds != folder_b.last_modified_seconds)
+                    return folder_a.last_modified_seconds > folder_b.last_modified_seconds;
+                const std::string_view name_a(folder_a.text.get_string());
+                const std::string_view name_b(folder_b.text.get_string());
+                const int compare = winpath::compare_ignore_case(name_a, name_b);
+                return compare != 0 ? compare < 0 : name_a < name_b;
+            });
+        }
+#else
         char path[4096];
         snprintf(path, sizeof(path), "%.*s", (int)normalized_directory.size(), normalized_directory.data());
-
-#ifdef _WIN32
-        const int wide_length = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-        if(wide_length <= 0) {
-            fprintf(stderr, "sgsr-ui error: failed to open directory: %s\n", path);
-            return;
-        }
-        std::wstring wide_path((size_t)wide_length, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, path, -1, wide_path.data(), wide_length);
-        // wide_length includes the terminating NUL; drop it, otherwise the
-        // appended "\*" ends up after an embedded NUL and the wildcard is ignored.
-        wide_path.resize((size_t)wide_length - 1);
-
-        std::wstring pattern = wide_path;
-        if(!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/')
-            pattern += L'\\';
-        pattern += L'*';
-
-        WIN32_FIND_DATAW find_data{};
-        HANDLE find_handle = FindFirstFileW(pattern.c_str(), &find_data);
-        if(find_handle == INVALID_HANDLE_VALUE) {
-            fprintf(stderr, "sgsr-ui error: failed to open directory: %s, error: %lu\n", path, (unsigned long)GetLastError());
-            return;
-        }
-
-        do {
-            if(!(find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-                continue;
-            if((find_data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) || find_data.cFileName[0] == L'.')
-                continue;
-
-            const int utf8_length = WideCharToMultiByte(CP_UTF8, 0, find_data.cFileName, -1, nullptr, 0, nullptr, nullptr);
-            if(utf8_length <= 1)
-                continue;
-            std::string name((size_t)utf8_length - 1, '\0');
-            WideCharToMultiByte(CP_UTF8, 0, find_data.cFileName, -1, name.data(), utf8_length, nullptr, nullptr);
-
-            const ULARGE_INTEGER file_time{{find_data.ftLastWriteTime.dwLowDateTime, find_data.ftLastWriteTime.dwHighDateTime}};
-            const time_t last_modified = (time_t)((file_time.QuadPart - 116444736000000000ULL) / 10000000ULL);
-            folders.push_back({mgl::Text(name, get_theme().body_font_desc.c_str()), last_modified});
-        } while(FindNextFileW(find_handle, &find_data));
-        FindClose(find_handle);
-#else
         DIR *d = opendir(path);
         if(!d) {
+            error_message = std::string("Cannot open this folder: ") + strerror(errno);
             fprintf(stderr, "sgsr-ui error: failed to open directory: %s, error: %s\n", path, strerror(errno));
-            return;
+            return false;
         }
 
         struct dirent *dir = NULL;
@@ -290,15 +286,23 @@ namespace gsr {
             if(!S_ISDIR(st.st_mode))
                 continue;
 
-            folders.push_back({mgl::Text(dir->d_name, get_theme().body_font_desc.c_str()), st.st_mtim.tv_sec});
+            new_folders.push_back({mgl::Text(dir->d_name, get_theme().body_font_desc.c_str()), st.st_mtim.tv_sec});
         }
 
         closedir(d);
+
+        std::sort(new_folders.begin(), new_folders.end(), [](const Folder &folder_a, const Folder &folder_b) {
+            if(folder_a.last_modified_seconds != folder_b.last_modified_seconds)
+                return folder_a.last_modified_seconds > folder_b.last_modified_seconds;
+            return std::string_view(folder_a.text.get_string()) < std::string_view(folder_b.text.get_string());
+        });
 #endif
 
-        std::sort(folders.begin(), folders.end(), [](const Folder &folder_a, const Folder &folder_b) {
-            return folder_a.last_modified_seconds > folder_b.last_modified_seconds;
-        });
+        folders.swap(new_folders);
+        selected_item = -1;
+        mouse_over_item = -1;
+        error_message.clear();
+        return true;
     }
 
     mgl::vec2f FileChooserBody::get_size() {
@@ -386,38 +390,42 @@ namespace gsr {
     void FileChooser::set_current_directory(std::string_view directory) {
 #ifdef _WIN32
         const bool show_drives = is_windows_virtual_directory(directory);
-#else
-        const bool show_drives = false;
-#endif
+        const std::string normalized_directory = show_drives ? std::string() : winpath::normalize(directory);
+        const bool success = file_chooser_body_ptr->set_current_directory(show_drives ? std::string_view() : std::string_view(normalized_directory));
+        if(!success)
+            return;
 
         showing_drives = show_drives;
         if(show_drives) {
             navigation_bar.set_text(TR("This PC"));
-            file_chooser_body_ptr->set_current_directory("");
-#ifdef _WIN32
-            if(is_windows_virtual_directory(last_valid_directory))
-                last_valid_directory.clear();
-#endif
         } else {
-            navigation_bar.set_text(directory);
-            file_chooser_body_ptr->set_current_directory(directory);
-            if(directory.empty())
+            navigation_bar.set_text(normalized_directory);
+            if(normalized_directory.empty())
                 last_valid_directory.clear();
             else
-                last_valid_directory.assign(directory.data(), directory.size());
+                last_valid_directory = normalized_directory;
         }
+#else
+        const bool show_drives = false;
+        showing_drives = show_drives;
+        navigation_bar.set_text(directory);
+        file_chooser_body_ptr->set_current_directory(directory);
+        if(directory.empty())
+            last_valid_directory.clear();
+        else
+            last_valid_directory.assign(directory.data(), directory.size());
+#endif
         scrollable_page.reset_scroll();
     }
 
     void FileChooser::open_subdirectory(std::string_view name) {
 #ifdef _WIN32
         if(showing_drives) {
-            const std::string drive_directory(name);
-            set_current_directory(drive_directory);
+            set_current_directory(std::string(name));
             return;
         }
-#endif
-
+        set_current_directory(winpath::join(navigation_bar.get_text(), name));
+#else
         const std::string current_dir(navigation_bar.get_text());
         const std::string name_str(name);
         std::string filepath;
@@ -430,13 +438,8 @@ namespace gsr {
         } else {
             filepath = current_dir + "/" + name_str;
         }
-#ifdef _WIN32
-        for(char &c : filepath) {
-            if(c == '/')
-                c = '\\';
-        }
-#endif
         set_current_directory(filepath);
+#endif
     }
 
     void FileChooser::open_parent_directory() {
@@ -444,18 +447,20 @@ namespace gsr {
         if(showing_drives)
             return;
 
-        if(is_windows_drive_root(navigation_bar.get_text())) {
+        const std::string parent_directory = winpath::parent(navigation_bar.get_text());
+        if(parent_directory.empty()) {
             set_current_directory("");
             return;
         }
-#endif
-
+        set_current_directory(parent_directory);
+#else
         set_current_directory(get_parent_directory(navigation_bar.get_text()));
+#endif
     }
 
     std::string_view FileChooser::get_current_directory() const {
         if(showing_drives)
-            return std::string_view(last_valid_directory);
+            return std::string_view();
         return navigation_bar.get_text();
     }
 }

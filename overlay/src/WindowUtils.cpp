@@ -2,6 +2,7 @@
 
 #include "../include/WindowUtils.hpp"
 #include "../include/Win32Compat.hpp"
+#include "../include/WinPath.hpp"
 #include <mglpp/system/Utf8.hpp>
 
 #include <stdint.h>
@@ -18,12 +19,7 @@ namespace gsr {
         if(!GetMonitorInfoW(monitor, &info))
             return TRUE;
 
-        const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, info.szDevice, -1, nullptr, 0, nullptr, nullptr);
-        std::string name;
-        if(utf8_size > 1) {
-            name.resize((size_t)utf8_size - 1);
-            WideCharToMultiByte(CP_UTF8, 0, info.szDevice, -1, name.data(), utf8_size, nullptr, nullptr);
-        }
+        const std::string name = winpath::wide_to_utf8(std::wstring_view(info.szDevice));
 
         monitors->push_back(Monitor{
             mgl::vec2i{info.rcMonitor.left, info.rcMonitor.top},

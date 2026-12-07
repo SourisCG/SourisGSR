@@ -160,6 +160,16 @@ if is_windows
     )
     test('windows shadowplay overlay tests', test_overlay_win)
 
+    test_win_paths = executable(
+        'test-win-paths',
+        ['tests/test_win_paths.cpp'],
+        include_directories : win_inc,
+        dependencies : win_deps,
+        cpp_args : win_cpp_args,
+        install : false,
+    )
+    test('windows folder path handling', test_win_paths)
+
     subdir('tools/common')
     subdir('tools/gsr-video-player')
     subdir('tools/gsr-video-thumbnailer')

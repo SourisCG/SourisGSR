@@ -128,3 +128,22 @@ cargo test --manifest-path sdk/rust/souris-gsr-sdk/Cargo.toml
 # Run C ABI v3 verification test
 .\test_c_abi_v3.exe
 ```
+
+### Folder Navigation Troubleshooting
+
+- **Hidden/system folders** (`AppData`, `ProgramData`, `$Recycle.Bin`) are
+  intentionally listed by the folder chooser. They are valid destinations;
+  hidden attributes are no longer used to filter directories.
+- **Permission denied** folders show an inline error and keep the previously
+  opened directory instead of leaving the pane blank. Point the chooser at a
+  folder the user can read, or grant access through Explorer's security tab.
+- **UNC paths** (`\\server\share`) are supported. The chooser stops at the
+  share root and then offers *This PC* (the drive list) when navigating up.
+- **Unicode and spaces** in folder names are preserved end-to-end; paths are
+  converted to UTF-16 only at the Win32 call boundary.
+- **Long paths** (>= `MAX_PATH`) are accepted by the path helpers. The core
+  platform layer uses the `\\?\` prefix when creating directories so recorder
+  output directories can exceed 260 characters where the OS allows it.
+- **"This PC" is not a filesystem path**: pressing *Save* while the drive list
+  is visible keeps the previously selected directory rather than writing a
+  stale path into the settings field.

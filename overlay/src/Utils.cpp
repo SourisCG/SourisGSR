@@ -3,6 +3,7 @@
 #include "../include/Translation.hpp"
 #ifdef _WIN32
 #include "../include/Win32Compat.hpp"
+#include "../include/WinPath.hpp"
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shellapi.h>
@@ -47,12 +48,7 @@ namespace gsr {
         if(FAILED(SHGetKnownFolderPath(folder_id, KF_FLAG_CREATE, nullptr, &wide_path)) || !wide_path)
             return std::string();
 
-        const int size = WideCharToMultiByte(CP_UTF8, 0, wide_path, -1, nullptr, 0, nullptr, nullptr);
-        std::string result;
-        if(size > 0) {
-            result.resize((size_t)size - 1);
-            WideCharToMultiByte(CP_UTF8, 0, wide_path, -1, result.data(), size, nullptr, nullptr);
-        }
+        std::string result = winpath::wide_to_utf8(std::wstring_view(wide_path));
         CoTaskMemFree(wide_path);
         return result;
     }
@@ -392,9 +388,12 @@ namespace gsr {
 
     std::string get_videos_dir() {
 #ifdef _WIN32
-        const std::string videos_dir = get_home_dir() + "\\SourisGSR\\Videos";
+        std::string base_dir = known_folder_path(FOLDERID_Videos);
+        if(base_dir.empty())
+            base_dir = get_home_dir() + "\\Videos";
+        const std::string videos_dir = winpath::join(base_dir, "SourisGSR");
         std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(utf8_to_wide(videos_dir)), ec);
+        std::filesystem::create_directories(std::filesystem::path(winpath::utf8_to_wide(videos_dir)), ec);
         return videos_dir;
 #else
         auto xdg_vars = get_xdg_variables();
@@ -407,9 +406,12 @@ namespace gsr {
 
     std::string get_pictures_dir() {
 #ifdef _WIN32
-        const std::string pictures_dir = get_home_dir() + "\\SourisGSR\\Screenshots";
+        std::string base_dir = known_folder_path(FOLDERID_Pictures);
+        if(base_dir.empty())
+            base_dir = get_home_dir() + "\\Pictures";
+        const std::string pictures_dir = winpath::join(base_dir, "SourisGSR");
         std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(utf8_to_wide(pictures_dir)), ec);
+        std::filesystem::create_directories(std::filesystem::path(winpath::utf8_to_wide(pictures_dir)), ec);
         return pictures_dir;
 #else
         auto xdg_vars = get_xdg_variables();
@@ -567,11 +569,9 @@ namespace gsr {
 
     bool open_directory_in_file_manager(const std::string &directory) {
 #ifdef _WIN32
-        const int size = MultiByteToWideChar(CP_UTF8, 0, directory.c_str(), -1, nullptr, 0);
-        if(size <= 0)
+        const std::wstring wide_directory = winpath::utf8_to_wide(directory);
+        if(wide_directory.empty())
             return false;
-        std::wstring wide_directory((size_t)size, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, directory.c_str(), -1, wide_directory.data(), size);
         const HINSTANCE result = ShellExecuteW(NULL, L"open", wide_directory.c_str(), NULL, NULL, SW_SHOWNORMAL);
         return (INT_PTR)result > 32;
 #else
@@ -599,6 +599,9 @@ namespace gsr {
     }
 
     std::string get_parent_directory(std::string_view directory) {
+#ifdef _WIN32
+        return winpath::parent(directory);
+#else
         std::string result;
 
         while(directory.size() > 1 && is_path_separator(directory.back())) {
@@ -619,9 +622,13 @@ namespace gsr {
             result = directory.substr(0, prev_slash_index);
         }
         return result;
+#endif
     }
 
     std::string filepath_get_directory(const char *filepath) {
+#ifdef _WIN32
+        return winpath::parent(filepath);
+#else
         std::string result = filepath;
         const size_t last_slash_index = result.find_last_of("/\\");
         if(last_slash_index == std::string::npos)
@@ -631,6 +638,7 @@ namespace gsr {
         else
             result.erase(last_slash_index);
         return result;
+#endif
     }
 
     std::string filepath_get_file_extension(const std::string_view filepath) {

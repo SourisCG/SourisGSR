@@ -62,7 +62,21 @@ static void test_dirname_and_mkdir(void) {
 #endif
 
     assert(platform_mkdir_recursive(test_path) == 0);
+
+#if defined(SOURIS_OS_WINDOWS)
+    /* Verify the \\?\ extended-path handling for paths >= MAX_PATH. */
+    char long_path[1024];
+    snprintf(long_path, sizeof(long_path), "%s\\souris_test_long", tmp_env);
+    for (int i = 0; i < 12 && strlen(long_path) + 33 < sizeof(long_path); ++i) {
+        strcat(long_path, "\\abcdefghijklmnopqrstuvwxyz012345");
+    }
+    assert(strlen(long_path) >= 300);
+    assert(platform_mkdir_recursive(long_path) == 0);
+    assert(platform_mkdir_recursive(long_path) == 0); /* idempotent */
+    printf("OK (long path: %zu chars)\n", strlen(long_path));
+#else
     printf("OK\n");
+#endif
 }
 
 #define NUM_WORKERS 4

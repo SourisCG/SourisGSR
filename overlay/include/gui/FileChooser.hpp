@@ -39,7 +39,7 @@ namespace gsr {
             mgl::vec2f sprite_size;
         };
 
-        void set_current_directory(std::string_view directory);
+        bool set_current_directory(std::string_view directory);
         mgl::vec2f compute_folder_layout(mgl::vec2f draw_pos, std::vector<FolderLayout> &layouts) const;
     private:
         struct Folder {
@@ -55,6 +55,7 @@ namespace gsr {
         int selected_item = -1;
         mgl::Clock double_click_timer;
         int times_clicked_within_timer = 0;
+        std::string error_message;
     };
 
     class FileChooser : public Widget {
@@ -72,6 +73,7 @@ namespace gsr {
         void open_subdirectory(std::string_view name);
         void open_parent_directory();
         std::string_view get_current_directory() const;
+        bool is_showing_drives() const { return showing_drives; }
     private:
         struct Folder {
             mgl::Text text;

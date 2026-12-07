@@ -5,13 +5,14 @@
 #include "../../include/Theme.hpp"
 #include "../../include/Translation.hpp"
 #include "../../include/Utils.hpp"
+#include "../../include/WinPath.hpp"
 
 #include <filesystem>
 #include <string>
 
 namespace gsr {
     static bool is_virtual_directory(const std::string &directory) {
-        return directory == "Drives" || directory == "This PC" || directory == "PC";
+        return winpath::is_virtual_directory(directory);
     }
 
     static bool directory_exists(const std::string &directory) {
@@ -19,7 +20,11 @@ namespace gsr {
             return false;
 
         std::error_code ec;
+#ifdef _WIN32
+        return std::filesystem::is_directory(std::filesystem::path(winpath::utf8_to_wide(directory)), ec);
+#else
         return std::filesystem::is_directory(std::filesystem::u8path(directory), ec);
+#endif
     }
 
     static std::string get_existing_fallback_directory() {
@@ -40,8 +45,14 @@ namespace gsr {
         select_directory_page->add_button(TR("Cancel"), "cancel", get_color_theme().page_bg_color);
 
         std::string start_directory(directory_button->get_text());
-        if(!directory_exists(start_directory))
+        if(!directory_exists(start_directory)) {
+#ifdef _WIN32
+            // Start at "This PC" instead of silently jumping to a different path.
+            start_directory.clear();
+#else
             start_directory = get_existing_fallback_directory();
+#endif
+        }
 
         auto file_chooser = std::make_unique<FileChooser>(start_directory, select_directory_page->get_inner_size());
         FileChooser *file_chooser_ptr = file_chooser.get();
@@ -49,10 +60,10 @@ namespace gsr {
 
         select_directory_page->on_click = [page_stack, directory_button, file_chooser_ptr](const std::string &id) {
             if(id == "save") {
-                std::string selected_directory(file_chooser_ptr->get_current_directory());
-                if(!directory_exists(selected_directory))
-                    selected_directory = get_existing_fallback_directory();
-                if(!selected_directory.empty())
+                // "This PC" (or an unreadable folder) has no concrete path;
+                // keep the previously chosen directory instead of a stale one.
+                const std::string selected_directory(file_chooser_ptr->get_current_directory());
+                if(directory_exists(selected_directory))
                     directory_button->set_text(selected_directory);
                 page_stack->pop();
             } else if(id == "cancel") {

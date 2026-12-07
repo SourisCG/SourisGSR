@@ -19,6 +19,7 @@
 #include <unordered_set>
 #ifdef _WIN32
 #include "../include/Win32Compat.hpp"
+#include "../include/WinPath.hpp"
 #else
 #include <unistd.h>
 #endif
@@ -26,6 +27,25 @@
 namespace gsr {
     static std::atomic<uint64_t> recorded_videos_change_counter = 0;
     static std::mutex recorded_videos_file_mutex;
+
+    // Cache keys and duplicate detection use the full path, not just the
+    // filename. On Windows paths are normalised (separators/dots) and case
+    // folded because the filesystem is case insensitive.
+    static std::string recorded_video_path_key(const std::string &filepath) {
+#ifdef _WIN32
+        return winpath::casefold(winpath::normalize(filepath));
+#else
+        return filepath;
+#endif
+    }
+
+    static bool recorded_video_paths_equal(const std::string &a, const std::string &b) {
+#ifdef _WIN32
+        return winpath::equals_ignore_case(winpath::normalize(a), winpath::normalize(b));
+#else
+        return a == b;
+#endif
+    }
 
     static std::string get_recorded_videos_filepath() {
         return get_state_dir() + "/recorded_videos.json";
@@ -46,7 +66,7 @@ namespace gsr {
     }
 
     std::string get_recorded_video_cache_name(const std::string &filepath) {
-        return sha256_hex(filepath_get_filename(filepath.c_str()));
+        return sha256_hex(recorded_video_path_key(filepath));
     }
 
     const char* recorded_video_type_to_string(RecordedVideoType type) {
@@ -182,7 +202,7 @@ namespace gsr {
 
         std::unordered_set<std::string> seen_filepaths;
         videos.erase(std::remove_if(videos.begin(), videos.end(), [&seen_filepaths](const RecordedVideo &video) {
-            return !seen_filepaths.insert(video.filepath).second;
+            return !seen_filepaths.insert(recorded_video_path_key(video.filepath)).second;
         }), videos.end());
         return videos;
     }
@@ -212,7 +232,7 @@ namespace gsr {
         std::string new_content;
         string_split_char(content, '\n', [&filepath, &new_content](std::string_view line) {
             RecordedVideo video;
-            const bool is_deleted_video = parse_recorded_video_line(line, video) && video.filepath == filepath;
+            const bool is_deleted_video = parse_recorded_video_line(line, video) && recorded_video_paths_equal(video.filepath, filepath);
             if(!line.empty() && !is_deleted_video) {
                 new_content += line;
                 new_content += '\n';
@@ -225,10 +245,10 @@ namespace gsr {
             fprintf(stderr, "gsr-ui error: failed to write %s\n", recorded_videos_filepath.c_str());
     }
 
-    static bool has_recorded_video_with_filename(const std::string &filename) {
+    static bool has_recorded_video_with_path(const std::string &filepath) {
         const std::vector<RecordedVideo> videos = get_existing_recorded_videos_newest_first();
-        return std::any_of(videos.begin(), videos.end(), [&filename](const RecordedVideo &video) {
-            return filepath_get_filename(video.filepath.c_str()) == filename;
+        return std::any_of(videos.begin(), videos.end(), [&filepath](const RecordedVideo &video) {
+            return recorded_video_paths_equal(video.filepath, filepath);
         });
     }
 
@@ -241,7 +261,9 @@ namespace gsr {
         remove_recorded_video_entries(filepath);
         ++recorded_videos_change_counter;
 
-        if(!has_recorded_video_with_filename(filepath_get_filename(filepath.c_str()))) {
+        // The cache key is derived from the full path, so only clear this
+        // video's cache if no entry still references the same path.
+        if(!has_recorded_video_with_path(filepath)) {
             remove_video_thumbnail(filepath);
             remove_video_edit_state(filepath);
         }

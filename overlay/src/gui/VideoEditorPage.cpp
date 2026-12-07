@@ -17,6 +17,7 @@
 #include "../../include/VideoEditorJobs.hpp"
 #include "../../include/VideoEditState.hpp"
 #include "../../include/Utils.hpp"
+#include "../../include/WinPath.hpp"
 #include "../../include/Theme.hpp"
 #include "../../include/Translation.hpp"
 
@@ -610,7 +611,12 @@ namespace gsr {
         const std::vector<VideoSection> &sections = timeline_ptr->get_sections();
         const VideoEditorOptions options = get_editor_options();
         std::string output_directory = get_output_directory();
-        const std::string output_filepath = output_directory + "/" + get_edited_video_filename(video.filepath, encoding_options_ptr->get_applied_settings());
+        const std::string output_filename = get_edited_video_filename(video.filepath, encoding_options_ptr->get_applied_settings());
+#ifdef _WIN32
+        const std::string output_filepath = winpath::join(output_directory, output_filename);
+#else
+        const std::string output_filepath = output_directory + "/" + output_filename;
+#endif
         if(context.editor_jobs->is_rendering_to(output_filepath))
             return;
 

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
+#include <wchar.h>
 #include <bcrypt.h>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -98,40 +99,114 @@ bool platform_get_random_characters_standard(char *buffer, int buffer_size) {
 /* -------------------------------------------------------------------------- */
 /* File System & Paths                                                        */
 /* -------------------------------------------------------------------------- */
-int platform_mkdir_recursive(const char *path) {
-    if (!path || !path[0]) return -1;
-    char temp[MAX_PATH];
-    strncpy(temp, path, sizeof(temp) - 1);
-    temp[sizeof(temp) - 1] = '\0';
+static wchar_t *win32_utf8_to_wide(const char *str) {
+    if (!str) return NULL;
+    int length = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
+    if (length <= 0) return NULL;
+    wchar_t *result = (wchar_t*)malloc((size_t)length * sizeof(wchar_t));
+    if (!result) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, str, -1, result, length) <= 0) {
+        free(result);
+        return NULL;
+    }
+    return result;
+}
 
-    for (char *p = temp; *p; p++) {
-        if (*p == '/') *p = '\\';
+/* Returns a newly allocated \\?\ path when the input is an absolute path that
+   is long enough to bypass MAX_PATH. Directory creation on Windows starts
+   failing around MAX_PATH - 12 (space reserved for 8.3 names), so switch to
+   the extended form before that point. Returns NULL when no prefix is needed. */
+static wchar_t *win32_make_extended_path(const wchar_t *path) {
+    size_t length = wcslen(path);
+    if (length < MAX_PATH - 12 || wcsncmp(path, L"\\\\?\\", 4) == 0)
+        return NULL;
+
+    wchar_t *result = NULL;
+    if (path[0] == L'\\' && path[1] == L'\\') {
+        const wchar_t *rest = path + 2;
+        size_t result_length = 8 + wcslen(rest);
+        result = (wchar_t*)malloc((result_length + 1) * sizeof(wchar_t));
+        if (!result) return NULL;
+        wcscpy(result, L"\\\\?\\UNC\\");
+        wcscat(result, rest);
+    } else if ((path[0] && path[1] == L':') || path[0] == L'\\') {
+        size_t result_length = 4 + length;
+        result = (wchar_t*)malloc((result_length + 1) * sizeof(wchar_t));
+        if (!result) return NULL;
+        wcscpy(result, L"\\\\?\\");
+        wcscat(result, path);
+    }
+    return result;
+}
+
+static int platform_mkdir_recursive_wide(const wchar_t *path) {
+    if (!path || !path[0]) return -1;
+
+    const size_t length = wcslen(path);
+    wchar_t *temp = (wchar_t*)malloc((length + 1) * sizeof(wchar_t));
+    if (!temp) return -1;
+    wcscpy(temp, path);
+
+    for (wchar_t *p = temp; *p; p++) {
+        if (*p == L'/') *p = L'\\';
     }
 
-    /* Skip drive letter or leading root prefix e.g. "C:\" */
-    char *p = temp;
-    if (temp[1] == ':' && temp[2] == '\\') {
+    /* Drop trailing separators, but keep drive roots like "C:\" intact. */
+    size_t temp_length = wcslen(temp);
+    while (temp_length > 1 && temp[temp_length - 1] == L'\\') {
+        if (temp_length == 3 && temp[1] == L':') break;
+        temp[--temp_length] = L'\0';
+    }
+
+    /* Skip the drive root or the \\server\share prefix. */
+    wchar_t *p = temp;
+    if (temp_length >= 3 && temp[0] && temp[1] == L':' && temp[2] == L'\\') {
         p = temp + 3;
-    } else if (temp[0] == '\\' && temp[1] == '\\') {
+    } else if (temp_length >= 2 && temp[0] == L'\\' && temp[1] == L'\\') {
         p = temp + 2;
+        wchar_t *server_end = wcschr(p, L'\\');
+        if (server_end) {
+            p = server_end + 1;
+            wchar_t *share_end = wcschr(p, L'\\');
+            p = share_end ? share_end + 1 : p + wcslen(p);
+        } else {
+            p += wcslen(p);
+        }
     }
 
     while (*p) {
-        if (*p == '\\') {
-            *p = '\0';
-            if (temp[0] && !(temp[1] == ':' && temp[2] == '\0')) {
-                CreateDirectoryA(temp, NULL);
+        if (*p == L'\\') {
+            *p = L'\0';
+            if (temp[0] && !(wcslen(temp) == 2 && temp[1] == L':')) {
+                wchar_t *extended = win32_make_extended_path(temp);
+                CreateDirectoryW(extended ? extended : temp, NULL);
+                free(extended);
             }
-            *p = '\\';
+            *p = L'\\';
         }
         p++;
     }
-    CreateDirectoryA(temp, NULL);
 
-    DWORD attrs = GetFileAttributesA(temp);
+    wchar_t *extended = win32_make_extended_path(temp);
+    CreateDirectoryW(extended ? extended : temp, NULL);
+    free(extended);
+
+    extended = win32_make_extended_path(temp);
+    DWORD attrs = GetFileAttributesW(extended ? extended : temp);
+    free(extended);
+    free(temp);
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
         return 0;
     return -1;
+}
+
+int platform_mkdir_recursive(const char *path) {
+    if (!path || !path[0]) return -1;
+    wchar_t *wide_path = win32_utf8_to_wide(path);
+    if (!wide_path) return -1;
+    const int result = platform_mkdir_recursive_wide(wide_path);
+    free(wide_path);
+    return result;
 }
 
 bool platform_dirname(const char *path, char *out_dir, size_t max_len) {
@@ -151,23 +226,53 @@ bool platform_dirname(const char *path, char *out_dir, size_t max_len) {
         out_dir[1] = '\0';
         return true;
     }
+    /* Keep a drive root like "C:\" instead of turning it into "C:". */
+    if (out_dir[1] == ':' && sep == out_dir + 2) {
+        out_dir[3] = '\0';
+        return true;
+    }
+    /* "\\server\share" is the root of a UNC share; it has no usable parent. */
+    if (strlen(out_dir) > 2 && out_dir[0] == '\\' && out_dir[1] == '\\') {
+        const char *first_sep = strchr(out_dir + 2, '\\');
+        if (first_sep == sep && !strchr(sep + 1, '\\'))
+            return true;
+    }
     *sep = '\0';
     return true;
 }
 
+static bool platform_known_folder_child(REFKNOWNFOLDERID folder_id, const wchar_t *child, char *out_path, size_t max_len) {
+    PWSTR wide_path = NULL;
+    HRESULT hr = SHGetKnownFolderPath(folder_id, 0, NULL, &wide_path);
+    bool result = false;
+    if (SUCCEEDED(hr) && wide_path) {
+        const size_t full_length = wcslen(wide_path) + 1 + wcslen(child);
+        wchar_t *full_path = (wchar_t*)malloc((full_length + 1) * sizeof(wchar_t));
+        if (full_path) {
+            wcscpy(full_path, wide_path);
+            wcscat(full_path, L"\\");
+            wcscat(full_path, child);
+            platform_mkdir_recursive_wide(full_path);
+
+            const int utf8_length = WideCharToMultiByte(CP_UTF8, 0, full_path, -1, NULL, 0, NULL, NULL);
+            /* utf8_length includes the terminating NUL; make sure the whole
+               string (including NUL) fits in the caller's buffer. */
+            if (utf8_length > 0 && (size_t)utf8_length <= max_len) {
+                const int written = WideCharToMultiByte(CP_UTF8, 0, full_path, -1, out_path, (int)max_len, NULL, NULL);
+                result = written > 0;
+            }
+            free(full_path);
+        }
+        CoTaskMemFree(wide_path);
+    }
+    return result;
+}
+
 bool platform_get_user_videos_dir(char *out_path, size_t max_len) {
     if (!out_path || max_len == 0) return false;
-    PWSTR wpath = NULL;
-    HRESULT hr = SHGetKnownFolderPath(&FOLDERID_Videos, 0, NULL, &wpath);
-    if (SUCCEEDED(hr) && wpath) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out_path, (int)max_len, NULL, NULL);
-        CoTaskMemFree(wpath);
-        if (n > 0) {
-            strncat(out_path, "\\SourisGSR", max_len - strlen(out_path) - 1);
-            platform_mkdir_recursive(out_path);
-            return true;
-        }
-    }
+    if (platform_known_folder_child(&FOLDERID_Videos, L"SourisGSR", out_path, max_len))
+        return true;
+
     const char *userprofile = getenv("USERPROFILE");
     if (userprofile) {
         snprintf(out_path, max_len, "%s\\Videos\\SourisGSR", userprofile);
@@ -179,17 +284,9 @@ bool platform_get_user_videos_dir(char *out_path, size_t max_len) {
 
 bool platform_get_user_config_dir(char *out_path, size_t max_len) {
     if (!out_path || max_len == 0) return false;
-    PWSTR wpath = NULL;
-    HRESULT hr = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &wpath);
-    if (SUCCEEDED(hr) && wpath) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out_path, (int)max_len, NULL, NULL);
-        CoTaskMemFree(wpath);
-        if (n > 0) {
-            strncat(out_path, "\\sourisgsr", max_len - strlen(out_path) - 1);
-            platform_mkdir_recursive(out_path);
-            return true;
-        }
-    }
+    if (platform_known_folder_child(&FOLDERID_RoamingAppData, L"sourisgsr", out_path, max_len))
+        return true;
+
     const char *appdata = getenv("APPDATA");
     if (appdata) {
         snprintf(out_path, max_len, "%s\\sourisgsr", appdata);
