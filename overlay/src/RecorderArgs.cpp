@@ -115,4 +115,14 @@ namespace gsr {
             return checkbox_checked;
         return selected_preset != "native";
     }
+
+    std::string normalize_framerate_mode(const std::string &mode) {
+        if(mode != "auto")
+            return mode;
+#ifdef _WIN32
+        return "cfr";
+#else
+        return "vfr";
+#endif
+    }
 }

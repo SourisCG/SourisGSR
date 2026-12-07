@@ -551,6 +551,7 @@ static gsr_capture* create_capture_impl(const gsr_recorder_settings *settings, g
     win_params.output_resolution = settings->output_resolution;
     win_params.full_range = settings->color_range == GSR_COLOR_RANGE_FULL;
     win_params.ten_bit = video_codec_to_bit_depth(settings->video_codec) == GSR_COLOR_DEPTH_10_BITS;
+    win_params.content_mode = settings->framerate_mode == GSR_FRAMERATE_MODE_CONTENT;
 
     if(capture_source->type == GSR_CAPTURE_SOURCE_TYPE_PORTAL) {
         /* Windows 11: show the native GraphicsCapturePicker dialog and capture

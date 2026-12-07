@@ -73,4 +73,9 @@ namespace gsr {
     // Pure helper for SettingsPage: the checkbox is authoritative, but when
     // it is absent (older UI code/tests) fall back to the selected preset.
     bool resolve_change_video_resolution(bool checkbox_checked, bool checkbox_available, const std::string &selected_preset);
+
+    // "auto" means CFR on Windows (MP4 players/VLC handle constant timestamps
+    // best) and VFR on Linux (keeps the desktop-portal/content pipeline as
+    // before). Explicit "cfr"/"vfr"/"content" are returned unchanged.
+    std::string normalize_framerate_mode(const std::string &mode);
 }

@@ -56,6 +56,18 @@ static CommonRecorderArgsInput make_common() {
 int main() {
     std::printf("=== RECORDER ARGS TESTS ===\n");
 
+    // Auto must be CFR on Windows for player compatibility and VFR on Linux.
+#ifdef _WIN32
+    const char *expected_auto_mode = "cfr";
+#else
+    const char *expected_auto_mode = "vfr";
+#endif
+    CHECK(normalize_framerate_mode("auto") == expected_auto_mode);
+    CHECK(normalize_framerate_mode("cfr") == "cfr");
+    CHECK(normalize_framerate_mode("vfr") == "vfr");
+    CHECK(normalize_framerate_mode("content") == "content");
+    CHECK(normalize_framerate_mode("") == "");
+
     // Checkbox is authoritative; preset only used as fallback.
     CHECK(resolve_change_video_resolution(true, true, "native") == true);
     CHECK(resolve_change_video_resolution(false, true, "1920x1080") == false);

@@ -65,6 +65,7 @@ typedef struct {
     uint64_t frames_captured;
     uint64_t frames_damaged;
     uint64_t scaler_time_ns;
+    uint64_t fingerprint_readbacks;
     int output_width;
     int output_height;
     platform_mmcss_token mmcss;
@@ -336,6 +337,7 @@ static bool gsr_capture_win_hash_damage(gsr_capture_win_priv *priv, ID3D11Textur
     uint64_t hash = 0;
     if (!souris_d3d11_scaler_hash_texture(priv->scaler, tex, &hash))
         return true; /* cannot fingerprint: assume damaged */
+    ++priv->fingerprint_readbacks;
     const bool damaged = !priv->has_last_hash || hash != priv->last_hash;
     priv->last_hash = hash;
     priv->has_last_hash = true;
@@ -352,6 +354,14 @@ static bool gsr_capture_win_is_damaged(gsr_capture *cap) {
         if (frame_id == priv->last_wgc_frame_id)
             return false;
         priv->last_wgc_frame_id = frame_id;
+
+        /* Normal CFR/VFR recording re-encodes every frame, so a new WGC frame
+           is damage by definition. The 64x40 fingerprint is only needed for
+           -fm content, where it avoids encoding a static desktop. */
+        if (!priv->params.content_mode) {
+            priv->pending_damage = true;
+            return true;
+        }
 
         ID3D11Texture2D *tex = (ID3D11Texture2D*)souris_wgc_session_acquire(priv->wgc);
         if (!tex)
@@ -387,6 +397,7 @@ bool souris_win_capture_get_stats(gsr_capture *cap, souris_win_capture_stats *ou
     out_stats->frames_captured = priv->frames_captured;
     out_stats->frames_damaged = priv->frames_damaged;
     out_stats->scaler_time_ns = priv->scaler_time_ns;
+    out_stats->fingerprint_readbacks = priv->fingerprint_readbacks;
     out_stats->output_width = priv->output_width;
     out_stats->output_height = priv->output_height;
     out_stats->using_wgc = priv->using_wgc;

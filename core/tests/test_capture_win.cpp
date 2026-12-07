@@ -337,6 +337,17 @@ int main(void) {
                 printf("STARTED (dimensions: %dx%d)\n", meta.video_size.x, meta.video_size.y);
                 int cap_res = gsr_capture_capture(cap_wgc, &meta, NULL);
                 printf("WGC Capture frame tick result: %d (0=frame ready, 1=no change/wait, OK)\n", cap_res);
+                if (cap_res == 0) {
+                    cap_wgc->clear_damage(cap_wgc);
+                    const bool damaged = cap_wgc->is_damaged != NULL && cap_wgc->is_damaged(cap_wgc);
+                    assert(damaged);
+                    souris_win_capture_stats stats;
+                    memset(&stats, 0, sizeof(stats));
+                    const bool got_stats = souris_win_capture_get_stats(cap_wgc, &stats);
+                    assert(got_stats);
+                    assert(stats.fingerprint_readbacks == 0);
+                    printf("WGC normal mode damage without fingerprint readback: OK\n");
+                }
             } else {
                 printf("WGC capture start returned: %d\n", start_res);
             }
@@ -346,6 +357,22 @@ int main(void) {
 
             gsr_capture_destroy(cap_wgc);
             printf("WGC capture destroyed cleanly: OK\n");
+
+            /* Content mode must still start; it is the only mode that pays
+               for the fingerprint readback. */
+            memset(&params, 0, sizeof(params));
+            params.backend = SOURIS_WIN_CAPTURE_WGC;
+            params.monitor_index = 0;
+            params.fps = 60;
+            params.content_mode = true;
+            gsr_capture *cap_wgc_content = gsr_capture_win_create(&params);
+            assert(cap_wgc_content != NULL);
+            memset(&meta, 0, sizeof(meta));
+            start_res = gsr_capture_start(cap_wgc_content, &meta);
+            assert(start_res == 0);
+            assert(meta.video_size.x > 0 && meta.video_size.y > 0);
+            gsr_capture_destroy(cap_wgc_content);
+            printf("WGC content mode start: OK\n");
         } else {
             printf("Skipping WGC capture test because WGC is not supported in current environment\n");
         }

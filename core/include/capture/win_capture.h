@@ -36,6 +36,7 @@ typedef struct {
     vec2i output_resolution;
     bool full_range;      /* color_range=full */
     bool ten_bit;         /* P010 output for 10-bit encoders */
+    bool content_mode;    /* -fm content: keep WGC fingerprint damage */
 } souris_win_capture_params;
 
 /* Result of the native Windows screen/window picker, so callers can tell a
@@ -56,6 +57,7 @@ typedef struct {
     uint64_t frames_captured;
     uint64_t frames_damaged;
     uint64_t scaler_time_ns;
+    uint64_t fingerprint_readbacks;
     int output_width;
     int output_height;
     bool using_wgc;

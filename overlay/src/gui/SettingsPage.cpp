@@ -1344,7 +1344,11 @@ namespace gsr {
 
     std::unique_ptr<ComboBox> SettingsPage::create_framerate_mode_box() {
         auto framerate_mode_box = std::make_unique<ComboBox>(get_theme().body_font_desc.c_str());
+#ifdef _WIN32
+        framerate_mode_box->add_item(TR("Auto (Constant on Windows)"), "auto");
+#else
         framerate_mode_box->add_item(TR("Auto (Recommended)"), "auto");
+#endif
         framerate_mode_box->add_item(TR("Constant"), "cfr");
         framerate_mode_box->add_item(TR("Variable"), "vfr");
         framerate_mode_box->add_item(TR("Sync to content (Desktop portal capture)"), "content");
