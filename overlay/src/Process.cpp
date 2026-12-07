@@ -286,6 +286,12 @@ namespace gsr {
             if(daemonized)
                 creation_flags |= DETACHED_PROCESS;
 
+            // The child (sgsr.exe with -w portal / the native picker) may need
+            // to bring its own dialog to the foreground. Grant it now; the
+            // call is best-effort and harmless when the parent already owns
+            // the foreground window.
+            AllowSetForegroundWindow(ASFW_ANY);
+
             const BOOL created = CreateProcessW(
                 NULL,
                 mutable_command_line.data(),

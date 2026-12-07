@@ -140,6 +140,7 @@ namespace gsr {
         std::unique_ptr<RadioButton> create_start_replay_automatically();
         std::unique_ptr<Widget> create_start_replay_automatically_section();
         std::unique_ptr<CheckBox> create_restart_replay_on_save();
+        std::unique_ptr<CheckBox> create_ask_capture_source_on_start();
         std::unique_ptr<Label> create_estimated_replay_file_size();
         void update_estimated_replay_file_size(std::string_view replay_storage_type);
         void update_replay_time_text();
@@ -228,6 +229,7 @@ namespace gsr {
         List *kick_stream_list_ptr = nullptr;
         List *whip_stream_list_ptr = nullptr;
         CheckBox *restart_replay_on_save = nullptr;
+        CheckBox *ask_capture_source_on_start_ptr = nullptr;
         Label *estimated_file_size_ptr = nullptr;
         RadioButton *organize_folders_radio_button_ptr = nullptr;
         RadioButton *organize_filename_radio_button_ptr = nullptr;

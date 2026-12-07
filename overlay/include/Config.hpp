@@ -195,6 +195,14 @@ namespace gsr {
         std::string custom_script;
 
         bool restart_replay_on_save = false;
+        // Windows: ask which monitor/window to capture every time Instant
+        // Replay is explicitly activated. Linux keeps its existing
+        // portal/region flow and defaults this to false.
+#ifdef _WIN32
+        bool ask_capture_source_on_start = true;
+#else
+        bool ask_capture_source_on_start = false;
+#endif
         bool only_start_replay_if_power_supply_connected = false;
         std::string save_directory;
         std::string container = "mp4";
@@ -272,4 +280,13 @@ namespace gsr {
 
     std::optional<Config> read_config(const SupportedCaptureOptions &capture_options);
     void save_config(Config &config);
+
+    // Testable serialization helpers. They use the same JSON schema as the
+    // real config file. |write_config_file_atomically| writes a sibling
+    // temporary file and renames it over the destination so a crash can never
+    // leave a truncated config behind.
+    std::string config_to_json(Config &config);
+    bool config_from_json(const std::string &json, Config &config);
+    bool write_config_file_atomically(const std::string &filepath, const std::string &content);
+    std::optional<Config> read_config_from_file(const std::string &filepath, const SupportedCaptureOptions &capture_options);
 }

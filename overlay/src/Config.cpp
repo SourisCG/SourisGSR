@@ -13,6 +13,9 @@
 #include <string.h>
 #include <assert.h>
 #include <mglpp/window/Keyboard.hpp>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #define FORMAT_I32 "%" PRIi32
 #define FORMAT_I64 "%" PRIi64
@@ -379,6 +382,7 @@ namespace gsr {
             {"replay.name_after_captured_application", &config.replay_config.name_after_captured_application},
             {"replay.custom_script", &config.replay_config.custom_script},
             {"replay.restart_replay_on_save", &config.replay_config.restart_replay_on_save},
+            {"replay.ask_capture_source_on_start", &config.replay_config.ask_capture_source_on_start},
             {"replay.only_start_replay_if_power_supply_connected", &config.replay_config.only_start_replay_if_power_supply_connected},
             {"replay.save_directory", &config.replay_config.save_directory},
             {"replay.container", &config.replay_config.container},
@@ -397,6 +401,8 @@ namespace gsr {
             {"screenshot.image_quality", &config.screenshot_config.image_quality},
             {"screenshot.image_format", &config.screenshot_config.image_format},
             {"screenshot.record_cursor", &config.screenshot_config.record_cursor},
+            {"screenshot.scaler_mode", &config.screenshot_config.scaler_mode},
+            {"screenshot.cas_sharpness", &config.screenshot_config.cas_sharpness},
             {"screenshot.save_screenshot_in_game_folder", &config.screenshot_config.save_screenshot_in_game_folder},
             {"screenshot.name_screenshot_file_after_game", &config.screenshot_config.name_screenshot_file_after_game},
             {"screenshot.organize_into_folders", &config.screenshot_config.organize_into_folders},
@@ -738,13 +744,12 @@ namespace gsr {
         return true;
     }
 
-    std::optional<Config> read_config(const SupportedCaptureOptions &capture_options) {
+    std::optional<Config> read_config_from_file(const std::string &filepath, const SupportedCaptureOptions &capture_options) {
         std::optional<Config> config;
 
-        const std::string config_path = get_config_path();
         std::string file_content;
-        if(!file_get_content(config_path.c_str(), file_content)) {
-            fprintf(stderr, "Warning: Failed to read config file: %s\n", config_path.c_str());
+        if(!file_get_content(filepath.c_str(), file_content)) {
+            fprintf(stderr, "Warning: Failed to read config file: %s\n", filepath.c_str());
             return config;
         }
 
@@ -758,9 +763,44 @@ namespace gsr {
         return config;
     }
 
-    void save_config(Config &config) {
-        config.main_config.config_file_version = GSR_CONFIG_FILE_VERSION;
+    std::optional<Config> read_config(const SupportedCaptureOptions &capture_options) {
+        return read_config_from_file(get_config_path(), capture_options);
+    }
 
+    std::string config_to_json(Config &config) {
+        config.main_config.config_file_version = GSR_CONFIG_FILE_VERSION;
+        picojson::object root_json;
+        for(auto &it : get_config_options(config)) {
+            json_create_path(root_json, it.first) = std::visit([](auto *value) { return to_json(*value); }, it.second);
+        }
+        return picojson::value(std::move(root_json)).serialize(true);
+    }
+
+    bool config_from_json(const std::string &json, Config &config) {
+        return parse_config_json(json, config);
+    }
+
+    bool write_config_file_atomically(const std::string &filepath, const std::string &content) {
+#ifdef _WIN32
+        // Write to a sibling temporary file first. MoveFileExW replaces the
+        // destination atomically, so readers never observe a partial config.
+        const std::string temp_filepath = filepath + ".tmp-" + std::to_string(GetCurrentProcessId());
+        if(!file_overwrite(temp_filepath.c_str(), content)) {
+            file_remove(temp_filepath.c_str());
+            return false;
+        }
+
+        if(!file_rename(temp_filepath.c_str(), filepath.c_str())) {
+            file_remove(temp_filepath.c_str());
+            return false;
+        }
+        return true;
+#else
+        return file_overwrite(filepath.c_str(), content);
+#endif
+    }
+
+    void save_config(Config &config) {
         const std::string config_path = get_config_path();
 
         std::string dir = filepath_get_directory(config_path.c_str());
@@ -772,12 +812,8 @@ namespace gsr {
             return;
         }
 
-        picojson::object root_json;
-        for(auto &it : get_config_options(config)) {
-            json_create_path(root_json, it.first) = std::visit([](auto *value) { return to_json(*value); }, it.second);
-        }
-
-        if(!file_overwrite(config_path.c_str(), picojson::value(std::move(root_json)).serialize(true)))
+        const std::string json = config_to_json(config);
+        if(!write_config_file_atomically(config_path, json))
             fprintf(stderr, "Warning: Failed to write config file: %s\n", config_path.c_str());
     }
 }

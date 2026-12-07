@@ -349,6 +349,7 @@ if is_windows
         'tests/test_cli_parity.c',
         'src/args_parser.c',
         'src/cli/commands_win.c',
+        'src/recorder/capture_source.c',
         'src/capture/win/wgc.cpp',
         'src/souris_win_audio_wasapi.cpp',
         'src/codec_query/win.c',

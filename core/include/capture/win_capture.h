@@ -33,6 +33,20 @@ typedef struct {
     float cas_sharpness;  /* 0.0 .. 1.0 */
 } souris_win_capture_params;
 
+/* Result of the native Windows screen/window picker, so callers can tell a
+   user cancel from a real failure instead of only seeing a null session. */
+typedef enum {
+    SOURIS_WGC_PICKER_RESULT_OK = 0,
+    SOURIS_WGC_PICKER_RESULT_CANCELED = 1,
+    SOURIS_WGC_PICKER_RESULT_FAILED = 2,
+    SOURIS_WGC_PICKER_RESULT_TIMEOUT = 3,
+} souris_wgc_picker_result;
+
+/* Creates and activates the hidden helper window used as the picker owner.
+   Returns 1 when the helper is visible, 0 otherwise. |out_foreground| (may be
+   NULL) is set to 1 when the helper became the foreground window. */
+int souris_wgc_picker_owner_probe(int *out_visible, int *out_foreground);
+
 /* Returns 0 if the backend is available on this OS, negative if not. */
 int souris_win_capture_available(souris_win_capture_backend backend);
 

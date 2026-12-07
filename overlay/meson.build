@@ -93,6 +93,8 @@ if is_windows
         'src/VideoMetadata.cpp',
         'src/Hotplug.cpp',
         'src/LedIndicator.cpp',
+        'src/RecorderArgs.cpp',
+        'src/CaptureSourcePicker.cpp',
 
         'src/gui/Widget.cpp',
         'src/gui/ScrollablePage.cpp',
@@ -169,6 +171,35 @@ if is_windows
         install : false,
     )
     test('windows folder path handling', test_win_paths)
+
+    test_recorder_args = executable(
+        'test-recorder-args',
+        ['tests/test_recorder_args.cpp', 'src/RecorderArgs.cpp'],
+        include_directories : win_inc,
+        cpp_args : win_cpp_args,
+        install : false,
+    )
+    test('recorder args builder (replay/common/settings)', test_recorder_args)
+
+    test_capture_source_picker = executable(
+        'test-capture-source-picker',
+        ['tests/test_capture_source_picker.cpp', 'src/CaptureSourcePicker.cpp'],
+        include_directories : win_inc,
+        dependencies : win_deps,
+        cpp_args : win_cpp_args,
+        install : false,
+    )
+    test('win32 capture source picker enumeration/filter/dialog', test_capture_source_picker)
+
+    test_config_roundtrip = executable(
+        'test-config-roundtrip',
+        ['tests/test_config_roundtrip.cpp', 'src/Config.cpp', 'src/Utils.cpp', 'src/Translation.cpp'],
+        include_directories : win_inc,
+        dependencies : [win32_mglpp_dep] + win_deps,
+        cpp_args : win_cpp_args,
+        install : false,
+    )
+    test('config atomic save and roundtrip', test_config_roundtrip)
 
     subdir('tools/common')
     subdir('tools/gsr-video-player')
@@ -259,6 +290,7 @@ src = [
     'src/AudioPlayer.cpp',
     'src/Hotplug.cpp',
     'src/LedIndicator.cpp',
+    'src/RecorderArgs.cpp',
     'src/Rpc.cpp',
     'src/Tray/Tray.cpp',
     'src/Tray/TraySni.cpp',
@@ -297,6 +329,13 @@ executable(
         '-DGSR_UI_TOOLS_PATH="' + gsr_ui_tools_path + '"',
     ],
 )
+
+test_recorder_args_linux = executable(
+    'test-recorder-args',
+    ['tests/test_recorder_args.cpp', 'src/RecorderArgs.cpp'],
+    install : false,
+)
+test('recorder args builder (replay/common/settings)', test_recorder_args_linux)
 
 executable(
     'sgsr-global-hotkeys',

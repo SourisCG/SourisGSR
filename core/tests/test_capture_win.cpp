@@ -18,6 +18,16 @@ int main(void) {
         printf("init_apartment failed with unknown error\n");
     }
 
+    // Owner helper window used by the native -w portal picker must be visible
+    // (and, on an interactive desktop, foreground) before the picker opens.
+    printf("Testing native picker owner window visibility... ");
+    int owner_visible = 0;
+    int owner_foreground = 0;
+    const int owner_result = souris_wgc_picker_owner_probe(&owner_visible, &owner_foreground);
+    assert(owner_result == 1);
+    assert(owner_visible == 1);
+    printf("OK (visible, foreground=%s)\n", owner_foreground ? "yes" : "no (headless/no-focus session)");
+
     try {
         int wgc_avail = souris_win_capture_available(SOURIS_WIN_CAPTURE_WGC);
         int dxgi_avail = souris_win_capture_available(SOURIS_WIN_CAPTURE_DXGI);

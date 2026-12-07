@@ -14,6 +14,7 @@
 #include "../../include/Theme.hpp"
 #include "../../include/GsrInfo.hpp"
 #include "../../include/Utils.hpp"
+#include "../../include/RecorderArgs.hpp"
 #include "../../include/Translation.hpp"
 
 #include <cctype>
@@ -1451,7 +1452,36 @@ namespace gsr {
         change_video_resolution_checkbox_ptr->on_changed = [this](bool checked) {
             const bool focused_selected = record_area_box_ptr->get_selected_id() == "focused";
             video_resolution_list_ptr->set_visible(!focused_selected && checked);
+            if(video_resolution_preset_box_ptr) {
+                if(!checked)
+                    video_resolution_preset_box_ptr->set_selected_item("native", false);
+                else if(video_resolution_preset_box_ptr->get_selected_id() == "native")
+                    video_resolution_preset_box_ptr->set_selected_item("custom", false);
+            }
         };
+
+        // Keep the resolution preset in sync when the user types a custom
+        // width/height while "Change video resolution" is checked.
+        const auto sync_resolution_preset = [this]() {
+            if(!video_resolution_preset_box_ptr || !video_width_entry_ptr || !video_height_entry_ptr)
+                return;
+            const int32_t width = sv_to_int<int32_t>(video_width_entry_ptr->get_text());
+            const int32_t height = sv_to_int<int32_t>(video_height_entry_ptr->get_text());
+            if(width == 3840 && height == 2160)
+                video_resolution_preset_box_ptr->set_selected_item("3840x2160", false);
+            else if(width == 2560 && height == 1440)
+                video_resolution_preset_box_ptr->set_selected_item("2560x1440", false);
+            else if(width == 1920 && height == 1080)
+                video_resolution_preset_box_ptr->set_selected_item("1920x1080", false);
+            else if(width == 1600 && height == 900)
+                video_resolution_preset_box_ptr->set_selected_item("1600x900", false);
+            else if(width == 1280 && height == 720)
+                video_resolution_preset_box_ptr->set_selected_item("1280x720", false);
+            else
+                video_resolution_preset_box_ptr->set_selected_item("custom", false);
+        };
+        video_width_entry_ptr->on_changed = [sync_resolution_preset](std::string_view) { sync_resolution_preset(); };
+        video_height_entry_ptr->on_changed = [sync_resolution_preset](std::string_view) { sync_resolution_preset(); };
 
         video_quality_box_ptr->on_selection_changed = [this](std::string_view, std::string_view id) {
             const bool custom_selected = id == "custom";
@@ -1625,6 +1655,12 @@ namespace gsr {
         return checkbox;
     }
 
+    std::unique_ptr<CheckBox> SettingsPage::create_ask_capture_source_on_start() {
+        auto checkbox = std::make_unique<CheckBox>(get_theme().body_font_desc.c_str(), TR("Preguntar pantalla/ventana al activar Instant Replay"));
+        ask_capture_source_on_start_ptr = checkbox.get();
+        return checkbox;
+    }
+
     std::unique_ptr<Label> SettingsPage::create_estimated_replay_file_size() {
         auto label = std::make_unique<Label>(get_theme().body_font_desc.c_str(), "Estimated video max file size in RAM: 56.25MiB", get_color_theme().text_color);
         estimated_file_size_ptr = label.get();
@@ -1776,6 +1812,9 @@ namespace gsr {
         general_list_ptr->add_widget(create_organize_into_filename());
         general_list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL, general_subsection->get_inner_size().x));
         general_list_ptr->add_widget(create_restart_replay_on_save());
+#ifdef _WIN32
+        general_list_ptr->add_widget(create_ask_capture_source_on_start());
+#endif
         general_list_ptr->add_widget(create_low_power_mode());
         general_list_ptr->add_widget(create_custom_script());
 
@@ -2382,6 +2421,8 @@ namespace gsr {
         replay_power_supply_checkbox_ptr->set_checked(config.replay_config.only_start_replay_if_power_supply_connected);
         if(restart_replay_on_save)
             restart_replay_on_save->set_checked(config.replay_config.restart_replay_on_save);
+        if(ask_capture_source_on_start_ptr)
+            ask_capture_source_on_start_ptr->set_checked(config.replay_config.ask_capture_source_on_start);
         
         save_directory_button_ptr->set_text(config.replay_config.save_directory);
         container_box_ptr->set_selected_item(config.replay_config.container);
@@ -2481,9 +2522,13 @@ namespace gsr {
         record_options.fps = sv_to_int<int32_t>(framerate_entry_ptr->get_text());
         record_options.video_bitrate = sv_to_int<int32_t>(video_bitrate_entry_ptr->get_text());
         const std::string_view selected_res_preset = video_resolution_preset_box_ptr ? video_resolution_preset_box_ptr->get_selected_id() : "native";
-        record_options.change_video_resolution = (selected_res_preset != "native");
-        if(change_video_resolution_checkbox_ptr)
-            change_video_resolution_checkbox_ptr->set_checked(record_options.change_video_resolution);
+        // The checkbox is authoritative. The preset only mirrors it. This
+        // fixes the old bug where typing a custom resolution with the preset
+        // on "Nativa" saved change_video_resolution=false and dropped -s.
+        record_options.change_video_resolution = resolve_change_video_resolution(
+            change_video_resolution_checkbox_ptr ? change_video_resolution_checkbox_ptr->is_checked() : false,
+            change_video_resolution_checkbox_ptr != nullptr,
+            std::string(selected_res_preset));
         save_audio_tracks(record_options.audio_tracks_list, audio_track_section_list_ptr);
         // Deprecated: overlay no longer edits global volumes. Force 100 so
         // stale non-100 values from old configs are never emitted.
@@ -2585,6 +2630,8 @@ namespace gsr {
         config.replay_config.only_start_replay_if_power_supply_connected = replay_power_supply_checkbox_ptr->is_checked();
         if(restart_replay_on_save)
             config.replay_config.restart_replay_on_save = restart_replay_on_save->is_checked();
+        if(ask_capture_source_on_start_ptr)
+            config.replay_config.ask_capture_source_on_start = ask_capture_source_on_start_ptr->is_checked();
         config.replay_config.save_directory = save_directory_button_ptr->get_text();
         config.replay_config.container = container_box_ptr->get_selected_id();
         config.replay_config.replay_time = sv_to_int<int32_t>(replay_time_entry_ptr->get_text());

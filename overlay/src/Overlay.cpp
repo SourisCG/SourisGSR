@@ -1,4 +1,8 @@
 #include "../include/Overlay.hpp"
+#include "../include/RecorderArgs.hpp"
+#ifdef _WIN32
+#include "../include/CaptureSourcePicker.hpp"
+#endif
 #include "../include/Theme.hpp"
 #include "../include/Config.hpp"
 #include "../include/Process.hpp"
@@ -1276,6 +1280,8 @@ namespace gsr {
             }
             if(recording_status == RecordingStatus::REPLAY)
                 show_notification(TR("Replay settings have been modified. You may need to restart replay to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
+            else
+                show_notification(TR("Video settings saved. Changes apply when recording, Instant Replay or streaming starts again."), short_notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
         };
         replay_settings_page->on_reset_portal_selection = [this]() {
             reset_portal_selection();
@@ -1291,6 +1297,8 @@ namespace gsr {
         record_settings_page->on_config_changed = [this]() {
             if(recording_status == RecordingStatus::RECORD)
                 show_notification(TR("Recording settings have been modified. You may need to restart recording to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::RECORD);
+            else
+                show_notification(TR("Video settings saved. Changes apply when recording, Instant Replay or streaming starts again."), short_notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::RECORD);
 
             update_led_indicator_after_settings_change();
         };
@@ -1308,6 +1316,8 @@ namespace gsr {
         stream_settings_page->on_config_changed = [this]() {
             if(recording_status == RecordingStatus::STREAM)
                 show_notification(TR("Streaming settings have been modified. You may need to restart streaming to apply the changes."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::STREAM);
+            else
+                show_notification(TR("Video settings saved. Changes apply when recording, Instant Replay or streaming starts again."), short_notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::STREAM);
 
             update_led_indicator_after_settings_change();
         };
@@ -1743,6 +1753,14 @@ namespace gsr {
 
     static std::string capture_target_get_notification_name(const char *capture_target, bool save) {
         std::string result;
+#ifdef _WIN32
+        if(starts_with(capture_target, "window:")) {
+            return save ? TR("window") : TRF("window %s", capture_target + 7);
+        }
+        if(starts_with(capture_target, "monitor:")) {
+            return TR("this monitor");
+        }
+#endif
         if(is_capture_target_monitor(capture_target)) {
             result = TR("this monitor");
         } else if(is_number(capture_target)) {
@@ -1850,9 +1868,21 @@ namespace gsr {
 
     bool Overlay::should_exit(std::string &reason) const {
         reason.clear();
+        if(do_exit && !exit_pages_saved) {
+            // Settings pages persist their edits when popped. Do it here,
+            // outside any widget event handler, so tray/RPC/Exit program
+            // don't lose unsaved changes and don't destroy a page mid-click.
+            exit_pages_saved = true;
+            const_cast<Overlay *>(this)->while_pop_pages_before_exit();
+        }
         if(do_exit)
             reason = exit_reason;
         return do_exit;
+    }
+
+    void Overlay::while_pop_pages_before_exit() {
+        while(!page_stack.empty())
+            page_stack.pop();
     }
 
     void Overlay::exit(std::string_view reason) {
@@ -2142,7 +2172,7 @@ namespace gsr {
                 const std::string duration_str = to_duration_string(get_recording_duration_seconds());
                 snprintf(msg, sizeof(msg), TR("Saved a %s recording of %s to \"%s\""),
                     duration_str.c_str(),
-                    capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
+                    recording_capture_display_name.c_str(), focused_window_name.c_str());
                 capture_target = recording_capture_target.c_str();
                 break;
             }
@@ -2153,7 +2183,7 @@ namespace gsr {
                 const std::string duration_str = to_duration_string(get_time_passed_in_replay_buffer_seconds());
                 snprintf(msg, sizeof(msg), TR("Saved a %s replay of %s to \"%s\""),
                     duration_str.c_str(),
-                    capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str(), focused_window_name.c_str());
+                    recording_capture_display_name.c_str(), focused_window_name.c_str());
                 capture_target = recording_capture_target.c_str();
                 break;
             }
@@ -2234,7 +2264,7 @@ namespace gsr {
             char msg[512];
             snprintf(msg, sizeof(msg), TR("Saved a %s replay of %s"),
                 duration_str.c_str(),
-                capture_target_get_notification_name(recording_capture_target.c_str(), true).c_str());
+                recording_capture_display_name.c_str());
             show_notification(msg, notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY, recording_capture_target.c_str());
         }
 
@@ -2776,79 +2806,8 @@ namespace gsr {
         args.push_back(region_str);
     }
 
-    void Overlay::add_common_gpu_screen_recorder_args(
-        std::vector<const char*> &args,
-        const MainConfig &main_config,
-        const RecordOptions &record_options,
-        const std::vector<std::string> &audio_tracks,
-        const std::string &video_bitrate,
-        const char *region,
-        char *region_str,
-        int region_str_size,
-        const std::string &region_area_option,
-        RecordForceType force_type)
-    {
-        if(record_options.video_quality == "custom") {
-            args.push_back("-bm");
-            args.push_back("cbr");
-            args.push_back("-q");
-            args.push_back(video_bitrate.c_str());
-        } else {
-            args.push_back("-q");
-            args.push_back(record_options.video_quality.c_str());
-        }
-
-        if(region_area_option == "focused" || record_options.change_video_resolution) {
-            args.push_back("-s");
-            args.push_back(region);
-        }
-
-        for(const std::string &audio_track : audio_tracks) {
-            args.push_back("-a");
-            args.push_back(audio_track.c_str());
-        }
-
-        // SourisGSR per-track-only volumes: each -a track already carries
-        // its own |vol=NN| suffixes from the audio rows. Global
-        // -mic/-system/-app-volume flags are deprecated and never emitted
-        // by the overlay (the engine keeps them as CLI/SDK fallbacks).
-
-        if(record_options.remember_portal_window && record_options.restore_portal_session && force_type != RecordForceType::WINDOW) {
-            args.push_back("-restore-portal-session");
-            args.push_back("yes");
-        }
-
-        // Scaler algorithm and CAS sharpen
-        if(!record_options.scaler_mode.empty()) {
-            args.push_back("-scaler");
-            args.push_back(record_options.scaler_mode.c_str());
-        }
-        static char cas_buf[16];
-        snprintf(cas_buf, sizeof(cas_buf), "%d", record_options.cas_sharpness);
-        args.push_back("-sharpen");
-        args.push_back(cas_buf);
-
-        // DSP: Limiter & Noise suppression
-        args.push_back("-audio-limiter");
-        args.push_back(record_options.audio_limiter_enabled ? "yes" : "no");
-
-        args.push_back("-mic-noise-suppression");
-        args.push_back(record_options.mic_noise_suppression_enabled ? "yes" : "no");
-
-        if(record_options.low_power_mode) {
-            args.push_back("-low-power");
-            args.push_back("yes");
-        }
-
-        if(main_config.exclude_metadata) {
-            args.push_back("-exclude-metadata");
-            args.push_back("yes");
-        }
-
-        if(region_area_option == "region")
-            add_region_command(args, region_str, region_str_size);
-
 #ifdef _WIN32
+    const std::string& Overlay::ensure_gsr_ipc_socket_path() {
         // Give the overlay a live control channel to sgsr.exe so pause,
         // replay-save and the OBS-style volume sliders work while recording.
         static std::atomic<unsigned int> ipc_sequence{0};
@@ -2862,13 +2821,60 @@ namespace gsr {
                 std::to_string(ipc_sequence.fetch_add(1)) + ".sock";
             DeleteFileA(gsr_ipc_socket_path.c_str());
         }
-        args.push_back("-ipc");
-        args.push_back(gsr_ipc_socket_path.c_str());
+        return gsr_ipc_socket_path;
+    }
 #endif
+
+    void Overlay::add_common_gpu_screen_recorder_args(
+        std::vector<const char*> &args,
+        const MainConfig &main_config,
+        const RecordOptions &record_options,
+        const std::vector<std::string> &audio_tracks,
+        const std::string &video_bitrate,
+        const char *region,
+        char *region_str,
+        int region_str_size,
+        const std::string &region_area_option,
+        RecordForceType force_type)
+    {
+        CommonRecorderArgsInput input;
+        input.main_config = main_config;
+        input.record_options = record_options;
+        input.audio_tracks = audio_tracks;
+        input.video_bitrate = video_bitrate;
+        input.resolution = region ? region : "";
+        input.allow_portal_restore = force_type != RecordForceType::WINDOW;
+
+        if(region_area_option == "region") {
+            Region selected_region = region_selector ? region_selector->get_region_selection(wayland_dpy) : Region{};
+            if(selected_region.size.x <= 32 && selected_region.size.y <= 32) {
+                selected_region.size.x = 0;
+                selected_region.size.y = 0;
+            }
+            snprintf(region_str, region_str_size, "%dx%d+%d+%d",
+                selected_region.size.x, selected_region.size.y,
+                selected_region.pos.x, selected_region.pos.y);
+            input.region_command = region_str;
+        }
+
+#ifdef _WIN32
+        input.ipc_path = ensure_gsr_ipc_socket_path();
+#endif
+
+        const std::vector<std::string> common_args = build_common_recorder_args(input);
+        recorder_arg_strings = common_args;
+        for(const std::string &arg : recorder_arg_strings)
+            args.push_back(arg.c_str());
     }
 
     static bool validate_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options) {
 #ifdef _WIN32
+        // Explicit targets produced by the overlay capture source picker are
+        // always valid as long as they carry a device name / HWND.
+        if(starts_with(capture_target, "window:"))
+            return capture_target.size() > 7;
+        if(starts_with(capture_target, "monitor:"))
+            return capture_target.size() > 8;
         if(capture_target == "screen")
             return capture_options.screen || !capture_options.monitors.empty();
 #endif
@@ -2912,6 +2918,8 @@ namespace gsr {
 
     std::string Overlay::get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options) {
 #ifdef _WIN32
+        if(starts_with(capture_target, "window:") || starts_with(capture_target, "monitor:"))
+            return capture_target;
         if(capture_target == "screen") {
             if(!capture_options.monitors.empty())
                 return capture_options.monitors.front().name;
@@ -3176,8 +3184,29 @@ namespace gsr {
 
         close_gpu_screen_recorder_output();
 
-        if(!finished_selection)
+        if(!finished_selection) {
             selected_window_target.clear();
+#ifdef _WIN32
+            replay_selected_capture_target.clear();
+            replay_selected_capture_display_name.clear();
+
+            // Show only on an explicit user activation (hotkey/UI/tray). Auto
+            // startup/game-launch and post-save restarts keep the previous
+            // target so they never interrupt the user with a dialog.
+            if(config.replay_config.ask_capture_source_on_start && launched_manually) {
+                HWND picker_owner = window ? (HWND)window->get_system_handle() : nullptr;
+                std::optional<CaptureSourceSelection> source = show_capture_source_picker(picker_owner);
+                if(!source) {
+                    show_notification(TR("Instant Replay was canceled: no screen or window was selected."), notification_timeout_seconds, mgl::Color(255, 255, 255), get_color_theme().tint_color, NotificationType::REPLAY);
+                    return false;
+                }
+
+                replay_selected_capture_target = source->target;
+                replay_selected_capture_display_name = source->display_title;
+                return on_press_start_replay(disable_notification, true, launched_manually);
+            }
+#endif
+        }
 
         if(config.replay_config.record_options.record_area_option == "region" && !finished_selection) {
             start_region_capture = true;
@@ -3196,8 +3225,18 @@ namespace gsr {
         }
 
         const SupportedCaptureOptions capture_options = get_supported_capture_options(gsr_info);
-        recording_capture_target = get_capture_target(config.replay_config.record_options.record_area_option, capture_options);
-        if(!validate_capture_target(config.replay_config.record_options.record_area_option, capture_options)) {
+        std::string replay_area_option = config.replay_config.record_options.record_area_option;
+#ifdef _WIN32
+        const bool replay_target_from_picker = !replay_selected_capture_target.empty();
+        if(replay_target_from_picker)
+            replay_area_option = "picker";
+        recording_capture_target = replay_target_from_picker
+            ? replay_selected_capture_target
+            : get_capture_target(replay_area_option, capture_options);
+#else
+        recording_capture_target = get_capture_target(replay_area_option, capture_options);
+#endif
+        if(!validate_capture_target(recording_capture_target, capture_options)) {
             char err_msg[256];
             snprintf(err_msg, sizeof(err_msg), TR("Failed to start replay, capture target \"%s\" is invalid. Please change capture target in settings"), recording_capture_target.c_str());
             show_notification(err_msg, notification_error_timeout_seconds, mgl::Color(255, 0, 0), mgl::Color(255, 0, 0), NotificationType::REPLAY, nullptr, NotificationLevel::ERROR);
@@ -3205,12 +3244,9 @@ namespace gsr {
         }
 
         // TODO: Validate input, fallback to valid values
-        const std::string fps = std::to_string(config.replay_config.record_options.fps);
         const std::string video_bitrate = std::to_string(config.replay_config.record_options.video_bitrate);
-        const std::string output_directory = config.replay_config.save_directory;
         const std::vector<std::string> audio_tracks = create_audio_tracks_cli_args(config.replay_config.record_options.audio_tracks_list, gsr_info);
         const std::string framerate_mode = get_framerate_mode_validate(config.replay_config.record_options, gsr_info);
-        const std::string replay_time = std::to_string(config.replay_config.replay_time);
         const char *container = config.replay_config.container.c_str();
         const char *video_codec = config.replay_config.record_options.video_codec.c_str();
         const char *encoder = "gpu";
@@ -3218,49 +3254,66 @@ namespace gsr {
 
         char size[64];
         size[0] = '\0';
-        if(config.replay_config.record_options.record_area_option == "focused")
+        if(replay_area_option == "focused")
             snprintf(size, sizeof(size), "%dx%d", (int)config.replay_config.record_options.record_area_width, (int)config.replay_config.record_options.record_area_height);
 
-        if(config.replay_config.record_options.record_area_option != "focused" && config.replay_config.record_options.change_video_resolution)
+        if(replay_area_option != "focused" && config.replay_config.record_options.change_video_resolution)
             snprintf(size, sizeof(size), "%dx%d", (int)config.replay_config.record_options.video_width, (int)config.replay_config.record_options.video_height);
 
-        const std::string capture_source_arg = compose_capture_source_arg(recording_capture_target, config.replay_config.record_options);
+        ReplayRecorderArgsInput replay_args;
+        replay_args.capture_source = compose_capture_source_arg(recording_capture_target, config.replay_config.record_options);
+        replay_args.container = container;
+        replay_args.audio_codec = config.replay_config.record_options.audio_codec;
+        replay_args.color_range = config.replay_config.record_options.color_range;
+        replay_args.pixel_format = config.replay_config.record_options.pixel_format;
+        replay_args.framerate_mode = framerate_mode;
+        replay_args.video_codec = video_codec;
+        replay_args.encoder = encoder;
+        replay_args.fps = config.replay_config.record_options.fps;
+        replay_args.replay_time = config.replay_config.replay_time;
+        replay_args.record_cursor = config.replay_config.record_options.record_cursor;
+        replay_args.restart_replay_on_save = config.replay_config.restart_replay_on_save;
+        replay_args.replay_storage = config.replay_config.replay_storage;
+        replay_args.output_directory = config.replay_config.save_directory;
+        replay_args.recording_output_directory = config.record_config.save_directory;
 
-        std::vector<const char*> args = {
-            "sgsr", "-w", capture_source_arg.c_str(),
-            "-c", container,
-            "-ac", config.replay_config.record_options.audio_codec.c_str(),
-            "-cursor", config.replay_config.record_options.record_cursor ? "yes" : "no",
-            "-cr", config.replay_config.record_options.color_range.c_str(),
-            "-pixfmt", config.replay_config.record_options.pixel_format.c_str(),
-            "-fm", framerate_mode.c_str(),
-            "-k", video_codec,
-            "-encoder", encoder,
-            "-f", fps.c_str(),
-            "-r", replay_time.c_str(),
-            "-v", "no",
-            "-fallback-cpu-encoding", "yes",
-            "-o", output_directory.c_str()
-        };
+        replay_args.common.main_config = config.main_config;
+        replay_args.common.record_options = config.replay_config.record_options;
+        replay_args.common.record_options.record_area_option = replay_area_option;
+        replay_args.common.audio_tracks = audio_tracks;
+        replay_args.common.video_bitrate = video_bitrate;
+        replay_args.common.resolution = size;
 
-        if(config.replay_config.restart_replay_on_save) {
-            args.push_back("-restart-replay-on-save");
-            args.push_back("yes");
-            replay_restart_on_save = true;
-        } else {
-            replay_restart_on_save = false;
+        if(replay_area_option == "region") {
+            Region selected_region = region_selector ? region_selector->get_region_selection(wayland_dpy) : Region{};
+            if(selected_region.size.x <= 32 && selected_region.size.y <= 32) {
+                selected_region.size.x = 0;
+                selected_region.size.y = 0;
+            }
+            char region_str[128];
+            snprintf(region_str, sizeof(region_str), "%dx%d+%d+%d",
+                selected_region.size.x, selected_region.size.y,
+                selected_region.pos.x, selected_region.pos.y);
+            replay_args.common.region_command = region_str;
         }
 
-        args.push_back("-replay-storage");
-        args.push_back(config.replay_config.replay_storage.c_str());
+#ifdef _WIN32
+        replay_args.common.ipc_path = ensure_gsr_ipc_socket_path();
+#endif
 
-        char region_str[128];
-        add_common_gpu_screen_recorder_args(args, config.main_config, config.replay_config.record_options, audio_tracks, video_bitrate, size, region_str, sizeof(region_str), config.replay_config.record_options.record_area_option);
-
-        args.push_back("-ro");
-        args.push_back(config.record_config.save_directory.c_str());
-
+        replay_restart_on_save = config.replay_config.restart_replay_on_save;
+        recorder_arg_strings = build_replay_recorder_args(replay_args);
+        std::vector<const char*> args;
+        args.reserve(recorder_arg_strings.size() + 1);
+        for(const std::string &arg : recorder_arg_strings)
+            args.push_back(arg.c_str());
         args.push_back(nullptr);
+
+        recording_capture_display_name = capture_target_get_notification_name(recording_capture_target.c_str(), false);
+#ifdef _WIN32
+        if(replay_target_from_picker && !replay_selected_capture_display_name.empty())
+            recording_capture_display_name = replay_selected_capture_display_name;
+#endif
 
         current_recording_config = config;
 
@@ -3289,7 +3342,7 @@ namespace gsr {
         // to see when the program has exit.
         if(!disable_notification && config.replay_config.record_options.show_notifications) {
             char msg[256];
-            snprintf(msg, sizeof(msg), TR("Started replaying %s"), capture_target_get_notification_name(recording_capture_target.c_str(), false).c_str());
+            snprintf(msg, sizeof(msg), TR("Started replaying %s"), recording_capture_display_name.c_str());
             show_notification(msg, short_notification_timeout_seconds, get_color_theme().tint_color, get_color_theme().tint_color, NotificationType::REPLAY, recording_capture_target.c_str());
         }
 
@@ -3434,6 +3487,7 @@ namespace gsr {
 
         const SupportedCaptureOptions capture_options = get_supported_capture_options(gsr_info);
         recording_capture_target = get_capture_target(record_area_option, capture_options);
+        recording_capture_display_name = capture_target_get_notification_name(recording_capture_target.c_str(), false);
         if(!validate_capture_target(record_area_option, capture_options)) {
             char err_msg[256];
             snprintf(err_msg, sizeof(err_msg), TR("Failed to start recording, capture target \"%s\" is invalid. Please change capture target in settings"), recording_capture_target.c_str());
@@ -3673,6 +3727,7 @@ namespace gsr {
 
         const SupportedCaptureOptions capture_options = get_supported_capture_options(gsr_info);
         recording_capture_target = get_capture_target(config.streaming_config.record_options.record_area_option, capture_options);
+        recording_capture_display_name = capture_target_get_notification_name(recording_capture_target.c_str(), false);
         if(!validate_capture_target(config.streaming_config.record_options.record_area_option, capture_options)) {
             char err_msg[256];
             snprintf(err_msg, sizeof(err_msg), TR("Failed to start streaming, capture target \"%s\" is invalid. Please change capture target in settings"), recording_capture_target.c_str());
@@ -3893,35 +3948,23 @@ namespace gsr {
 
         const bool capture_cursor = force_type == ScreenshotForceType::NONE && config.screenshot_config.record_cursor;
 
-        std::vector<const char*> args = {
-            "sgsr", "-w", screenshot_capture_target.c_str(),
-            "-cursor", capture_cursor ? "yes" : "no",
-            "-v", "no",
-            "-q", config.screenshot_config.image_quality.c_str(),
-            "-o", output_file.c_str()
-        };
+        ScreenshotArgsInput screenshot_args_input;
+        screenshot_args_input.capture_target = screenshot_capture_target;
+        screenshot_args_input.image_quality = config.screenshot_config.image_quality;
+        screenshot_args_input.output_file = output_file;
+        screenshot_args_input.image_width = config.screenshot_config.image_width;
+        screenshot_args_input.image_height = config.screenshot_config.image_height;
+        screenshot_args_input.change_image_resolution = config.screenshot_config.change_image_resolution;
+        screenshot_args_input.record_cursor = capture_cursor;
+        screenshot_args_input.scaler_mode = config.screenshot_config.scaler_mode;
+        screenshot_args_input.cas_sharpness = config.screenshot_config.cas_sharpness;
+        screenshot_args_input.restore_portal_session = force_type != ScreenshotForceType::WINDOW;
 
-        char size[64];
-        size[0] = '\0';
-        if(config.screenshot_config.change_image_resolution) {
-            snprintf(size, sizeof(size), "%dx%d", (int)config.screenshot_config.image_width, (int)config.screenshot_config.image_height);
-            args.push_back("-s");
-            args.push_back(size);
-        }
-
-        if(!config.record_config.record_options.scaler_mode.empty()) {
-            args.push_back("-scaler");
-            args.push_back(config.record_config.record_options.scaler_mode.c_str());
-        }
-        char cas_buf[16];
-        snprintf(cas_buf, sizeof(cas_buf), "%d", config.record_config.record_options.cas_sharpness);
-        args.push_back("-sharpen");
-        args.push_back(cas_buf);
-
-        if(force_type != ScreenshotForceType::WINDOW) {
-            args.push_back("-restore-portal-session");
-            args.push_back("yes");
-        }
+        const std::vector<std::string> screenshot_arg_strings = build_screenshot_recorder_args(screenshot_args_input);
+        std::vector<const char*> args;
+        args.reserve(screenshot_arg_strings.size() + 8);
+        for(const std::string &arg : screenshot_arg_strings)
+            args.push_back(arg.c_str());
 
         const std::string hotkey_window_capture_portal_session_token_filepath = get_config_dir() + "/sgsr-ui-window-capture-token";
         if(record_area_option == "portal" && force_type == ScreenshotForceType::WINDOW) {

@@ -162,11 +162,47 @@ static HWND create_picker_owner_window(void) {
 
     const int screen_width = GetSystemMetrics(SM_CXSCREEN);
     const int screen_height = GetSystemMetrics(SM_CYSCREEN);
-    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WGC_PICKER_OWNER_CLASS,
+    HWND helper = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WGC_PICKER_OWNER_CLASS,
                            L"SourisGSR Screen Picker", WS_POPUP,
                            screen_width > 0 ? screen_width / 2 : 0,
                            screen_height > 0 ? screen_height / 2 : 0,
                            1, 1, nullptr, nullptr, instance, nullptr);
+    if(!helper)
+        return nullptr;
+
+    /* The picker is modal above its owner. A hidden owner makes Windows 11
+       open the dialog behind the game or refuse to foreground it, so the
+       helper must actually be shown (it is a 1x1 tool window) and activated. */
+    ShowWindow(helper, SW_SHOWNA);
+    UpdateWindow(helper);
+    SetWindowPos(helper, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(helper);
+    SetForegroundWindow(helper);
+    return helper;
+}
+
+/* Exposed for the headless test: verifies the helper is visible and, when the
+   session allows foreground changes, actually became foreground. */
+extern "C" int souris_wgc_picker_owner_probe(int *out_visible, int *out_foreground) {
+    if(out_visible)
+        *out_visible = 0;
+    if(out_foreground)
+        *out_foreground = 0;
+
+    AllowSetForegroundWindow(ASFW_ANY);
+    HWND helper = create_picker_owner_window();
+    if(!helper)
+        return 0;
+
+    const int visible = IsWindowVisible(helper) ? 1 : 0;
+    const int foreground = GetForegroundWindow() == helper ? 1 : 0;
+    if(out_visible)
+        *out_visible = visible;
+    if(out_foreground)
+        *out_foreground = foreground;
+
+    DestroyWindow(helper);
+    return visible;
 }
 
 extern "C" {
@@ -223,11 +259,13 @@ souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monit
    with a running message loop, so the picker runs on its own dedicated thread
    while this function waits for it. Returns nullptr when the user cancels or
    when the picker fails to open. */
-souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long owner_hwnd, int *out_width, int *out_height) {
+souris_wgc_session* souris_wgc_session_create_from_picker_ex(unsigned long long owner_hwnd, int *out_width, int *out_height, int *out_result) {
     if(out_width)
         *out_width = 0;
     if(out_height)
         *out_height = 0;
+    if(out_result)
+        *out_result = SOURIS_WGC_PICKER_RESULT_FAILED;
 
     /* The caller thread also builds the D3D11/WinRT session, so it needs its
        own apartment initialized (the picker thread gets an STA below). */
@@ -238,6 +276,7 @@ souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long own
         bool canceled = false;
         bool timed_out = false;
         bool init_failed = false;
+        bool owner_failed = false;
         HRESULT error = S_OK;
     };
     PickOutcome outcome;
@@ -255,12 +294,26 @@ souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long own
 
         HWND helper = nullptr;
         try {
+            AllowSetForegroundWindow(ASFW_ANY);
+
             if(create_helper)
                 helper = create_picker_owner_window();
 
             HWND dialog_owner = helper ? helper : owner;
             if(!dialog_owner)
                 dialog_owner = GetForegroundWindow();
+            if(!dialog_owner) {
+                outcome.owner_failed = true;
+                outcome.error = HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);
+                if(helper)
+                    DestroyWindow(helper);
+                try { winrt::uninit_apartment(); } catch(...) {}
+                return;
+            }
+
+            /* Make sure the picker owner can be brought to the foreground. */
+            BringWindowToTop(dialog_owner);
+            SetForegroundWindow(dialog_owner);
 
             /* Ensure this thread has a message queue before the picker tries
                to create its modal dialog. */
@@ -291,6 +344,8 @@ souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long own
 
             if(async_op.Status() == winrt::Windows::Foundation::AsyncStatus::Completed) {
                 outcome.item = async_op.GetResults();
+                if(!outcome.item)
+                    outcome.error = E_UNEXPECTED;
             } else if(!outcome.timed_out) {
                 if(async_op.Status() == winrt::Windows::Foundation::AsyncStatus::Error) {
                     try {
@@ -320,21 +375,37 @@ souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long own
     picker_thread.join();
 
     if(!outcome.item) {
-        if(outcome.timed_out)
-            gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: timed out waiting for screen/window picker selection");
-        else if(outcome.canceled)
+        if(outcome.canceled) {
+            if(out_result)
+                *out_result = SOURIS_WGC_PICKER_RESULT_CANCELED;
             gsr_log(GSR_LOG_LEVEL_INFO, "souris_wgc: screen/window picker was canceled by the user");
-        else if(outcome.init_failed)
+        } else if(outcome.timed_out) {
+            if(out_result)
+                *out_result = SOURIS_WGC_PICKER_RESULT_TIMEOUT;
+            gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: timed out waiting for screen/window picker selection");
+        } else if(outcome.init_failed) {
             gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: failed to initialize the picker STA apartment");
-        else
+        } else if(outcome.owner_failed) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: failed to create/activate the screen/window picker owner window");
+        } else {
             gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: screen/window picker failed to return a capture item (hr=0x%08X)", (unsigned int)outcome.error);
+        }
         return nullptr;
     }
 
     souris_wgc_session *s = session_from_item(outcome.item, out_width, out_height);
-    if(!s)
+    if(!s) {
         gsr_log(GSR_LOG_LEVEL_ERROR, "souris_wgc: failed to initialize capture from the picked screen/window");
+        return nullptr;
+    }
+
+    if(out_result)
+        *out_result = SOURIS_WGC_PICKER_RESULT_OK;
     return s;
+}
+
+souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long owner_hwnd, int *out_width, int *out_height) {
+    return souris_wgc_session_create_from_picker_ex(owner_hwnd, out_width, out_height, nullptr);
 }
 
 void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled) {

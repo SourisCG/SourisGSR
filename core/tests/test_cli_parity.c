@@ -2,6 +2,7 @@
 #include "../include/cli/commands.h"
 #include "../include/sound.h"
 #include "../include/codec_query/win.h"
+#include "../include/recorder/capture_source.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,7 +77,38 @@ int main(void) {
     args_parser_deinit(&parser);
     printf("OK\n");
 
-    // Test 6: WASAPI list_audio_devices_command output verification
+    // Test 6: Explicit Windows capture targets produced by the overlay picker.
+    printf("Testing -w window:<hwnd> and -w monitor:<name> parsing... ");
+    char *argv_window[] = {"sgsr", "-w", "window:4660", "-c", "mp4"};
+    res = args_parser_parse(&parser, 5, argv_window, &handlers, NULL, &cmd_exit);
+    assert(res == ARGS_PARSE_RESULT_OK);
+    assert(parser.settings.capture_source != NULL);
+    assert(strcmp(parser.settings.capture_source, "window:4660") == 0);
+
+    gsr_capture_sources capture_sources;
+    memset(&capture_sources, 0, sizeof(capture_sources));
+    vec2i zero_pos = {0, 0};
+    vec2i zero_size = {0, 0};
+    assert(gsr_capture_sources_parse(&capture_sources, parser.settings.capture_source, zero_pos, zero_size) == 0);
+    assert(capture_sources.num_items == 1);
+    assert(capture_sources.items[0].type == GSR_CAPTURE_SOURCE_TYPE_WINDOW);
+    assert(strcmp(capture_sources.items[0].name, "4660") == 0);
+    gsr_capture_sources_deinit(&capture_sources);
+    args_parser_deinit(&parser);
+
+    char *argv_monitor[] = {"sgsr", "-w", "monitor:\\\\.\\DISPLAY1", "-c", "mp4"};
+    res = args_parser_parse(&parser, 5, argv_monitor, &handlers, NULL, &cmd_exit);
+    assert(res == ARGS_PARSE_RESULT_OK);
+    assert(strcmp(parser.settings.capture_source, "monitor:\\\\.\\DISPLAY1") == 0);
+    assert(gsr_capture_sources_parse(&capture_sources, parser.settings.capture_source, zero_pos, zero_size) == 0);
+    assert(capture_sources.num_items == 1);
+    assert(capture_sources.items[0].type == GSR_CAPTURE_SOURCE_TYPE_MONITOR);
+    assert(strcmp(capture_sources.items[0].name, "\\\\.\\DISPLAY1") == 0);
+    gsr_capture_sources_deinit(&capture_sources);
+    args_parser_deinit(&parser);
+    printf("OK\n");
+
+    // Test 7: WASAPI list_audio_devices_command output verification
     printf("Testing live list_audio_devices_command output on Windows:\n");
     list_audio_devices_command(NULL);
 

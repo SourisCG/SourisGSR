@@ -158,6 +158,7 @@ namespace gsr {
 
         void handle_wayland_events();
         void on_event(mgl::Event &event);
+        void while_pop_pages_before_exit();
 
         void recreate_global_hotkeys(std::string_view hotkey_option);
         void update_led_indicator_after_settings_change();
@@ -230,6 +231,9 @@ namespace gsr {
         void set_live_recording_volumes(int mic, int system, int app);
 
         std::string get_capture_target(const std::string &capture_target, const SupportedCaptureOptions &capture_options);
+#ifdef _WIN32
+        const std::string& ensure_gsr_ipc_socket_path();
+#endif
 
         void stop_region_selection();
     private:
@@ -294,6 +298,7 @@ namespace gsr {
 
         bool do_exit = false;
         std::string exit_reason;
+        mutable bool exit_pages_saved = false;
 
         mgl::vec2i window_size = { 1280, 720 };
         mgl::vec2i window_pos = { 0, 0 };
@@ -343,6 +348,16 @@ namespace gsr {
         std::string recording_capture_target;
         std::string screenshot_capture_target;
         std::string selected_window_target;
+#ifdef _WIN32
+        std::string replay_selected_capture_target;
+        std::string replay_selected_capture_display_name;
+#endif
+        // Human readable name for |recording_capture_target|, used in
+        // notifications so window targets show a title instead of an HWND.
+        std::string recording_capture_display_name;
+        // Backing storage for arguments produced by
+        // add_common_gpu_screen_recorder_args; args stores raw pointers.
+        std::vector<std::string> recorder_arg_strings;
 
         std::unique_ptr<CursorTracker> cursor_tracker;
         double cursor_tracker_update_time = 0.0;

@@ -15,6 +15,7 @@ struct souris_wgc_session;
 int souris_wgc_is_supported(void);
 souris_wgc_session* souris_wgc_session_create(unsigned long long hwnd, int monitor_index, int *out_width, int *out_height);
 souris_wgc_session* souris_wgc_session_create_from_picker(unsigned long long owner_hwnd, int *out_width, int *out_height);
+souris_wgc_session* souris_wgc_session_create_from_picker_ex(unsigned long long owner_hwnd, int *out_width, int *out_height, int *out_result);
 void souris_wgc_session_set_cursor_enabled(souris_wgc_session *s, bool enabled);
 void* souris_wgc_session_get_device(souris_wgc_session *s);
 void* souris_wgc_session_get_context(souris_wgc_session *s);
@@ -63,12 +64,18 @@ static int gsr_capture_win_start(gsr_capture *cap, gsr_capture_metadata *capture
             return -1;
         }
 
-        priv->wgc = souris_wgc_session_create_from_picker(priv->params.owner_hwnd, &priv->width, &priv->height);
+        int picker_result = SOURIS_WGC_PICKER_RESULT_FAILED;
+        priv->wgc = souris_wgc_session_create_from_picker_ex(priv->params.owner_hwnd, &priv->width, &priv->height, &picker_result);
         if (!priv->wgc) {
             /* Never fall back to DXGI monitor capture here: the user asked for a
                specific screen/window through the picker and either canceled or
                the picker failed, so starting a random monitor would be wrong. */
-            gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: screen/window picker was canceled or failed to start capture");
+            if (picker_result == SOURIS_WGC_PICKER_RESULT_CANCELED)
+                gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_win: screen/window picker canceled by the user");
+            else if (picker_result == SOURIS_WGC_PICKER_RESULT_TIMEOUT)
+                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: screen/window picker timed out");
+            else
+                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_win: screen/window picker failed to create a capture session");
             return -1;
         }
 
