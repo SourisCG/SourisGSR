@@ -14,3 +14,6 @@ build/
 *.dll
 # Upstream git submodule (clone manually, see README):
 overlay/depends/mglpp/
+
+sdk/rust/tauri-plugin-souris-gsr/target/
+sdk/rust/tauri-plugin-souris-gsr/Cargo.lock
