@@ -17,6 +17,9 @@
   disabled. Continuous ring buffer; saving does not restart it by default.
 - Windows capture targets `-w monitor:<device>`, `-w window:<hwnd>` and
   `-w portal` (native picker fallback).
+- Windows capture now applies `-s`/output resolution through the D3D11 scaler
+  (previously it always recorded the native monitor/window size), including
+  region crops and 720p-style presets.
 - UTF-8 paths, hidden/UNC/Unicode/long-path support (`WinPath`), atomic config
   saves and screenshot-specific scaler/resolution settings.
 - `packaging/windows/build_dist.ps1` stages `sgsr.exe`, `sgsr-cli.exe`,
@@ -48,7 +51,7 @@
 
 - New core tests: C ABI v3/layout/concurrency, replay-disk race, IPC stress,
   platform init races, packet queue, frame pacing, perf metrics, Windows
-  capture/encoder/WASAPI/paths/recorder args/picker/config.
+  capture/output-resolution/encoder/WASAPI/paths/recorder args/picker/config.
 - Expected suites: 18 core, 5 overlay, 13 Rust mock, 20 Rust FFI, 4 Tauri, plus
   CLI smoke.
 - Added `docs/WINDOWS_PORT.md` architecture/settings/limitations and
