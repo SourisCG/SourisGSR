@@ -106,7 +106,8 @@ static bool test_zero_copy_device_shared(void) {
 
     void *hw_device = NULL;
     void *hw_context = NULL;
-    assert(gsr_video_encoder_d3d11_get_hw_device(encoder, &hw_device, &hw_context));
+    const bool has_hw_device = gsr_video_encoder_d3d11_get_hw_device(encoder, &hw_device, &hw_context);
+    assert(has_hw_device);
     assert(hw_device == device);
     assert(hw_context == context);
 
@@ -121,7 +122,8 @@ static bool test_zero_copy_device_shared(void) {
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ID3D11Texture2D *src_tex = NULL;
-    assert(SUCCEEDED(device->CreateTexture2D(&desc, NULL, &src_tex)));
+    const HRESULT create_src_hr = device->CreateTexture2D(&desc, NULL, &src_tex);
+    assert(SUCCEEDED(create_src_hr));
     gsr_video_encoder_d3d11_submit_texture(device, context, src_tex);
     encoder->copy_textures_to_frame(encoder, frame, NULL);
 
